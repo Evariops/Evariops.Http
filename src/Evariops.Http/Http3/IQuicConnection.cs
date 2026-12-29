@@ -9,7 +9,7 @@ internal interface IQuicConnection
     /// <summary>The next stream that the client begins, or null once the connection is over. Asked by one at a time.</summary>
     ValueTask<IQuicStream?> AcceptAsync();
 
-    /// <summary>A stream of the server's own, that it alone writes to.</summary>
+    /// <summary>A stream of the server's own, that it alone writes to. Asked by one at a time.</summary>
     ValueTask<IQuicStream> OpenAsync();
 
     /// <summary>Ends the connection and all its streams at once.</summary>

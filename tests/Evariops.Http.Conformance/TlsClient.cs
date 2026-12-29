@@ -215,6 +215,11 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
         return record;
     }
 
+    /// <summary>The secrets of the client and of the server, for who carries this by something else than records.</summary>
+    public (byte[] Client, byte[] Server) HandshakeSecrets { get; private set; }
+
+    public (byte[] Client, byte[] Server) ApplicationSecrets { get; private set; }
+
     /// <summary>The same message, for a test to say it otherwise.</summary>
     public byte[] FinishMessage => _finish;
 
@@ -246,7 +251,8 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
         }
     }
 
-    private void HearMessages(byte[] messages)
+    /// <summary>Whole messages of the server.</summary>
+    public void HearMessages(byte[] messages)
     {
         for (int at = 0, length; at < messages.Length; at += length)
         {
@@ -277,6 +283,7 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
                 HearHello(message);
                 _keys.EnterHandshake(Hello.Share(message[^(isStrict ? 1568 : 1120)..]), client, server); // its key is the last of its extensions
                 (_ours, _theirs, _handshake) = (new Protection(client), new Protection(server), client);
+                HandshakeSecrets = (client, server);
                 continue;
             }
 
@@ -288,6 +295,7 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
             _keys.Finish(_handshake, proof);
             _finish = Message(20, proof);
             _keys.EnterApplication(_application, server);
+            ApplicationSecrets = (_application, server);
             _theirs = new Protection(server);
         }
     }

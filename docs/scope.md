@@ -120,13 +120,17 @@ library beside the server, which it knows and which does not know it: who has no
 
 | Part | State |
 |:--|:--|
-| Packets: their headers, several in a datagram, their numbers; how they are protected, and the keys that change under way; Retry, other versions, connections that were forgotten | there and tested, also with the QUIC of OpenSSL as a client; nothing uses them yet |
-| Frames, streams, flow control, the handshake over them, the names of a connection | to come |
-| Losses and congestion (RFC 9002) | to come |
+| Packets: their headers, several in a datagram, their numbers; how they are protected, and the keys that change under way; Retry, other versions, connections that were forgotten | there and tested, also with the QUIC of OpenSSL as a client |
+| A connection: its frames, the handshake over them, with both profiles and sessions, its streams and what each end may send, what came and what is told of it, the names of the client, its end | there and tested, without a network nor a clock: datagrams go in and out by calls. HTTP/3 is served over it so, and curl and OpenSSL had theirs through a carrier made for the occasion |
+| Losses and congestion (RFC 9002), and what else takes time: a client that has gone | to come. What is lost is not sent again yet, and everything that a client takes leaves at once |
 | UDP, by .NET's sockets, then by io_uring | to come |
 
 - **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, that neither profile takes.
   Browsers have `X25519MLKEM768` over QUIC as over TCP.
+- **Until a client has shown that it is where it says, it is sent three times what came at the most**, and nothing of the application comes or goes before the handshake is over: what
+  comes too early is dropped, and the client sends it again.
+- **What is written is copied, up to 512 KB of a connection**, for its writer to go on at once. Past that it is lent, and who wrote it waits until the client has it.
+- **There is no way for a client to move to another address** yet, and it is told so. It may change its name.
 - **A packet that was made up costs an exception**: the AES-GCM of .NET has no other way to say that one does not open. A packet for a connection that there is not costs nothing.
 
 ## Layout of the repository

@@ -1,0 +1,78 @@
+namespace Evariops.Http.Quic;
+
+/// <summary>Numbers, as the rows that they make: from the first up to one that is not among them. They are in order, and no two touch.</summary>
+internal sealed class Ranges
+{
+    private (long Start, long End)[] _all = new (long, long)[4];
+
+    public int Count { get; private set; }
+
+    public (long Start, long End) this[int index] => _all[index];
+
+    /// <summary>Whether all these are among them.</summary>
+    public bool Has(long start, long end)
+    {
+        for (int i = Count - 1; i >= 0; i--)
+        {
+            if (_all[i].Start <= start)
+                return end <= _all[i].End;
+        }
+
+        return false;
+    }
+
+    public void Add(long start, long end)
+    {
+        if (start >= end)
+            return;
+        int at = Count; // behind all those that end before it: most come at the end
+        while (at > 0 && _all[at - 1].End >= start)
+            at--;
+        int next = at; // the first that begins behind it
+        while (next < Count && _all[next].Start <= end)
+        {
+            start = Math.Min(start, _all[next].Start);
+            end = Math.Max(end, _all[next].End);
+            next++;
+        }
+
+        if (next == at)
+        {
+            if (Count == _all.Length)
+                Array.Resize(ref _all, 2 * Count);
+            Array.Copy(_all, at, _all, at + 1, Count - at);
+            Count++;
+        }
+        else if (next > at + 1)
+        {
+            Array.Copy(_all, next, _all, at + 1, Count - next);
+            Count -= next - at - 1;
+        }
+
+        _all[at] = (start, end);
+    }
+
+    /// <summary>Takes out all that is below.</summary>
+    public void RemoveBelow(long number)
+    {
+        int gone = 0;
+        while (gone < Count && _all[gone].End <= number)
+            gone++;
+        Count -= gone;
+        Array.Copy(_all, gone, _all, 0, Count);
+        if (Count > 0 && _all[0].Start < number)
+            _all[0].Start = number;
+    }
+
+    /// <summary>Takes out so many of the first ones.</summary>
+    public void RemoveFirst(long count)
+    {
+        _all[0].Start += count;
+        if (_all[0].Start < _all[0].End)
+            return;
+        Count--;
+        Array.Copy(_all, 1, _all, 0, Count);
+    }
+
+    public void Clear() => Count = 0;
+}
