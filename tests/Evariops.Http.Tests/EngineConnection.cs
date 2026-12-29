@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Pipelines;
 using System.Text;
 using Evariops.Http.Hosting;
@@ -39,7 +40,26 @@ internal sealed class EngineConnection : IDuplexPipe
 
     public void Stop() => _stopping.Cancel();
 
-    public async Task SendAsync(string text) => await _sent.Writer.WriteAsync(Encoding.Latin1.GetBytes(text));
+    public Task SendAsync(string text) => SendAsync(Encoding.Latin1.GetBytes(text));
+
+    public async Task SendAsync(byte[] bytes) => await _sent.Writer.WriteAsync(bytes);
+
+    /// <summary>So many seconds pass.</summary>
+    public void Wait(int seconds)
+    {
+        for (int i = 0; i < seconds; i++)
+            Clock.Look();
+    }
+
+    /// <summary>What the engine has answered and flushed up to now, which is read no more.</summary>
+    public byte[] TakeAnswer()
+    {
+        if (!_answered.Reader.TryRead(out ReadResult read))
+            return [];
+        byte[] answer = read.Buffer.ToArray();
+        _answered.Reader.AdvanceTo(read.Buffer.End);
+        return answer;
+    }
 
     /// <summary>Sends nothing more, and gives all that the engine answered until it was done.</summary>
     public async Task<string> EndAsync()

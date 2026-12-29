@@ -51,6 +51,7 @@ public sealed class WebSocketLink : IDisposable
         _output = output;
         _buffer = received;
         _watch = watch;
+        watch.Waits(ConnectionWatch.For.Message);
     }
 
     // ---- The beginning --------------------------------------------------------------------------------------
@@ -249,6 +250,7 @@ public sealed class WebSocketLink : IDisposable
             int code = payload.Length >= 2 ? BinaryPrimitives.ReadUInt16BigEndian(payload) : 1000;
             bool isValid = payload.Length != 1 && code is (>= 1000 and <= 1003) or (>= 1007 and <= 1014) or (>= 3000 and <= 4999);
             End(!isValid ? 1002 : payload.Length > 2 && !Utf8.IsValid(payload[2..]) ? 1007 : code);
+            _watch.ClientStillSends = false; // this is what it ended with
         }
     }
 
@@ -261,6 +263,7 @@ public sealed class WebSocketLink : IDisposable
         BinaryPrimitives.WriteUInt16BigEndian(payload, (ushort)code);
         Write(Close, payload);
         _isOver = true;
+        _watch.ClientStillSends = true;
     }
 
     // ---- Writing --------------------------------------------------------------------------------------------
@@ -317,14 +320,18 @@ public sealed class WebSocketLink : IDisposable
             _input.AdvanceTo(_buffer.End);
         else
             _input.AdvanceTo(_buffer.GetPosition(_at), _buffer.End);
+        if (_watch.IsStopping)
+            End(1001); // the server goes away
         if (_unflushed)
         {
             _unflushed = false;
             ValueTask<FlushResult> flushing = _output.FlushAsync();
-            if (!flushing.IsCompleted)
+            bool waits = !flushing.IsCompleted;
+            if (waits)
                 _watch.Waits(ConnectionWatch.For.Room);
             FlushResult flushed = await flushing.ConfigureAwait(false);
-            _watch.Waits(ConnectionWatch.For.Nothing);
+            if (waits)
+                _watch.Waits(ConnectionWatch.For.Message);
             if (flushed.IsCompleted)
                 return false;
         }
@@ -334,6 +341,6 @@ public sealed class WebSocketLink : IDisposable
         ReadResult read = await _input.ReadAsync().ConfigureAwait(false);
         _buffer = read.Buffer;
         _at = 0;
-        return !read.IsCanceled && !(read.IsCompleted && _buffer.Length <= left);
+        return !read.IsCompleted || _buffer.Length > left; // one that is cancelled, for the server stops, comes back here
     }
 }

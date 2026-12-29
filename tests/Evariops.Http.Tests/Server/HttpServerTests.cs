@@ -1,7 +1,9 @@
 using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
+using Evariops.Http.WebSockets;
 using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Tests.Server;
@@ -185,6 +187,29 @@ public abstract class HttpServerTests
         await begun.Task.WaitAsync(s_guard, Cancelled); // before that, the connection waits for a request, and just ends
         await server.StopAsync(Cancelled).WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
         await Assert.ThrowsAnyAsync<IOException>(() => ReadToEndAsync(client));
+    }
+
+    /// <summary>It would hold the server for as long as it may take to stop.</summary>
+    [Fact]
+    public async Task An_open_WebSocket_is_told_that_the_server_stops()
+    {
+        await using HttpServer server = Started(new Router().Map(Verb.Get, "/", static async exchange =>
+        {
+            using WebSocketLink socket = exchange.AcceptWebSocket()!;
+            do
+            {
+                while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
+                    socket.Write(kind, message);
+            }
+            while (await socket.WaitAsync());
+        }));
+        using var client = new ClientWebSocket();
+        await client.ConnectAsync(new Uri($"ws://{server.Addresses[0]}/"), Cancelled);
+        Task stopping = server.StopAsync(Cancelled);
+        WebSocketReceiveResult last = await client.ReceiveAsync(new byte[16], Cancelled).WaitAsync(s_guard, Cancelled);
+        Assert.Equal((WebSocketMessageType.Close, WebSocketCloseStatus.EndpointUnavailable), (last.MessageType, last.CloseStatus!.Value));
+        await client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, Cancelled);
+        await stopping.WaitAsync(TimeSpan.FromSeconds(8), Cancelled);
     }
 
     // ---- Connections ----------------------------------------------------------------------------------------

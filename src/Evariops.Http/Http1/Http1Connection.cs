@@ -35,7 +35,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     // The request
     private long _length;        // of its body, -1: not given
     private long _bodyLeft;
-    private bool _isChunked, _keepsAlive, _awaitsContinue, _isOld;
+    private bool _isChunked, _keepsAlive, _awaitsContinue, _isOld, _hasWaitedForBody;
     private Chunks _chunks;
     private PooledBuffer? _body; // out of its chunks
     private long _held;          // of the buffer, what the last read gave to the handler
@@ -62,18 +62,18 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 ReadResult read = await reading.ConfigureAwait(false);
                 _buffer = read.Buffer;
                 _inputEnded = read.IsCompleted;
-                if (read.IsCanceled)
-                    return; // the server stops
+                if (read.IsCanceled && _buffer.IsEmpty)
+                    return; // the server stops, or no request came for long. One that came at that very moment is served
                 while (!_buffer.IsEmpty)
                 {
                     if (!TryTakeHead())
                         break;
+                    watch.Waits(ConnectionWatch.For.Nothing); // what the handler waits for, it says
                     ValueTask served = Serve();
                     if (!served.IsCompletedSuccessfully)
                     {
                         // A handler that waits: what was answered before it leaves meanwhile. Awaited here, where the connection has its state
                         // already, rather than in a method of its own, which would allocate one for each request that waits
-                        watch.Waits(ConnectionWatch.For.Nothing);
                         if (!served.IsCompleted && _unflushed && _stage == Stage.Nothing)
                         {
                             _unflushed = false;
@@ -285,7 +285,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _stage = Stage.Nothing;
         _length = -1;
         _bodyLeft = _held = 0;
-        _isChunked = _awaitsContinue = _isOld = false;
+        _isChunked = _awaitsContinue = _isOld = _hasWaitedForBody = false;
         _keepsAlive = true;
 
         int line = text.IndexOf((byte)'\r');
@@ -549,12 +549,24 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         long had = _buffer.Length;
         _buffer = default;
         ValueTask<ReadResult> reading = input.ReadAsync();
-        if (!reading.IsCompleted)
+        ReadResult read;
+        if (reading.IsCompleted)
+        {
+            read = await reading.ConfigureAwait(false);
+        }
+        else
+        {
+            if (!_hasWaitedForBody)
+                watch.BodyBegins();
+            _hasWaitedForBody = true;
             watch.Waits(ConnectionWatch.For.Body);
-        ReadResult read = await reading.ConfigureAwait(false);
+            read = await reading.ConfigureAwait(false);
+            watch.Waits(ConnectionWatch.For.Nothing); // from here on, the handler takes the time it likes
+        }
+
         _buffer = read.Buffer;
         watch.Received(_buffer.Length - had);
-        if (read.IsCanceled || (read.IsCompleted && _buffer.Length <= had))
+        if (read.IsCompleted && _buffer.Length <= had) // one that is cancelled, by a stop that came just before this request, reads again
         {
             _keepsAlive = false;
             throw new IOException("The body ended before its end.");

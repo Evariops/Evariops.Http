@@ -24,6 +24,9 @@ public abstract class ConnectionWatch
 
         /// <summary>A client that reads its responses.</summary>
         Room,
+
+        /// <summary>A message, which may never come: only the server that stops ends that.</summary>
+        Message,
     }
 
     private const int ForRequest = 130, ForHead = 30, ForBody = 5, ForRoom = 60;
@@ -33,7 +36,11 @@ public abstract class ConnectionWatch
     private readonly CancellationToken _stopping;
     private For _for;
     private int _seconds;
-    private long _bytes;
+    private int _bodySeconds; // spent waiting for the body of this request
+    private long _bodyBytes;  // that came meanwhile
+    private For _answer;      // of WaitsFor, and for how many seconds it has been the same
+    private int _answerSeconds;
+    private bool _hasToldStop;
 
     /// <summary>Watches a connection.</summary>
     /// <param name="received">What the client sends, as it comes from the network. A read that waits there is cancelled when the server stops.</param>
@@ -50,12 +57,10 @@ public abstract class ConnectionWatch
     protected internal abstract void Abort(string reason);
 
     /// <summary>
-    /// Asked once a second of a connection that waits for several things at once: whether it waits for its client, which has neither sent nor taken
-    /// a byte since the last time.
+    /// Asked once a second of a connection that does several things at once: what it waits for, all of them together. That is a request when there is
+    /// none, and room when nothing goes on for want of its client, which has neither sent nor taken a byte since the last time.
     /// </summary>
-    internal Func<bool>? IsStalled { get; set; }
-
-    private int _stalled;
+    internal Func<For>? WaitsFor { get; set; }
 
     /// <summary>Whether the server stops: a connection ends after the request that it serves.</summary>
     internal bool IsStopping => _stopping.IsCancellationRequested;
@@ -68,36 +73,56 @@ public abstract class ConnectionWatch
 
     internal void Waits(For what)
     {
-        if (what is For.Head or For.Body && _for == what)
+        if (what == For.Head && _for == what)
             return; // the time goes on
         _for = what;
         _seconds = 0;
-        _bytes = 0;
     }
 
-    internal void Received(long bytes) => _bytes += bytes;
+    /// <summary>
+    /// The body of another request is waited for. Its speed is that of all the time that is spent waiting for it (<see cref="For.Body"/>): one that comes
+    /// byte after byte is too slow, and what the handler does between two pieces does not count.
+    /// </summary>
+    internal void BodyBegins()
+    {
+        _bodySeconds = 0;
+        _bodyBytes = 0;
+    }
+
+    internal void Received(long bytes) => _bodyBytes += bytes;
 
     /// <summary>Cuts the connection if its client is late. The host calls this once a second, from the time it made this until the connection ends.</summary>
     public void Look()
     {
         For what = _for;
-        if (IsStopping && what == For.Request)
+        int seconds = ++_seconds;
+        if (WaitsFor is { } asked)
         {
+            For answer = asked();
+            _answerSeconds = answer == _answer ? _answerSeconds + 1 : 1;
+            _answer = answer;
+            if (what == For.Nothing)
+                (what, seconds) = (answer, _answerSeconds);
+        }
+
+        // Its read ends, and it sees why: it tells its client and ends. One that serves requests all the time is told of the stop too, once
+        if (IsStopping && (what is For.Request or For.Message || (WaitsFor is not null && !_hasToldStop)))
+        {
+            _hasToldStop = true;
             _received.CancelPendingRead();
             return;
         }
 
-        _stalled = IsStalled?.Invoke() == true ? _stalled + 1 : 0;
-        int seconds = ++_seconds;
-        bool isLate = what switch
+        switch (what)
         {
-            For.Request => seconds > ForRequest,
-            For.Head => seconds > ForHead,
-            For.Room => seconds > ForRoom,
-            For.Body => seconds > ForBody && _bytes < (long)seconds * LeastBytesPerSecond,
-            _ => false,
-        };
-        if (isLate || _stalled > ForRoom)
-            Abort("The client is too slow.");
+            case For.Request when seconds > ForRequest:
+                _received.CancelPendingRead(); // nothing is under way: it ends as it does when the server stops
+                break;
+            case For.Head when seconds > ForHead:
+            case For.Room when seconds > ForRoom:
+            case For.Body when ++_bodySeconds > ForBody && _bodyBytes < (long)_bodySeconds * LeastBytesPerSecond:
+                Abort("The client is too slow.");
+                break;
+        }
     }
 }

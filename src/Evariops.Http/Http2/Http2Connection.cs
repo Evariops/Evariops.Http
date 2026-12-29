@@ -51,6 +51,7 @@ internal sealed class Http2Connection
     private int _credit, _noise;
     private int _last;      // the highest stream the client began...
     private int _firstUsed; // ... and from where on it left none out
+    private int _lastServed; // the highest when the server stopped: those after it are refused
 
     // The headers that are not whole yet
     private PooledBuffer? _block;
@@ -63,30 +64,39 @@ internal sealed class Http2Connection
         _output = output;
         _router = router;
         _watch = watch;
-        watch.IsStalled = IsStalled;
+        watch.WaitsFor = WaitsFor;
     }
 
     private long _moved, _movedThen; // bytes of bodies, sent and received
+    private int _turns, _turnsThen;  // of frames read
 
-    /// <summary>Once a second: a request waits for its body, or a response for the client's window, and nothing comes.</summary>
-    private bool IsStalled()
+    /// <summary>
+    /// Once a second. The next request, when none runs and no frame came either. Or its client, when a request waits for its body, or a response for the
+    /// client's window, and nothing comes.
+    /// </summary>
+    private ConnectionWatch.For WaitsFor()
     {
-        if (_streams.Count == 0) // a hint: read again below
-            return false;
+        if (_streams.Count == 0) // read without the connection: one that begins now is seen the next time
+        {
+            bool came = _turns != _turnsThen;
+            _turnsThen = _turns;
+            return came ? ConnectionWatch.For.Nothing : ConnectionWatch.For.Request;
+        }
+
         bool taken = Enter();
         try
         {
             bool hasMoved = _moved != _movedThen;
             _movedThen = _moved;
             if (hasMoved)
-                return false;
+                return ConnectionWatch.For.Nothing;
             foreach (Http2Stream stream in _streams.Values)
             {
                 if (stream.WaitsForClient)
-                    return true;
+                    return ConnectionWatch.For.Room;
             }
 
-            return false;
+            return ConnectionWatch.For.Nothing;
         }
         finally
         {
@@ -128,7 +138,7 @@ internal sealed class Http2Connection
             {
                 ValueTask<ReadResult> reading = _input.ReadAsync();
                 if (!reading.IsCompleted)
-                    _watch.Waits(!_hasSettings ? ConnectionWatch.For.Head : _streams.Count == 0 ? ConnectionWatch.For.Request : ConnectionWatch.For.Nothing);
+                    _watch.Waits(!_hasSettings ? ConnectionWatch.For.Head : ConnectionWatch.For.Nothing); // then see WaitsFor
                 ReadResult read = await reading.ConfigureAwait(false);
                 ReadOnlySequence<byte> buffer = read.Buffer;
                 Task? room = Turn(ref buffer, read.IsCanceled);
@@ -194,6 +204,7 @@ internal sealed class Http2Connection
     private Task? Turn(ref ReadOnlySequence<byte> buffer, bool stops)
     {
         bool taken = Enter();
+        _turns++;
         try
         {
             if (stops)
@@ -222,9 +233,11 @@ internal sealed class Http2Connection
         return room;
     }
 
-    /// <summary>The server stops: the client begins no more requests here, those that run are answered.</summary>
+    /// <summary>The server stops, or nothing was asked for long: the client begins no more requests here, those that run are answered.</summary>
     private void Stop()
     {
+        if (!_isStopping)
+            _lastServed = _last;
         _isStopping = true;
         WriteGoAway(Http2Error.None);
         _isOver = _streams.Count == 0;
@@ -240,7 +253,7 @@ internal sealed class Http2Connection
     private void WriteGoAway(Http2Error error)
     {
         Span<byte> payload = stackalloc byte[8];
-        BinaryPrimitives.WriteInt32BigEndian(payload, _last);
+        BinaryPrimitives.WriteInt32BigEndian(payload, _isStopping ? _lastServed : _last); // once told, it does not grow
         BinaryPrimitives.WriteUInt32BigEndian(payload[4..], (uint)error);
         WriteFrame(GoAwayFrame, 0, 0, payload);
     }
