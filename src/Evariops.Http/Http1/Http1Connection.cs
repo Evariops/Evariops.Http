@@ -43,7 +43,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     // The response
     private Stage _stage;
     private long _toWrite;       // of a response whose length was told
-    private PooledBuffer? _fields;
+    private PooledBuffer? _fields, _trailers;
     private bool _unflushed;
 
     public override long? ContentLength => _isChunked ? null : _length < 0 ? 0 : _length;
@@ -157,7 +157,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
 
         if (_stage == Stage.StartedInChunks && Verb != Verb.Head)
-            Write("0\r\n\r\n"u8);
+            WriteLastChunk();
         else if (_stage == Stage.Started && _toWrite > 0 && Verb != Verb.Head)
             _keepsAlive = false; // shorter than was told: the client sees it by the end of the connection
         long drained = 0;
@@ -173,6 +173,20 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         if (_keepsAlive)
             await ReadAsync().ConfigureAwait(false); // gives the last piece back
         _body?.Release();
+    }
+
+    private void WriteLastChunk()
+    {
+        if (_trailers is not { Length: > 0 } trailers)
+        {
+            Write("0\r\n\r\n"u8);
+            return;
+        }
+
+        Write("0\r\n"u8);
+        Write(trailers.Written);
+        Write("\r\n"u8);
+        trailers.Release();
     }
 
     private bool BodyIsLeft => _isChunked ? !_chunks.IsOver : _bodyLeft > 0;
@@ -405,12 +419,12 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             ReadOnlySpan<byte> authority = end < 0 ? target[scheme..] : target.Slice(scheme, end);
             if (authority.IsEmpty || !Grammar.IsAuthority(authority))
                 RequestException.Throw(400, "The target is not valid.");
+            SetAuthority(at + scheme, authority.Length); // rather than that of Host (RFC 9112, 3.2.2)
             if (end < 0 || target[scheme + end] == '?')
             {
                 // No path: it is that of the root. The byte before is no more read
                 int from = end < 0 ? target.Length : scheme + end;
-                Head.Bytes[at + from - 1] = (byte)'/';
-                SetTarget(at + from - 1, target.Length - from + 1);
+                PutPath(target[from..]);
                 return;
             }
 
@@ -419,6 +433,18 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
 
         SetTarget(at, target.Length);
+    }
+
+    /// <summary>The path that the target has not, and its query, behind the head: the bytes before are those of the authority.</summary>
+    private void PutPath(ReadOnlySpan<byte> query)
+    {
+        Head head = Head;
+        int at = head.Used, length = query.Length + 1;
+        byte[] path = [(byte)'/', .. query];
+        head.Ensure(at + length);
+        path.CopyTo(head.Bytes, at);
+        head.Used = at + length;
+        SetTarget(at, length);
     }
 
     private void Known(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value, ref int hosts)
@@ -513,7 +539,30 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             room -= _body.Length - before;
             _buffer = _buffer.Slice(used);
             if (used < piece.Length)
-                return; // no more room, or over
+                break; // no more room, or over
+        }
+
+        if (_chunks.IsOver && _chunks.Trailers is { Length: > 0 } trailers)
+            TakeTrailers(trailers);
+    }
+
+    private void TakeTrailers(PooledBuffer lines)
+    {
+        Head head = Head;
+        int start = head.Used, length = lines.Length;
+        head.Ensure(start + length);
+        lines.Written.CopyTo(head.Bytes.AsSpan(start));
+        head.Used = start + length;
+        lines.Release();
+        for (int at = start; at < start + length;)
+        {
+            ReadOnlySpan<byte> line = head.Bytes.AsSpan(at, start + length - at);
+            line = line[..line.IndexOf((byte)'\n')];
+            int colon = line.IndexOf((byte)':');
+            ReadOnlySpan<byte> value = line[(colon + 1)..];
+            int spaces = value.IndexOfAnyExcept((byte)' ', (byte)'\t');
+            head.AddTrailer(at, colon, at + colon + 1 + Math.Max(spaces, 0), Grammar.Trim(value).Length);
+            at += line.Length + 1;
         }
     }
 
@@ -585,9 +634,18 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     // ---- The response ---------------------------------------------------------------------------------------
 
-    private protected override void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    private protected override void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(_fields ??= new PooledBuffer(), name, value);
+
+    private protected override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
-        PooledBuffer fields = _fields ??= new PooledBuffer();
+        if (_stage == Stage.StartedInChunks)
+            WriteField(_trailers ??= new PooledBuffer(), name, value);
+    }
+
+    public override ValueTask FlushAsync() => _unflushed ? FlushOrThrow() : default;
+
+    private static void WriteField(PooledBuffer fields, ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    {
         fields.Write(name);
         fields.Write(": "u8);
         fields.Write(value);

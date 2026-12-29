@@ -25,6 +25,17 @@ public abstract class Exchange
     /// <summary>What follows the question mark.</summary>
     public ReadOnlySpan<byte> Query => _queryLength == 0 ? default : Head.Bytes.AsSpan(_target + _pathLength + 1, _queryLength);
 
+    /// <summary>The host that the client asked, and perhaps its port: the authority of the target when it has one, or the Host field.</summary>
+    public ReadOnlySpan<byte> Authority => _authorityLength > 0 ? Head.Bytes.AsSpan(_authority, _authorityLength) : TryGetHeader("host"u8, out ReadOnlySpan<byte> host) ? host : default;
+
+    private int _authority, _authorityLength;
+
+    private protected void SetAuthority(int at, int length)
+    {
+        _authority = at;
+        _authorityLength = length;
+    }
+
     /// <summary>What the route left of the path to its handler.</summary>
     public ReadOnlySpan<byte> Rest => Path[RestAt..];
 
@@ -114,6 +125,12 @@ public abstract class Exchange
     /// <summary>What has come of the body since the last call, which it takes the place of. Empty: the body is over.</summary>
     public abstract ValueTask<ReadOnlySequence<byte>> ReadAsync();
 
+    /// <summary>
+    /// A field that came behind the body, whatever the case of its name: there once the body was read to its end. A client that says there what it should
+    /// have said before is not to be believed, which is why those are not among the fields of the request.
+    /// </summary>
+    public bool TryGetTrailer(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => Head.TryGetTrailer(name, out value);
+
     // ---- The response ---------------------------------------------------------------------------------------
 
     /// <summary>The status of the response, 200 unless it is told another.</summary>
@@ -125,7 +142,7 @@ public abstract class Exchange
     /// <exception cref="ArgumentException">HTTP has no such field: written as it is, it could end the response, and begin another.</exception>
     public void AddHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
-        if (FieldKinds.Of(name) != FieldKind.Other || !Grammar.IsValue(value))
+        if (FieldKinds.Of(name) is not (FieldKind.Other or FieldKind.Cookie) || !Grammar.IsValue(value))
             throw new ArgumentException("This is no field that a response may have.");
         WriteField(name, value);
     }
@@ -188,6 +205,31 @@ public abstract class Exchange
     /// <summary>A piece of the body. Over once the connection has room for the next.</summary>
     public abstract ValueTask WriteAsync(ReadOnlySequence<byte> piece);
 
+    /// <summary>
+    /// Has what was written leave now, the head of the response included. Without it, small pieces over HTTP/1.1 leave together, when there are enough of
+    /// them, or when the handler reads the body or ends.
+    /// </summary>
+    public abstract ValueTask FlushAsync();
+
+    /// <summary>
+    /// A field that goes behind the body of a response that was started, until its handler ends. Over HTTP/1.1, only a response whose length was not told
+    /// has room for it: another goes without.
+    /// </summary>
+    /// <param name="name">Its name, as for <see cref="AddHeader"/>.</param>
+    /// <param name="value">Its value, on one line.</param>
+    /// <exception cref="ArgumentException">HTTP has no such field.</exception>
+    /// <exception cref="InvalidOperationException">The response was not started.</exception>
+    public void AddTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    {
+        if (FieldKinds.Of(name) is not (FieldKind.Other or FieldKind.Cookie) || !Grammar.IsValue(value))
+            throw new ArgumentException("This is no field that a response may have.");
+        if (!HasStarted)
+            throw new InvalidOperationException("The response has not started: this may go before its body.");
+        WriteTrailer(name, value);
+    }
+
+    private protected abstract void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value);
+
     /// <summary>Whether a response was given or started.</summary>
     public abstract bool HasStarted { get; }
 
@@ -213,5 +255,6 @@ public abstract class Exchange
     {
         Status = 200;
         RestAt = 0;
+        _authorityLength = 0;
     }
 }

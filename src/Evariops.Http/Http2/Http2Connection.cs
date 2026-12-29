@@ -475,7 +475,7 @@ internal sealed class Http2Connection
         {
             open.ExpectTrailers();
             _decoder.Decode(block, open);
-            if (!ends || !open.IsValid() || !open.Receive(default, isLast: true))
+            if (!ends || open.TooLarge || !open.IsValid() || !open.Receive(default, isLast: true))
                 ResetAny(id, Http2Error.Protocol);
             else
                 SeeWhetherDone(id);
@@ -843,6 +843,24 @@ internal sealed class Http2Connection
         stream.SendWindow -= data.Length;
     }
 
+    /// <summary>The last of a body, and what goes behind it.</summary>
+    public void WriteEnd(Http2Stream stream, ReadOnlySpan<byte> data)
+    {
+        ReadOnlySpan<byte> trailers = stream.Trailers;
+        if (trailers.IsEmpty)
+        {
+            WriteData(stream, data, isLast: true);
+            return;
+        }
+
+        if (!data.IsEmpty)
+            WriteData(stream, data, isLast: false);
+        if (trailers.Length > MostFrame)
+            WriteLongHeaders(stream.Id, trailers, isLast: true);
+        else
+            WriteFrame(Headers, EndHeaders | EndStream, stream.Id, trailers);
+    }
+
     /// <summary>Writes a body whole, if it fits in a frame and in what the client is ready to take.</summary>
     public bool TryWriteWhole(Http2Stream stream, ReadOnlySpan<byte> body)
     {
@@ -886,7 +904,10 @@ internal sealed class Http2Connection
             if (stream.IsAborted || most <= 0)
                 continue; // a larger window puts it back
             ReadOnlySpan<byte> next = stream.Next(most, out bool isLast);
-            WriteData(stream, next, isLast);
+            if (isLast)
+                WriteEnd(stream, next);
+            else
+                WriteData(stream, next, isLast: false);
             stream.Sent(next.Length);
             if (isLast)
             {

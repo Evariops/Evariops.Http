@@ -30,7 +30,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
     // The request
     private Seen _seen;
     private bool _malformed, _isTrailer;
-    private int _listSize, _path, _pathSize;
+    private int _listSize, _path, _pathSize, _cookies;
     private long _length;          // of the body, -1: not told
     private long _bodyReceived;
     private PooledBuffer _receiving = new(), _reading = new();
@@ -41,7 +41,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
     // The response
     private bool _started, _ended;
     private long _toWrite;
-    private PooledBuffer? _fields;
+    private PooledBuffer? _fields, _trailers;
     private readonly PooledBuffer _rest = new(); // written, and not sent yet
     private ReadOnlyMemory<byte> _lent;          // the same, from memory that stays as it is. Before the rest
 
@@ -75,7 +75,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         Verb = Verb.Other;
         _seen = 0;
         _malformed = _isTrailer = TooLarge = _wantsWhole = false;
-        _listSize = 0;
+        _listSize = _cookies = 0;
         _length = -1;
         _bodyReceived = 0;
         _started = _ended = false;
@@ -90,6 +90,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         _reading.Release();
         GiveUpRest();
         _fields?.Release();
+        _trailers?.Release();
         _lent = default;
     }
 
@@ -97,7 +98,11 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
     Head IFieldSink.Head => Head;
 
-    public void ExpectTrailers() => _isTrailer = true;
+    public void ExpectTrailers()
+    {
+        _isTrailer = true;
+        _listSize = 0;
+    }
 
     public bool Counts(int length)
     {
@@ -115,11 +120,17 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
             return;
         }
 
-        if (kind is FieldKind.Other)
+        if (kind is FieldKind.Other or FieldKind.Cookie)
         {
             _seen |= Seen.Regular;
             if (_isTrailer)
+            {
+                Head.AddTrailer(name, nameLength, value, valueLength);
                 return;
+            }
+
+            if (kind == FieldKind.Cookie)
+                _cookies++;
             if (Head.Count >= Head.MostFields)
                 TooLarge = true;
             else
@@ -147,6 +158,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
             case FieldKind.Authority:
                 Once(Seen.Authority);
                 _malformed |= !Grammar.IsAuthority(text);
+                SetAuthority(value, valueLength);
                 break;
             case FieldKind.ContentLength:
                 _seen |= Seen.Regular;
@@ -187,7 +199,44 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         if (_pathSize == 0 || !Grammar.IsTarget(target) || (target[0] != '/' && !(Verb == Verb.Options && _pathSize == 1 && target[0] == '*')))
             return false;
         SetTarget(_path, _pathSize);
+        if (_cookies > 1)
+            JoinCookies();
         return true;
+    }
+
+    /// <summary>A client may cut its cookies into several fields, to compress each by itself; to a handler, they are one (RFC 9113, 8.2.3).</summary>
+    private void JoinCookies()
+    {
+        Head head = Head;
+        int start = head.Used, first = -1, count = 0;
+        for (int i = 0; i < head.Count; i++)
+        {
+            Head.Field field = head.Fields[i];
+            if (!head.NameOf(field).SequenceEqual("cookie"u8))
+            {
+                head.Fields[count++] = field;
+                continue;
+            }
+
+            head.Ensure(head.Used + 2 + field.ValueLength);
+            if (first < 0)
+            {
+                first = count++; // in the place of the first
+                head.Fields[first] = field;
+            }
+            else
+            {
+                "; "u8.CopyTo(head.Bytes.AsSpan(head.Used));
+                head.Used += 2;
+            }
+
+            head.Bytes.AsSpan(field.Value, field.ValueLength).CopyTo(head.Bytes.AsSpan(head.Used));
+            head.Used += field.ValueLength;
+        }
+
+        head.Count = count;
+        head.Fields[first].Value = start;
+        head.Fields[first].ValueLength = head.Used - start;
     }
 
     public bool IsTargetTooLong => _pathSize > Head.MostTarget;
@@ -304,6 +353,18 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         PooledBuffer fields = _fields ??= new PooledBuffer();
         fields.Advance(HpackEncoder.WriteField(fields.GetSpan(name.Length + value.Length + 16), name, value));
     }
+
+    private protected override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    {
+        PooledBuffer trailers = _trailers ??= new PooledBuffer();
+        trailers.Advance(HpackEncoder.WriteField(trailers.GetSpan(name.Length + value.Length + 16), name, value));
+    }
+
+    /// <summary>What goes behind the body, coded; empty, its last frame ends the stream.</summary>
+    public ReadOnlySpan<byte> Trailers => _trailers is null ? default : _trailers.Written;
+
+    /// <summary>What is written here leaves at once, as far as the client takes it.</summary>
+    public override ValueTask FlushAsync() => default;
 
     private void WriteHead(ReadOnlySpan<byte> contentType, long length, bool isLast)
     {
@@ -427,7 +488,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         {
             _ended = true;
             if (Waiting == 0)
-                connection.WriteData(this, default, isLast: true);
+                connection.WriteEnd(this, default);
         }
     }
 

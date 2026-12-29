@@ -10,6 +10,7 @@ internal enum FieldKind : byte
     Authority,
     UnknownPseudo,
     ContentLength,
+    Cookie, // which HTTP/2 may cut into several
     Te,
     OfConnection, // those that HTTP/2 has no place for
     NotValid,
@@ -32,6 +33,7 @@ internal static class FieldKinds
         return name.Length switch
         {
             2 when name.SequenceEqual("te"u8) => FieldKind.Te,
+            6 when name.SequenceEqual("cookie"u8) => FieldKind.Cookie,
             7 when name.SequenceEqual("upgrade"u8) => FieldKind.OfConnection,
             10 when name.SequenceEqual("connection"u8) || name.SequenceEqual("keep-alive"u8) => FieldKind.OfConnection,
             14 when name.SequenceEqual("content-length"u8) => FieldKind.ContentLength,

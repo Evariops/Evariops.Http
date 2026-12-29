@@ -1,0 +1,58 @@
+using System.Buffers;
+using System.Text;
+using static Evariops.Http.Tests.Http2.FrameClient;
+
+namespace Evariops.Http.Tests.Http2;
+
+/// <summary>What HTTP/2 tells otherwise than HTTP/1.1, and a handler sees the same.</summary>
+public sealed class FieldTests
+{
+    private static readonly Router s_router = new Router()
+        .Map(Verb.Get, "/", static exchange =>
+        {
+            string text = $"{Encoding.Latin1.GetString(exchange.Authority)}|{exchange.HeaderCount}|{(exchange.TryGetHeader("cookie"u8, out ReadOnlySpan<byte> cookie) ? Encoding.Latin1.GetString(cookie) : "none")}";
+            exchange.Respond("text/plain"u8, Encoding.Latin1.GetBytes(text));
+            return default;
+        })
+        .Map(Verb.Post, "/", static async exchange =>
+        {
+            ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(1000);
+            exchange.Start("text/plain"u8, -1);
+            await exchange.WriteAsync(new ReadOnlySequence<byte>(body.ToArray()));
+            exchange.AddTrailer("x-sum"u8, exchange.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum) ? sum : "none"u8);
+        });
+
+    private static byte[] Ask(params (string Name, string Value)[] fields) =>
+        Frame(Headers, EndStream | EndHeaders, 1, [0x82, 0x86, 0x84, .. fields.SelectMany(static f => Literal(f.Name, f.Value))]);
+
+    private static async Task<List<(byte Type, byte Flags, int Stream, byte[] Payload)>> SendAsync(params byte[][] frames)
+    {
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync([.. Preface, .. frames.SelectMany(static f => f)]);
+        return [.. Read(connection.TakeAnswer()).Where(static f => f.Stream == 1)];
+    }
+
+    [Fact]
+    public async Task Cookies_in_pieces_are_one_field()
+    {
+        List<(byte Type, byte Flags, int Stream, byte[] Payload)> got = await SendAsync(Ask((":authority", "a:80"), ("x", "1"), ("cookie", "a=b"), ("y", "2"), ("cookie", "c=d"), ("cookie", "e=f"), ("z", "3")));
+        Assert.Equal("a:80|4|a=b; c=d; e=f", Encoding.Latin1.GetString(got.Single(static f => f.Type == Data).Payload));
+        got = await SendAsync(Ask(("host", "b"), ("cookie", "a=b; c=d")));
+        Assert.Equal("b|2|a=b; c=d", Encoding.Latin1.GetString(got.Single(static f => f.Type == Data).Payload));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Trailers_go_both_ways(bool sends)
+    {
+        byte[] post = Frame(Headers, EndHeaders, 1, [0x83, 0x86, 0x84]);
+        List<(byte Type, byte Flags, int Stream, byte[] Payload)> got = sends
+            ? await SendAsync(post, Frame(Data, 0, 1, "abc"u8.ToArray()), Frame(Headers, EndStream | EndHeaders, 1, Literal("x-sum", "294")))
+            : await SendAsync(post, Frame(Data, EndStream, 1, "abc"u8.ToArray()));
+        Assert.Equal([Headers, Data, Headers], got.Select(static f => f.Type));
+        Assert.Equal([EndHeaders, 0, EndStream | EndHeaders], got.Select(static f => (int)f.Flags));
+        Assert.Equal("abc"u8.ToArray(), got[1].Payload);
+        Assert.Equal(Literal("x-sum", sends ? "294" : "none"), got[2].Payload);
+    }
+}

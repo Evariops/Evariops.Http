@@ -5,7 +5,7 @@ namespace Evariops.Http.Http1;
 
 /// <summary>
 /// Reads a body sent in chunks, whatever the pieces it comes in. Strict where two servers could understand a body differently: sizes are
-/// hexadecimal digits, lines end with CR LF. Extensions and trailers are read, bounded, and dropped.
+/// hexadecimal digits, lines end with CR LF. Extensions are read, bounded, and dropped.
 /// </summary>
 internal struct Chunks
 {
@@ -32,6 +32,9 @@ internal struct Chunks
     private bool _hasColon;
 
     public readonly bool IsOver => _at == At.Over;
+
+    /// <summary>The lines behind the body, each with its end; null, there are none.</summary>
+    public PooledBuffer? Trailers { get; private set; }
 
     /// <summary>Takes what it can of <paramref name="input"/>, and adds the bytes of the body to <paramref name="body"/>, <paramref name="room"/> at most.</summary>
     public int Read(ReadOnlySpan<byte> input, PooledBuffer body, long room)
@@ -148,6 +151,7 @@ internal struct Chunks
 
                     if (!Grammar.IsValue(line))
                         RequestException.Throw(400, "A trailer is not valid.");
+                    (Trailers ??= new PooledBuffer()).Write(rest[..length]);
                     i += length;
                     if (end >= 0)
                     {
@@ -161,6 +165,7 @@ internal struct Chunks
 
                 case At.TrailerEnd:
                     Expect(c, '\n');
+                    Trailers!.Write("\n"u8);
                     i++;
                     _at = At.TrailerStart;
                     break;
