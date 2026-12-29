@@ -273,14 +273,14 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     private bool HasData => !_isReset && _sends && (_out.HasToSend(Math.Min(_maySend, _out.Sent + link.MaySend)) || (_ends && !_hasSentEnd && _out.Sent == _out.Written));
 
     /// <summary>Writes what there is room for, and what of that is to be told again if it is lost.</summary>
-    public void Write(ref FrameWriter writer, SentPackets sent)
+    public void Write(ref FrameWriter writer, Recovery sent)
     {
         if (_stopError >= 0 && writer.Left >= FrameWriter.MostOf(2))
         {
             writer.Byte(FrameType.StopSending);
             writer.Number(id);
             writer.Number(_stopError);
-            sent.Add(new Sent(Told.StreamStop, this, _stopError));
+            sent.Add(QuicLink.Application, new Sent(Told.StreamStop, this, _stopError));
             _stopError = -1;
         }
 
@@ -289,7 +289,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
             writer.Byte(FrameType.MaxStreamData);
             writer.Number(id);
             writer.Number(_allowed);
-            sent.Add(new Sent(Told.StreamRoom, this, _allowed));
+            sent.Add(QuicLink.Application, new Sent(Told.StreamRoom, this, _allowed));
             _tellsRoom = false;
         }
 
@@ -299,7 +299,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
             writer.Number(id);
             writer.Number(_resetError);
             writer.Number(_out.Sent);
-            sent.Add(new Sent(Told.StreamReset, this));
+            sent.Add(QuicLink.Application, new Sent(Told.StreamReset, this));
             _tellsReset = false;
         }
 
@@ -308,7 +308,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         }
     }
 
-    private bool WriteData(ref FrameWriter writer, SentPackets sent)
+    private bool WriteData(ref FrameWriter writer, Recovery sent)
     {
         const int LengthSize = 2, LeastData = 16;
         int header = 1 + FrameWriter.SizeOf(id) + FrameWriter.SizeOf(_out.Written) + LengthSize;
@@ -326,7 +326,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         writer.Reserve(LengthSize);
         writer.WriteShortAt(lengthAt, length);
         _out.CopyTo(offset, writer.Reserve(length));
-        sent.Add(new Sent(Told.StreamData, this, offset, offset + length, isLast));
+        sent.Add(QuicLink.Application, new Sent(Told.StreamData, this, offset, offset + length, isLast));
         return true;
     }
 
@@ -340,6 +340,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
                 _out.Acknowledge(told.Start, told.End);
                 link.Uncopy(copied - _out.Copied);
                 _hasEndArrived |= told.IsLast;
+                _hasSentEnd |= told.IsLast; // though it was taken for lost
                 break;
             case Told.StreamReset:
                 _hasResetArrived = true;

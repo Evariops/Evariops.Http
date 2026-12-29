@@ -1,0 +1,248 @@
+namespace Evariops.Http.Quic;
+
+/// <summary>Who has told the client something, and is to know what became of it.</summary>
+internal interface ITeller
+{
+    /// <summary>The client has it.</summary>
+    void Arrive(int space, in Sent told);
+
+    /// <summary>It is to be told again, unless something else has made it useless.</summary>
+    void Lose(int space, in Sent told);
+
+    /// <summary>Whether it has more to say there, that may be waiting for room.</summary>
+    bool HasNews(int space);
+}
+
+/// <summary>
+/// The packets that are on their way to the client, of the three rows of numbers, and what becomes of them (RFC 9002): one that it does not have though it has later ones is
+/// lost, and when it says nothing at all it is asked, less and less often.
+/// </summary>
+internal sealed class Recovery(ITeller teller)
+{
+    private const int MostReordered = 3;       // packets that overtake one before it is lost
+    private const int MostProbes = 2;          // datagrams at a time
+    private const int MostDoublings = 16;      // of its patience: it will have ended long before
+    private const int Persistent = 3;          // times its patience, without anything that came: the path is another
+
+    private sealed class Space
+    {
+        public readonly SentPackets Sent = new();
+        public long Heard = PacketNumber.None; // the largest that the client has
+        public long LostAt = long.MaxValue;    // when the next of those before it is lost
+        public bool IsAsked;                   // by those that are to be sent now
+        public long RepeatFrom, RepeatUntil;   // what they say again
+    }
+
+    private readonly Space[] _spaces = [new(), new(), new()];
+    private readonly List<(int Size, long SentAt)> _arrived = []; // by the acknowledgment that is being read
+    private bool _isLargestNew;
+    private long _largestSentAt;
+    private int _doublings, _probes;
+    private long _askedAt = long.MinValue;     // when the client was last asked, of whatever row
+
+    public RoundTrip Path { get; } = new();
+
+    public Congestion Congestion => field ??= new Congestion(Path);
+
+    /// <summary>How long the client may wait before it says what it has, once the handshake is over.</summary>
+    public long MostDelay { get; set; } = 25_000;
+
+    /// <summary>After how long the client is asked whether it is there, when it has said something lately. What is to last for a while is told in these.</summary>
+    public long Patience => Path.Patience + MostDelay;
+
+    // ---- What leaves ------------------------------------------------------------------------------------------------
+
+    /// <summary>The number of the next packet, and the largest that the client has.</summary>
+    public long Next(int space) => _spaces[space].Sent.Next;
+
+    public long Heard(int space) => _spaces[space].Heard;
+
+    /// <summary>The packet that is being made tells this.</summary>
+    public void Add(int space, in Sent told) => _spaces[space].Sent.Add(told);
+
+    /// <summary>That packet leaves.</summary>
+    /// <param name="space">Of which row.</param>
+    /// <param name="size">Its bytes.</param>
+    /// <param name="isEliciting">Whether it does anything but to acknowledge others: if not, nobody misses it.</param>
+    /// <param name="now">The time.</param>
+    public void Send(int space, int size, bool isEliciting, long now)
+    {
+        _spaces[space].Sent.Close(now, size, isEliciting);
+        if (isEliciting)
+            Congestion.Send(size, now);
+    }
+
+    /// <summary>Whether a packet is to leave whatever else holds: the client is asked whether it is there.</summary>
+    public bool HasToProbe(int space) => _probes > 0 && _spaces[space].IsAsked;
+
+    /// <summary>A datagram has all that it holds.</summary>
+    public void EndDatagram() => _probes = Math.Max(0, _probes - 1);
+
+    /// <summary>Has the oldest packet that nothing is known of told again, for a probe to be of some use. The packet may still come.</summary>
+    public void Repeat(int space)
+    {
+        Space of = _spaces[space];
+        for (long number = Math.Max(of.Sent.First, of.RepeatFrom); number < of.RepeatUntil; number++)
+        {
+            if (!of.Sent.TryGet(number, out SentPacket packet) || !packet.IsEliciting)
+                continue;
+            of.RepeatFrom = number + 1;
+            Lose(space, packet);
+            return;
+        }
+    }
+
+    private void Lose(int space, in SentPacket packet)
+    {
+        for (long told = packet.First; told < packet.First + packet.Count; told++)
+            teller.Lose(space, _spaces[space].Sent[told]);
+    }
+
+    /// <summary>No packet of this row is of any use to the client any more: its keys are gone (6.4).</summary>
+    public void Drop(int space)
+    {
+        Congestion.Land(_spaces[space].Sent.Flying);
+        _spaces[space].Sent.Clear();
+        (_spaces[space].LostAt, _spaces[space].IsAsked) = (long.MaxValue, false);
+        _doublings = 0;
+    }
+
+    // ---- What the client says that it has ------------------------------------------------------------------------------
+
+    /// <summary>It has the packets from this one to that one. Any number of these make an acknowledgment, that <see cref="EndAcknowledgment"/> ends.</summary>
+    public void Take(int space, long start, long last, long largest)
+    {
+        SentPackets sent = _spaces[space].Sent;
+        for (long number = Math.Max(start, sent.First); number <= last; number++)
+        {
+            if (!sent.TryGet(number, out SentPacket packet))
+                continue;
+            sent.Remove(number);
+            if (number == largest)
+                (_isLargestNew, _largestSentAt) = (true, packet.Time);
+            if (packet.IsEliciting)
+                _arrived.Add((packet.Size, packet.Time));
+            for (long told = packet.First; told < packet.First + packet.Count; told++)
+                teller.Arrive(space, sent[told]);
+        }
+    }
+
+    /// <summary>All of an acknowledgment was read.</summary>
+    /// <param name="space">Of which row.</param>
+    /// <param name="largest">The largest number in it.</param>
+    /// <param name="delay">How long the client says that it kept it.</param>
+    /// <param name="now">The time.</param>
+    public void EndAcknowledgment(int space, long largest, long delay, long now)
+    {
+        Space of = _spaces[space];
+        of.Heard = Math.Max(of.Heard, largest);
+        if (_isLargestNew && _arrived.Count > 0)
+        {
+            Path.Take(now - _largestSentAt, Math.Min(delay, MostDelay), now);
+            Congestion.Time(_largestSentAt, now);
+        }
+
+        if (_isLargestNew || _arrived.Count > 0)
+            _doublings = 0;
+        FindLost(space, now);
+        foreach ((int size, long sentAt) in _arrived)
+        {
+            Congestion.Land(size);
+            Congestion.Arrive(size, sentAt, now);
+        }
+
+        _arrived.Clear();
+        _isLargestNew = false;
+    }
+
+    /// <summary>Those that the client does not have, and has later ones: enough of them, or for long enough (6.1).</summary>
+    private void FindLost(int space, long now)
+    {
+        Space of = _spaces[space];
+        SentPackets sent = of.Sent;
+        of.LostAt = long.MaxValue;
+        long lostAfter = Path.LostAfter, last = -1, first = -1;
+        bool isPersistent = false;
+        for (long number = sent.First; number < of.Heard; number++)
+        {
+            if (!sent.TryGet(number, out SentPacket packet))
+            {
+                first = -1; // it came
+                continue;
+            }
+
+            if (packet.Time > now - lostAfter && of.Heard < number + MostReordered)
+            {
+                of.LostAt = Math.Min(of.LostAt, packet.Time + lostAfter);
+                continue;
+            }
+
+            sent.Remove(number);
+            if (!packet.IsEliciting)
+                continue;
+            Congestion.Land(packet.Size);
+            Lose(space, packet);
+            last = packet.Time;
+            if (packet.Time <= Path.KnownSince)
+                continue;
+            first = first < 0 ? packet.Time : first;
+            isPersistent |= last - first > Persistent * Patience;
+        }
+
+        sent.Trim();
+        if (last < 0)
+            return;
+        Congestion.Lose(last, now);
+        if (!isPersistent)
+            return;
+        Congestion.Restart(now);
+        Path.Doubt();
+    }
+
+    // ---- What the time brings --------------------------------------------------------------------------------------------
+
+    /// <summary>When <see cref="Look"/> has something to do, if nothing comes until then.</summary>
+    /// <param name="maySend">Whether anything may be sent to the client at all: else it is not asked.</param>
+    public long LookAt(bool maySend)
+    {
+        long lost = Math.Min(_spaces[0].LostAt, Math.Min(_spaces[1].LostAt, _spaces[2].LostAt));
+        return lost != long.MaxValue || !maySend ? lost : AskAt();
+    }
+
+    private long AskAt()
+    {
+        long at = long.MaxValue;
+        for (int space = 0; space < _spaces.Length; space++)
+        {
+            if (_spaces[space].Sent.Flying > 0)
+                at = Math.Min(at, Math.Max(_spaces[space].Sent.LastEliciting, _askedAt) + ((Path.Patience + (space == _spaces.Length - 1 ? MostDelay : 0)) << _doublings));
+        }
+
+        return at;
+    }
+
+    public void Look(long now, bool maySend)
+    {
+        if (LookAt(maySend) > now)
+            return;
+        bool wereLost = false;
+        for (int space = 0; space < _spaces.Length; space++)
+        {
+            if (_spaces[space].LostAt > now)
+                continue;
+            FindLost(space, now);
+            wereLost = true;
+        }
+
+        if (wereLost)
+            return;
+        _doublings = Math.Min(_doublings + 1, MostDoublings);
+        (_probes, _askedAt) = (MostProbes, now);
+        for (int at = 0; at < _spaces.Length; at++)
+        {
+            // Not only where something is on its way: what was lost may wait for room, that what the client cannot read without it takes
+            Space space = _spaces[at];
+            (space.IsAsked, space.RepeatFrom, space.RepeatUntil) = (space.Sent.Flying > 0 || teller.HasNews(at), 0, space.Sent.Next);
+        }
+    }
+}

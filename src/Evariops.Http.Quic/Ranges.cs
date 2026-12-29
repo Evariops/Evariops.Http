@@ -64,6 +64,37 @@ internal sealed class Ranges
             _all[0].Start = number;
     }
 
+    /// <summary>Takes these out.</summary>
+    public void Remove(long start, long end)
+    {
+        for (int i = Count - 1; i >= 0 && start < end && _all[i].End > start; i--)
+        {
+            (long first, long behind) = _all[i];
+            if (first >= end)
+                continue;
+            if (first < start && behind > end) // it is cut in two
+            {
+                _all[i].End = start;
+                Add(end, behind);
+                return;
+            }
+
+            if (first < start)
+            {
+                _all[i].End = start;
+            }
+            else if (behind > end)
+            {
+                _all[i].Start = end;
+            }
+            else
+            {
+                Count--;
+                Array.Copy(_all, i + 1, _all, i, Count - i);
+            }
+        }
+    }
+
     /// <summary>Takes out so many of the first ones.</summary>
     public void RemoveFirst(long count)
     {

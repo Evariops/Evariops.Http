@@ -17,7 +17,7 @@ public sealed class BytesOfStreamsTests
         for (int i = 0; i < 5000; i++)
         {
             long start = random.Next(300), end = start + random.Next(8);
-            switch (random.Next(12))
+            switch (random.Next(14))
             {
                 case 0:
                     start = Math.Min(start, 100);
@@ -29,6 +29,10 @@ public sealed class BytesOfStreamsTests
                     ranges.RemoveFirst(count);
                     for (; count > 0; count--)
                         all.Remove(all.Min);
+                    break;
+                case 3 or 4:
+                    ranges.Remove(start, end + 5);
+                    all.RemoveWhere(n => n >= start && n < end + 5);
                     break;
                 case 2 when random.Next(20) == 0:
                     ranges.Clear();
@@ -153,8 +157,10 @@ public sealed class BytesOfStreamsTests
                 continue;
             int which = random.Next(flying.Count);
             (long start, int count) = flying[which];
-            flying.RemoveAt(which);
-            if (random.Next(3) == 0)
+            bool isRepeated = random.Next(6) == 0; // while the first may still come
+            if (!isRepeated)
+                flying.RemoveAt(which);
+            if (isRepeated || random.Next(3) == 0)
             {
                 outgoing.Lose(start, start + count);
             }
@@ -187,6 +193,23 @@ public sealed class BytesOfStreamsTests
         while (outgoing.HasToSend(100))
             again.Add(outgoing.Next(1000, 100));
         Assert.Equal([(5, 5), (20, 20), (50, 10)], again);
+    }
+
+    /// <summary>What was taken for lost, and was only late, is there: nobody has its bytes any more.</summary>
+    [Fact]
+    public void What_was_only_late_is_not_sent_again()
+    {
+        var outgoing = new Outgoing();
+        outgoing.Write(new byte[100]);
+        outgoing.Next(60, 100);
+        outgoing.Next(40, 100);
+        outgoing.Lose(0, 100);
+        outgoing.Acknowledge(0, 60);
+        Assert.Equal((60, 40), outgoing.Next(1000, 100));
+        outgoing.Lose(60, 100);
+        outgoing.Acknowledge(60, 100);
+        Assert.False(outgoing.HasToSend(100));
+        Assert.Equal(0, outgoing.Copied);
     }
 
     /// <summary>What is given up is given back: whoever lent it goes on, and nothing more leaves.</summary>
@@ -225,9 +248,15 @@ public sealed class BytesOfStreamsTests
 
             long number = random.Next((int)Math.Max(0, sent.First - 3), (int)sent.Next + 3);
             bool isThere = there.Remove(number, out long[]? expected);
-            Assert.Equal(isThere, sent.TryTake(number, out long first, out int count));
+            Assert.Equal(isThere, sent.TryGet(number, out SentPacket packet));
             if (isThere)
-                Assert.Equal(expected!, Enumerable.Range(0, count).Select(at => sent[first + at].Start));
+            {
+                sent.Remove(number);
+                Assert.False(sent.TryGet(number, out _));
+                Assert.Equal(expected!, Enumerable.Range(0, packet.Count).Select(at => sent[packet.First + at].Start));
+            }
+
+            Assert.Equal(100 * there.Count, sent.Flying);
             sent.Trim();
             Assert.Equal(there.Count > 0 ? there.Keys.First() : sent.Next, sent.First);
         }

@@ -23,17 +23,20 @@ internal enum Told : byte
 /// <param name="IsLast">Whether the stream ends there.</param>
 internal readonly record struct Sent(Told What, QuicStream? Stream = null, long Start = 0, long End = 0, bool IsLast = false);
 
-/// <summary>The packets that were sent of one row of numbers, and that the client has not said that it has. Two rings, which make nothing anew once they are large enough.</summary>
+/// <param name="First">Where what it told begins, for the <see cref="SentPackets"/> that has it.</param>
+/// <param name="Count">How much it told.</param>
+/// <param name="Size">Its bytes.</param>
+/// <param name="Time">When it left.</param>
+/// <param name="IsEliciting">Whether the client is to say that it has it.</param>
+internal readonly record struct SentPacket(long First, int Count, int Size, long Time, bool IsEliciting);
+
+/// <summary>
+/// The packets that were sent of one row of numbers, until the client has said that it has them, or they are lost. Two rings, which make nothing anew once they are large
+/// enough.
+/// </summary>
 internal sealed class SentPackets
 {
-    private struct Packet
-    {
-        public long First, Time; // of what it told, and when it left
-        public int Count, Size;
-        public bool IsThere, IsEliciting;
-    }
-
-    private Packet[] _packets = new Packet[16];
+    private (SentPacket Sent, bool IsThere)[] _packets = new (SentPacket, bool)[16];
     private Sent[] _told = new Sent[32];
     private long _first, _firstTold, _nextTold;
     private int _count; // of what the packet that is being made tells
@@ -43,6 +46,12 @@ internal sealed class SentPackets
 
     /// <summary>The first that is still there, or <see cref="Next"/>.</summary>
     public long First => _first;
+
+    /// <summary>The bytes of those that the client is to say that it has.</summary>
+    public long Flying { get; private set; }
+
+    /// <summary>When the last of them left.</summary>
+    public long LastEliciting { get; private set; }
 
     /// <summary>The packet that is being made tells this.</summary>
     public void Add(in Sent told)
@@ -64,30 +73,38 @@ internal sealed class SentPackets
     {
         if (Next - _first == _packets.Length)
         {
-            var larger = new Packet[2 * _packets.Length];
+            var larger = new (SentPacket, bool)[2 * _packets.Length];
             for (long i = _first; i < Next; i++)
                 larger[i & (larger.Length - 1)] = _packets[i & (_packets.Length - 1)];
             _packets = larger;
         }
 
-        _packets[Next++ & (_packets.Length - 1)] = new Packet { First = _nextTold - _count, Count = _count, Time = time, Size = size, IsThere = true, IsEliciting = isEliciting };
+        _packets[Next++ & (_packets.Length - 1)] = (new SentPacket(_nextTold - _count, _count, size, time, isEliciting), true);
         _count = 0;
+        if (isEliciting)
+            (Flying, LastEliciting) = (Flying + size, time);
     }
 
-    /// <summary>Takes a packet out. False when it is not there, or no more. What it told is to be read before another is sent.</summary>
-    public bool TryTake(long number, out long first, out int count)
+    /// <summary>A packet, if it is still there.</summary>
+    public bool TryGet(long number, out SentPacket packet)
     {
-        (first, count) = (0, 0);
+        packet = default;
         if (number < _first || number >= Next)
             return false;
-        ref Packet packet = ref _packets[number & (_packets.Length - 1)];
-        if (!packet.IsThere)
-            return false;
-        packet.IsThere = false;
-        (first, count) = (packet.First, packet.Count);
-        return true;
+        (packet, bool isThere) = _packets[number & (_packets.Length - 1)];
+        return isThere;
     }
 
+    /// <summary>Takes out one that is there. What it told may be read until another is sent, or <see cref="Trim"/>.</summary>
+    public void Remove(long number)
+    {
+        ref (SentPacket Sent, bool IsThere) packet = ref _packets[number & (_packets.Length - 1)];
+        packet.IsThere = false;
+        if (packet.Sent.IsEliciting)
+            Flying -= packet.Sent.Size;
+    }
+
+    /// <summary>What a packet told, from its <see cref="SentPacket.First"/> on.</summary>
     public Sent this[long told] => _told[told & (_told.Length - 1)];
 
     /// <summary>Forgets the packets that were taken, up to the first that is there.</summary>
@@ -95,11 +112,20 @@ internal sealed class SentPackets
     {
         for (; _first < Next; _first++)
         {
-            ref Packet packet = ref _packets[_first & (_packets.Length - 1)];
-            if (packet.IsThere)
+            (SentPacket packet, bool isThere) = _packets[_first & (_packets.Length - 1)];
+            if (isThere)
                 return;
             for (; _firstTold < packet.First + packet.Count; _firstTold++)
                 _told[_firstTold & (_told.Length - 1)] = default; // and not the stream that it was of
         }
+    }
+
+    /// <summary>Forgets all of them.</summary>
+    public void Clear()
+    {
+        for (long number = _first; number < Next; number++)
+            _packets[number & (_packets.Length - 1)].IsThere = false;
+        Trim();
+        Flying = 0;
     }
 }

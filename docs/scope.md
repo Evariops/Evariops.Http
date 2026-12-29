@@ -122,7 +122,7 @@ library beside the server, which it knows and which does not know it: who has no
 |:--|:--|
 | Packets: their headers, several in a datagram, their numbers; how they are protected, and the keys that change under way; Retry, other versions, connections that were forgotten | there and tested, also with the QUIC of OpenSSL as a client |
 | A connection: its frames, the handshake over them, with both profiles and sessions, its streams and what each end may send, what came and what is told of it, the names of the client, its end | there and tested, without a network nor a clock: datagrams go in and out by calls. HTTP/3 is served over it so, and curl and OpenSSL had theirs through a carrier made for the occasion |
-| Losses and congestion (RFC 9002), and what else takes time: a client that has gone | to come. What is lost is not sent again yet, and everything that a client takes leaves at once |
+| Losses (RFC 9002), how much is on its way at a time (CUBIC, RFC 9438, with the beginning of RFC 9406) and at what pace, and what else takes time: a client that has gone, a handshake that does not end, keys and names that are forgotten | there and tested, over paths that lose, delay and mix up what they carry, in a time that is made up; and with curl and OpenSSL, one datagram in ten lost |
 | UDP, by .NET's sockets, then by io_uring | to come |
 
 - **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, that neither profile takes.
@@ -131,6 +131,9 @@ library beside the server, which it knows and which does not know it: who has no
   comes too early is dropped, and the client sends it again.
 - **What is written is copied, up to 512 KB of a connection**, for its writer to go on at once. Past that it is lent, and who wrote it waits until the client has it.
 - **There is no way for a client to move to another address** yet, and it is told so. It may change its name.
+- **A datagram has 1200 bytes**, which every path takes. Most take more, and to find how much (RFC 8899) is to come; so is to hear from routers that they fill up (ECN).
+- **How much of a path is used is a test**, not a measure: over the simulated ones that lose nothing by themselves, from 1 Mb/s to 1 Gb/s, one response has about nine tenths of it, or more, once
+  it is under way. Where one packet in a thousand is lost for no reason, CUBIC gets much less, as it does for TCP.
 - **A packet that was made up costs an exception**: the AES-GCM of .NET has no other way to say that one does not open. A packet for a connection that there is not costs nothing.
 
 ## Layout of the repository
@@ -140,7 +143,7 @@ library beside the server, which it knows and which does not know it: who has no
 | `src/Evariops.Http` | the server, one folder for each namespace |
 | `src/Evariops.Http.Quic` | QUIC, on the way |
 | `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. Those of HTTP/3 are skipped without libmsquic |
-| `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000 and 9001, case by case and section by section, over connections in memory |
+| `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000, 9001 and 9002, case by case and section by section, over connections in memory |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |
 

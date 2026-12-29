@@ -89,6 +89,7 @@ internal sealed class Outgoing
     public void Acknowledge(long start, long end)
     {
         _acknowledged.Add(start, end);
+        _lost.Remove(start, end); // it was only late
         if (_acknowledged[0].Start > Acknowledged)
             return;
         Acknowledged = _acknowledged[0].End;

@@ -18,6 +18,9 @@ internal sealed class QuicClient : IDisposable
 {
     public const int Initial = 0, Handshake = 1, Application = 2;
 
+    /// <summary>Microseconds from the server to the client and back, where a test has time go by.</summary>
+    public const int Trip = 10_000;
+
     public static readonly QuicLimits Limits = new(ConnectionWindow: 40_000, StreamWindow: 20_000, OneWayStreamWindow: 4_000, Streams: 8, OneWayStreams: 3, IdleTimeout: 30_000);
 
     private static readonly byte[] s_firstDestination = [1, 2, 3, 4, 5, 6, 7, 8], s_server = [11, 12, 13, 14, 15, 16, 17, 18];
@@ -26,6 +29,15 @@ internal sealed class QuicClient : IDisposable
     private PacketKeys? _handshake;
     private readonly long[] _next = new long[3], _largest = [PacketNumber.None, PacketNumber.None, PacketNumber.None];
     private readonly SortedDictionary<long, byte[]>[] _crypto = [new(), new(), new()];
+    private sealed class Came
+    {
+        public readonly Ranges Ranges = new();
+        public readonly List<Heard> Frames = [];
+        public long End = -1;
+    }
+
+    private readonly Dictionary<long, Came> _streams = [];
+    private readonly Ranges[] _numbers = [new(), new(), new()];
     private readonly long[] _cryptoTaken = new long[3];
     private readonly long[] _cryptoSaid = new long[3];
 
@@ -38,7 +50,7 @@ internal sealed class QuicClient : IDisposable
         PacketHeader.WriteLong(first, PacketKind.Initial, s_firstDestination, Name, 4);
         (first[^1], first[7 + 8 + Name.Length + 1], first[7 + 8 + Name.Length + 2]) = (0, 0x40, 0x20);
         Assert.True(PacketHeader.TryRead(first, 8, out PacketHeader header));
-        Link = new QuicLink(new TlsOffer([identity.Server], ["h3"u8.ToArray()]), header, s_server, new byte[16], limits ?? Limits, () => Wakes++);
+        Link = new QuicLink(new TlsOffer([identity.Server], ["h3"u8.ToArray()]), header, s_server, new byte[16], limits ?? Limits, Now, () => Wakes++);
     }
 
     public TlsClient Tls { get; }
@@ -52,6 +64,9 @@ internal sealed class QuicClient : IDisposable
     /// <summary>The time, in microseconds.</summary>
     public long Now { get; set; } = 1_000_000;
 
+    /// <summary>How many packets it makes before it takes another key.</summary>
+    public long UpdatesAfter { get; init; } = long.MaxValue;
+
     /// <summary>How many times the connection said by itself that it has something to send.</summary>
     public int Wakes { get; private set; }
 
@@ -59,6 +74,9 @@ internal sealed class QuicClient : IDisposable
     public List<Heard> Heard { get; } = [];
 
     public List<int> Datagrams { get; } = [];
+
+    /// <summary>Which of them, by their place, are lost on the way.</summary>
+    public Func<int, bool> IsLost { get; set; } = static _ => false;
 
     /// <summary>The numbers of its packets, of each space.</summary>
     public List<long>[] Numbers { get; } = [[], [], []];
@@ -118,6 +136,9 @@ internal sealed class QuicClient : IDisposable
 
     public void Say(params byte[] payload) => Say(Application, payload);
 
+    /// <summary>The number of its next packet.</summary>
+    public long Next(int space) => _next[space];
+
     /// <summary>What TLS says, in datagrams.</summary>
     public void SayCrypto(int space, byte[] message, int piece = 1000)
     {
@@ -132,11 +153,7 @@ internal sealed class QuicClient : IDisposable
     /// <param name="sessions">Those that it would go on with.</param>
     public QuicClient Connect(params TlsClient.Session[] sessions)
     {
-        SayCrypto(Initial, sessions.Length == 0 ? Tls.SayHello()[5..] : Tls.SayHello(sessions)[5..]);
-        Hear();
-        for (int i = 0; i < 20 && Keys is null; i++) // the server sends three times as much as it got, until it knows that the client is there
-            Say(_handshake is null ? Initial : Handshake, Ack(_largest[_handshake is null ? Initial : Handshake]));
-        Assert.NotNull(Keys);
+        Begin(sessions);
         SayCrypto(Handshake, Tls.FinishMessage);
         Tls.Finish(); // as a record, which is of no use here
         Assert.True(Link.IsAgreed);
@@ -145,11 +162,58 @@ internal sealed class QuicClient : IDisposable
         return this;
     }
 
-    /// <summary>The server hears that all has come, and says nothing to it.</summary>
+    /// <summary>The handshake up to where the client has all the keys, and has not finished.</summary>
+    public void Begin(params TlsClient.Session[] sessions)
+    {
+        SayCrypto(Initial, sessions.Length == 0 ? Tls.SayHello()[5..] : Tls.SayHello(sessions)[5..]);
+        Hear();
+        for (int i = 0; i < 20 && Keys is null; i++) // the server sends three times as much as it got, until it knows that the client is there
+        {
+            Now += Trip;
+            int space = _largest[Handshake] < 0 ? Initial : Handshake;
+            Say(space, Ack(_largest[space]));
+        }
+
+        Assert.NotNull(Keys);
+        Now += Trip;
+    }
+
+    /// <summary>Takes and acknowledges what the server sends, until there is nothing more: it does not send all at once.</summary>
+    public void HearAll()
+    {
+        Hear();
+        for (int before = -1; before < Datagrams.Count;)
+        {
+            before = Datagrams.Count;
+            Now += Trip;
+            AcknowledgeAll();
+        }
+    }
+
+    /// <summary>The server hears what has come.</summary>
     public void AcknowledgeAll()
     {
         if (_largest[Application] >= 0)
-            Say(Ack(_largest[Application]));
+            Say(Acknowledgment(Application));
+    }
+
+    /// <summary>All the packets that came of a space.</summary>
+    /// <param name="space">Which one.</param>
+    /// <param name="delay">For how many microseconds the client has kept that.</param>
+    public byte[] Acknowledgment(int space, long delay = 0)
+    {
+        const int Most = 32; // of the holes: the server has forgotten the packets of the others
+        Ranges came = _numbers[space];
+        (long start, long end) = came[came.Count - 1];
+        int holes = Math.Min(Most, came.Count - 1);
+        var numbers = new List<long> { end - 1, delay >> 3, holes, end - 1 - start };
+        for (int i = came.Count - 2; i >= came.Count - 1 - holes; i--)
+        {
+            numbers.AddRange([start - came[i].End - 1, came[i].End - 1 - came[i].Start]);
+            start = came[i].Start;
+        }
+
+        return Frame(FrameType.Ack, [.. numbers]);
     }
 
     // ---- What it hears -------------------------------------------------------------------------------------------------
@@ -162,7 +226,8 @@ internal sealed class QuicClient : IDisposable
         {
             Datagrams.Add(length);
             Assert.InRange(length, 1, 1200);
-            Take(datagram.AsSpan(0, length).ToArray());
+            if (!IsLost(Datagrams.Count - 1))
+                Take(datagram.AsSpan(0, length).ToArray());
         }
     }
 
@@ -175,7 +240,7 @@ internal sealed class QuicClient : IDisposable
         }
     }
 
-    private void Take(byte[] datagram)
+    public void Take(byte[] datagram)
     {
         for (Span<byte> rest = datagram; !rest.IsEmpty;)
         {
@@ -200,8 +265,9 @@ internal sealed class QuicClient : IDisposable
                 Assert.True((space == Initial ? _initial : _handshake!).TryOpen(packet, header.NumberAt, _largest[space], out number, out payload));
             }
 
-            Assert.True(number > _largest[space]);
-            _largest[space] = number;
+            Assert.False(_numbers[space].Has(number, number + 1));
+            _numbers[space].Add(number, number + 1);
+            _largest[space] = Math.Max(_largest[space], number);
             Numbers[space].Add(number);
             int before = Heard.Count;
             TakeFrames(space, payload);
@@ -228,6 +294,8 @@ internal sealed class QuicClient : IDisposable
                 for (long i = 2 * ranges[2]; i > 0; i--)
                     ranges.Add(reader.Number());
                 Heard.Add(new Heard(space, type, [.. ranges], []));
+                if (space == Application)
+                    Keys!.Acknowledge(ranges[0]);
                 continue;
             }
 
@@ -241,6 +309,14 @@ internal sealed class QuicClient : IDisposable
             Heard.Add(new Heard(space, type, numbers, bytes));
             if (type == 6)
                 TakeCrypto(space, numbers[0], bytes);
+            if (type is < 8 or >= 16)
+                continue;
+            if (!_streams.TryGetValue(numbers[0], out Came? came))
+                _streams.Add(numbers[0], came = new Came());
+            came.Ranges.Add(numbers[1], numbers[1] + bytes.Length);
+            came.Frames.Add(Heard[^1]);
+            if ((type & 1) != 0)
+                came.End = numbers[1] + bytes.Length;
         }
     }
 
@@ -266,30 +342,25 @@ internal sealed class QuicClient : IDisposable
         if (space == Initial && Tls.HandshakeSecrets.Client is not null)
             _handshake ??= PacketKeys.OfHandshake(Tls.HandshakeSecrets.Server, Tls.HandshakeSecrets.Client);
         if (space == Handshake && Tls.ApplicationSecrets.Client is not null)
-            Keys ??= new ApplicationKeys(Tls.ApplicationSecrets.Server, Tls.ApplicationSecrets.Client) { IsConfirmed = true };
+            Keys ??= new ApplicationKeys(Tls.ApplicationSecrets.Server, Tls.ApplicationSecrets.Client, UpdatesAfter) { IsConfirmed = true };
     }
 
-    /// <summary>All that the server sent on a stream, whatever the order; and whether it ended it.</summary>
+    /// <summary>All that came of a stream, and whether that is all of it.</summary>
     public (byte[] Bytes, bool IsEnded) Sent(long id)
     {
-        var bytes = new SortedDictionary<long, byte>();
-        long end = -1;
-        foreach (Heard one in Heard.Where(h => h.Type is >= 8 and < 16 && h.Numbers[0] == id))
-        {
-            for (int i = 0; i < one.Bytes.Length; i++)
-                bytes[one.Numbers[1] + i] = one.Bytes[i];
-            if ((one.Type & 1) != 0)
-                end = one.Numbers[1] + one.Bytes.Length;
-        }
-
-        Assert.Equal(bytes.Count, bytes.Count == 0 ? 0 : bytes.Keys.Last() + 1); // without a hole
-        return ([.. bytes.Values], end == bytes.Count);
+        if (!_streams.TryGetValue(id, out Came? came))
+            return ([], false);
+        Assert.Equal(1, came.Ranges.Count); // without a hole
+        var bytes = new byte[came.Ranges[0].End];
+        foreach (Heard one in came.Frames)
+            one.Bytes.CopyTo(bytes, one.Numbers[1]);
+        return (bytes, IsEnded(id));
     }
 
-    /// <summary>Up to where the server sent a stream, and whether it has ended it.</summary>
-    public long Taken(long id) => Heard.Where(h => h.Type is >= 8 and < 16 && h.Numbers[0] == id).Select(static h => h.Numbers[1] + h.Bytes.Length).DefaultIfEmpty().Max();
+    /// <summary>Up to where a stream came, holes included, and whether all of it did.</summary>
+    public long Taken(long id) => _streams.TryGetValue(id, out Came? came) && came.Ranges.Count > 0 ? came.Ranges[came.Ranges.Count - 1].End : 0;
 
-    public bool IsEnded(long id) => Heard.Any(h => h.Type is >= 8 and < 16 && (h.Type & 1) != 0 && h.Numbers[0] == id);
+    public bool IsEnded(long id) => _streams.TryGetValue(id, out Came? came) && came.End >= 0 && (came.End == 0 || came.Ranges.Has(0, came.End));
 
     /// <summary>What ended the connection: the type of the frame, the error, and what it says.</summary>
     public (int Space, byte Type, long Error)[] Ends => [.. Heard.Where(static h => h.Type is 0x1C or 0x1D).Select(static h => (h.Space, h.Type, h.Numbers[0]))];

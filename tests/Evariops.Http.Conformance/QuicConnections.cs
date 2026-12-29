@@ -68,10 +68,7 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
     public void Another_name_in_the_handshake_is_not_taken()
     {
         QuicClient client = Client();
-        client.SayCrypto(Initial, client.Tls.SayHello()[5..]);
-        client.Hear();
-        while (client.Keys is null)
-            client.Say(Handshake, Frame(FrameType.Ping));
+        client.Begin();
         client.Send(client.Packet(Handshake, Crypto(0, client.Tls.FinishMessage), source: [21, 22, 23, 25]));
         Assert.False(client.Link.IsAgreed);
         client.Send(client.Packet(Handshake, Crypto(0, client.Tls.FinishMessage)));
@@ -91,7 +88,8 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         client.Hear();
         Assert.InRange(client.Datagrams.Sum(), 9 * 1200 - 20, 9 * 1200);
         Assert.Equal(9, client.Datagrams.Count);
-        client.Say(Handshake, Frame(FrameType.Ping));
+        client.Now += Trip;
+        client.Say(Handshake, Ack(client.Numbers[Handshake][^1]));
         Assert.NotNull(client.Keys);
     }
 
@@ -125,10 +123,7 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
     public void Nothing_is_served_before_the_end_of_the_handshake()
     {
         QuicClient client = Client();
-        client.SayCrypto(Initial, client.Tls.SayHello()[5..]);
-        client.Hear();
-        while (client.Keys is null)
-            client.Say(Handshake, Frame(FrameType.Ping));
+        client.Begin();
         client.Send(client.Packet(Application, Stream(0, 0, [1], isLast: true)));
         Assert.False(client.Link.AcceptAsync().IsCompleted);
         Assert.False(client.Link.IsAgreed);
@@ -494,15 +489,18 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         byte[] first = QuicClient.Random(40_000), second = QuicClient.Random(40_000);
         await one.WriteAsync(first, isLast: true);
         await other.WriteAsync(second, isLast: true);
-        client.Hear();
+        client.HearAll();
         int Sent(long id) => client.Sent(id).Bytes.Length;
         Assert.InRange(Sent(0), 23_000, 27_000); // each has its turn
         Assert.Equal(50_000, Sent(0) + Sent(4));
         client.Say(Frame(FrameType.MaxData, 200_000));
+        client.HearAll();
         Assert.Equal((30_000, 30_000), (Sent(0), Sent(4)));
         client.Say(Frame(FrameType.MaxStreamData, 0, 35_000));
+        client.HearAll();
         Assert.Equal((35_000, 30_000), (Sent(0), Sent(4)));
         client.Say([.. Frame(FrameType.MaxStreamData, 0, 100_000), .. Frame(FrameType.MaxStreamData, 0, 1_000), .. Frame(FrameType.MaxData, 1), .. Frame(FrameType.MaxStreamData, 4, 40_000)]); // none takes anything back
+        client.HearAll();
         Assert.True(client.Sent(0).IsEnded && client.Sent(4).IsEnded);
         Assert.Equal(first, client.Sent(0).Bytes);
         Assert.Equal(second, client.Sent(4).Bytes);
@@ -520,7 +518,7 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         ValueTask waits = stream.WriteAsync(piece, isLast: true);
         client.Hear();
         Assert.False(waits.IsCompleted);
-        client.AcknowledgeAll();
+        client.HearAll();
         await waits.AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal([.. piece, .. piece, .. piece], client.Sent(0).Bytes);
         Assert.True(client.Sent(0).IsEnded);
@@ -539,12 +537,13 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         client.Say(Stream(0, 0, [1], isLast: true));
         IQuicStream stream = await AcceptAsync(client);
         ValueTask waits = stream.WriteAsync(new byte[600_000], isLast: true);
-        client.Hear();
+        for (client.Hear(); !client.IsEnded(0); client.AcknowledgeAll())
+            client.Now += Trip;
         long largest = client.Numbers[Application][^1];
-        const int After = 9; // the packets behind the one that is missed
-        client.Say(Frame(FrameType.Ack, largest, 0, 1, After - 1, 0, largest - After - 2));
+        const int After = 2; // the packets behind the one that is missed: one more, and it would be lost
+        client.Send(client.Packet(Application, Frame(FrameType.Ack, largest, 0, 1, After - 1, 0, largest - After - 2)));
         Assert.False(waits.IsCompleted);
-        client.Say(Frame(FrameType.Ack, largest - After, 0, 0, 0));
+        client.Send(client.Packet(Application, Frame(FrameType.Ack, largest - After, 0, 0, 0)));
         await waits.AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
@@ -556,7 +555,7 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         client.Say(Stream(0, 0, [1], isLast: true));
         IQuicStream stream = await AcceptAsync(client);
         await stream.WriteAsync(new byte[50_000], isLast: false);
-        client.Hear();
+        client.HearAll();
         client.Say(Frame(FrameType.StopSending, 0, 55));
         Assert.Equal([0, 55, 30_000], Assert.Single(client.Heard, static h => h.Type == FrameType.ResetStream).Numbers);
         await Assert.ThrowsAnyAsync<IOException>(async () => await stream.WriteAsync(new byte[1], isLast: true));
@@ -605,7 +604,7 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         QuicClient client = Client().Connect();
         client.Say(FrameType.Ping);
         Assert.Empty(Acks(client));
-        Assert.Equal(client.Now + 25_000, client.Link.SendBy);
+        Assert.Equal(client.Now + 25_000, client.Link.LookAt);
         client.Now += 8_000;
         client.Say(FrameType.Ping);
         Assert.Equal([[1, 0, 0, 1]], Acks(client));
@@ -622,7 +621,8 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         client.Send(client.Packet(Application, [FrameType.Ping], number: 4));
         client.Hear();
         Assert.Equal([5, 0, 1, 1, 0, 2], Acks(client)[3]);
-        Assert.Equal(long.MaxValue, client.Link.SendBy);
+        client.AcknowledgeAll();
+        Assert.InRange(client.Link.LookAt - client.Now, 1_000_000, long.MaxValue); // nothing to do for now
     }
 
     /// <summary>13.2.1: what only acknowledges is not acknowledged: two ends would go on for ever.</summary>

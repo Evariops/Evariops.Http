@@ -8,32 +8,37 @@ namespace Evariops.Http.Quic;
 
 /// <summary>
 /// A connection of QUIC, the server's end (RFC 9000), without a network nor a clock: datagrams go in by <see cref="Receive"/>, and those to be sent come out of
-/// <see cref="Write"/>, one after the other until there is none. HTTP/3 is served over it by <see cref="IQuicConnection"/>.
+/// <see cref="Write"/>, one after the other until there is none. That is to be asked after each datagram that came, when the connection wants it (<c>wake</c>), and at
+/// <see cref="LookAt"/>, until <see cref="IsGone"/>. HTTP/3 is served over it by <see cref="IQuicConnection"/>.
 /// </summary>
 /// <remarks>
 /// Whoever carries it and whoever serves its streams may be many threads: one lock is over all of it, and nobody who waits goes on while it is held. Times are in
 /// microseconds, from any beginning.
 /// </remarks>
-internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
+internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, IDisposable
 {
     /// <summary>The bytes of a datagram that every path takes (RFC 9000, 14).</summary>
     public const int LeastDatagram = 1200;
 
     private const int LeastPacket = 100;               // worth to be begun behind another
+    private const int LeastNumber = 2;                 // bytes: with one, a packet that 128 others overtake is taken for another
     private const int MostCrypto = 64 * 1024;          // of TLS, that came before what goes first
     private const int MostCopied = 512 * 1024;         // of what is written: past that, who writes lends it, and waits until the client has it
     private const int MostRanges = 32;                 // of numbers that came, with holes between them
     private const int AckDelay = 25_000;               // microseconds, which is what a client expects unless it is told otherwise
-    private const int Initial = 0, Handshake = 1, Application = 2;
+    private const int MostSilent = 32;                 // packets that only acknowledge, before the client is made to say that it has them
+    private const long MostHandshake = 10_000_000;     // microseconds
+    private const int Several = 3;                     // times the patience for the client, for what is to outlast a packet that is late (RFC 9000, 10.2)
 
-    /// <summary>A row of numbers, and what goes with it: the packets of the hellos, of the rest of the handshake, or of all that follows (RFC 9000, 12.3).</summary>
+    /// <summary>The rows of numbers: the packets of the hellos, those of the rest of the handshake, and all that follow (RFC 9000, 12.3).</summary>
+    public const int Initial = 0, Handshake = 1, Application = 2;
+
+    /// <summary>What goes with a row of numbers. Of the packets that were sent, <see cref="Recovery"/> knows.</summary>
     private sealed class Space : IDisposable
     {
         public PacketKeys? Keys;
         public readonly Outgoing Crypto = new();
         public readonly Incoming CryptoCame = new();
-        public readonly SentPackets Sent = new();
-        public long Heard = PacketNumber.None;    // the largest that the client said to have
 
         public readonly Ranges Came = new();
         public long Floor;                        // below it, no packet is taken any more
@@ -56,7 +61,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
     {
         Open,
         Closing, // the server has said that it is over
-        Drained, // the client has: nothing more is said
+        Drained, // the client has, or is not there: nothing more is said
     }
 
     private readonly QuicLimits _limits;
@@ -66,11 +71,19 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
     private readonly bool _spins = RandomNumberGenerator.GetInt32(2) == 1;
 
     private readonly Space[] _spaces = [new(), new(), new()];
+    private readonly Recovery _recovery;
+    private int _silent;                          // packets in a row that only acknowledge
     private ApplicationKeys? _keys;
     private TransportParameters? _theirs;
     private bool _isAgreed;                       // the handshake is over
     private bool _isReachable;                    // the client is where it says
     private long _bytesCame, _bytesSent;          // until then: it is sent three times as many at the most
+
+    // What the time brings
+    private readonly long _agreeBy;
+    private long _idleSince, _forgetAt = long.MaxValue, _sendAt = long.MaxValue, _goneAt = long.MaxValue;
+    private bool _hasAsked;                       // the client is to answer something that was sent since it last said anything
+    private volatile bool _isGone;
 
     // How the client is named, and how it may be named instead
     private byte[] _client;
@@ -103,9 +116,12 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
     /// <param name="name">How the server names itself: a client puts it in all of its packets.</param>
     /// <param name="resetToken">What ends the connection when the server has forgotten that name.</param>
     /// <param name="limits">What the client may do.</param>
+    /// <param name="now">The time.</param>
     /// <param name="wake">Called when there is something to send that no datagram has brought about. It is not to call this back before it returns.</param>
-    public QuicLink(TlsOffer offer, in PacketHeader first, ReadOnlySpan<byte> name, ReadOnlySpan<byte> resetToken, in QuicLimits limits, Action wake)
+    public QuicLink(TlsOffer offer, in PacketHeader first, ReadOnlySpan<byte> name, ReadOnlySpan<byte> resetToken, in QuicLimits limits, long now, Action wake)
     {
+        _recovery = new Recovery(this);
+        (_agreeBy, _idleSince) = (now + MostHandshake, now);
         (_limits, _wake) = (limits, wake);
         (_firstDestination, _name, _client) = (first.Destination.ToArray(), name.ToArray(), first.Source.ToArray());
         _firstSource = _client;
@@ -123,13 +139,37 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
     /// <summary>Whether it is over, for either end.</summary>
     public bool IsOver => _state != State.Open;
 
-    /// <summary>When <see cref="Write"/> has something to send though nothing happens until then.</summary>
-    public long SendBy
+    /// <summary>Whether nothing is to be known of it any more: no packet of it comes, or only some that are of no use. Whoever carries it forgets it.</summary>
+    public bool IsGone => _isGone;
+
+    /// <summary>When <see cref="Write"/> is to be asked though nothing happens until then: it may have something to send, or to end.</summary>
+    public long LookAt
     {
         get
         {
             lock (Hold)
-                return _state == State.Open ? _spaces[Application].AcknowledgeBy : long.MaxValue;
+            {
+                if (_state != State.Open)
+                    return _goneAt == long.MaxValue ? 0 : _goneAt;
+                long at = Math.Min(_spaces[Application].AcknowledgeBy, Math.Min(_sendAt, _forgetAt));
+                at = Math.Min(at, Math.Min(_recovery.LookAt(MayAnswer), IdleUntil));
+                return _isAgreed ? at : Math.Min(at, _agreeBy);
+            }
+        }
+    }
+
+    /// <summary>Whether the client may be sent anything: who says that it is elsewhere would have it sent there (RFC 9000, 8.1).</summary>
+    private bool MayAnswer => _isReachable || 3 * _bytesCame - _bytesSent >= LeastDatagram;
+
+    /// <summary>When the connection is over if nothing goes on until then: what both ends said that they would wait at the most, but some packets may be lost meanwhile (10.1).</summary>
+    private long IdleUntil
+    {
+        get
+        {
+            long most = _limits.IdleTimeout;
+            if (_theirs is { MaxIdle: > 0 } theirs)
+                most = Math.Min(most, theirs.MaxIdle);
+            return _idleSince + Math.Max(1000 * most, Several * _recovery.Patience);
         }
     }
 
@@ -198,12 +238,13 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
         if (at == Handshake && !_isReachable)
         {
             _isReachable = true; // it has read what was sent there
-            _spaces[Initial].Dispose();
+            Drop(Initial);
         }
 
         if (payload.IsEmpty)
             throw new QuicException(QuicError.ProtocolViolation, "A packet holds nothing.");
-        bool isEliciting = TakeFrames(at, payload);
+        (_idleSince, _hasAsked) = (now, false);
+        bool isEliciting = TakeFrames(at, payload, now);
         if (!space.IsOver)
             Note(space, at, number, isEliciting, now);
     }
@@ -228,7 +269,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
     }
 
     /// <summary>Gives whether the packet wants to be acknowledged: that is, whether it does anything but that itself.</summary>
-    private bool TakeFrames(int at, ReadOnlySpan<byte> payload)
+    private bool TakeFrames(int at, ReadOnlySpan<byte> payload, long now)
     {
         bool isEliciting = false;
         var reader = new FrameReader(payload);
@@ -248,7 +289,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
                 case FrameType.Ping:
                     break;
                 case FrameType.Ack or FrameType.AckWithEcn:
-                    TakeAcknowledgment(at, ref reader, type == FrameType.AckWithEcn);
+                    TakeAcknowledgment(at, ref reader, type == FrameType.AckWithEcn, now);
                     break;
                 case FrameType.Crypto:
                     TakeCrypto(at, reader.Number(), reader.Take(reader.Number()));
@@ -402,14 +443,22 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
         {
             _theirs = TransportParameters.Read(_tls.ClientQuicParameters, _firstSource);
             (_maySend, _oursAllowed) = (_theirs.MaxData, _theirs.MaxOneWayStreams);
+            _recovery.MostDelay = 1000 * _theirs.MaxAckDelay;
         }
 
         if (!_tls.IsOver)
             return;
         _isAgreed = _tellsAgreed = _keys!.IsConfirmed = true;
-        _spaces[Handshake].Dispose(); // the client is told that all is well, and needs to hear nothing else of it
+        Drop(Handshake); // the client is told that all is well, and needs to hear nothing else of it
         _tls.Dispose();
         _mayOpen.Set();
+    }
+
+    /// <summary>The client goes on by other keys: these are of no use any more, nor is what was sent by them.</summary>
+    private void Drop(int at)
+    {
+        _spaces[at].Dispose();
+        _recovery.Drop(at);
     }
 
     void IHandshakeCarrier.Send(TlsLevel level, ReadOnlySpan<byte> messages) => _spaces[(int)level].Crypto.Write(messages);
@@ -424,22 +473,23 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
 
     // ---- What the client has ---------------------------------------------------------------------------------------
 
-    private void TakeAcknowledgment(int at, ref FrameReader reader, bool hasEcn)
+    private void TakeAcknowledgment(int at, ref FrameReader reader, bool hasEcn, long now)
     {
-        Space space = _spaces[at];
-        long largest = reader.Number();
-        reader.Number(); // the delay, for who times it
+        const long MostDelay = 1 << 24; // before it is multiplied
+        long largest = reader.Number(), delay = Math.Min(reader.Number(), MostDelay);
         long count = reader.Number(), start = largest - reader.Number();
-        if (largest >= space.Sent.Next)
+        if (largest >= _recovery.Next(at))
             throw new QuicException(QuicError.ProtocolViolation, "The client has packets that were not sent.");
-        TakeAcknowledged(space, start, largest);
+        if (start < 0)
+            throw NoNumber();
+        _recovery.Take(at, start, largest, largest);
         for (; count > 0; count--)
         {
-            long end = start - reader.Number() - 2, length = reader.Number();
-            if (end < 0)
+            long end = start - reader.Number() - 2;
+            start = end - reader.Number();
+            if (start < 0)
                 throw NoNumber();
-            start = end - length;
-            TakeAcknowledged(space, start, end);
+            _recovery.Take(at, start, end, largest);
         }
 
         if (hasEcn)
@@ -448,29 +498,16 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
                 reader.Number();
         }
 
-        space.Sent.Trim();
-        space.Heard = Math.Max(space.Heard, largest);
+        _recovery.EndAcknowledgment(at, largest, at == Application ? delay << _theirs!.AckExponent : 0, now); // the others are answered at once
         if (at == Application)
             _keys!.Acknowledge(largest);
     }
 
     private static QuicException NoNumber() => new(QuicError.FrameEncoding, "The client has packets of a number below 0.");
 
-    private void TakeAcknowledged(Space space, long start, long end)
+    void ITeller.Arrive(int at, in Sent told)
     {
-        if (start < 0)
-            throw NoNumber();
-        for (long number = Math.Max(start, space.Sent.First); number <= end; number++)
-        {
-            if (!space.Sent.TryTake(number, out long first, out int count))
-                continue;
-            for (long told = first; told < first + count; told++)
-                Acknowledge(space, space.Sent[told]);
-        }
-    }
-
-    private void Acknowledge(Space space, in Sent told)
-    {
+        Space space = _spaces[at];
         switch (told.What)
         {
             case Told.Acknowledgment: // the client knows of those, and need not hear of them again
@@ -482,6 +519,38 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
                 break;
             default:
                 told.Stream?.Acknowledge(told);
+                break;
+        }
+    }
+
+    bool ITeller.HasNews(int at) => HasNews(at);
+
+    void ITeller.Lose(int at, in Sent told)
+    {
+        switch (told.What)
+        {
+            case Told.Acknowledgment: // the next one tells it too
+                break;
+            case Told.Crypto:
+                _spaces[at].Crypto.Lose(told.Start, told.End);
+                break;
+            case Told.Room: // if a later word has not said more
+                _tellsRoom |= told.Start == _allowed;
+                break;
+            case Told.Streams:
+                _tellsRequests |= told.Start == _requestsAllowed;
+                break;
+            case Told.OneWayStreams:
+                _tellsOthers |= told.Start == _othersAllowed;
+                break;
+            case Told.HandshakeDone:
+                _tellsAgreed = true;
+                break;
+            case Told.RetiredId:
+                _retired.Enqueue(told.Start);
+                break;
+            default:
+                told.Stream!.Lose(told);
                 break;
         }
     }
@@ -642,6 +711,43 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
 
     // ---- What leaves -------------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// What is to happen by now, whatever came. A client that is not there any more is not told that the connection is over; one that is told is waited for, for it to be told
+    /// again if it goes on.
+    /// </summary>
+    private void Look(long now)
+    {
+        if (_state == State.Open && now >= Math.Min(IdleUntil, _isAgreed ? long.MaxValue : _agreeBy))
+        {
+            End(0, isApplication: false, "The client has gone.");
+            (_state, _isGone) = (State.Drained, true);
+        }
+
+        if (_state != State.Open)
+        {
+            if (_goneAt == long.MaxValue)
+                _goneAt = now + Several * _recovery.Patience;
+            _isGone |= now >= _goneAt;
+            return;
+        }
+
+        if (_keys is not { HasToForget: true })
+        {
+            _forgetAt = long.MaxValue;
+        }
+        else if (_forgetAt == long.MaxValue)
+        {
+            _forgetAt = now + Several * _recovery.Patience; // some of what the client sent before may be on its way
+        }
+        else if (now >= _forgetAt)
+        {
+            _keys.Forget();
+            _forgetAt = long.MaxValue;
+        }
+
+        _recovery.Look(now, MayAnswer);
+    }
+
     /// <summary>Writes a datagram for the client. Gives its length, or 0: there is nothing to send, or nothing may be sent now.</summary>
     /// <param name="datagram">Where it goes, in <see cref="LeastDatagram"/> bytes at least.</param>
     /// <param name="now">The time.</param>
@@ -649,20 +755,22 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
     {
         lock (Hold)
         {
-            int most = Math.Min(datagram.Length, LeastDatagram);
-            if (_state == State.Drained || (!_isReachable && 3 * _bytesCame - _bytesSent < most))
-                return 0; // who says that it is elsewhere would have it sent there (RFC 9000, 8.1)
-            int length = 0;
-            bool isPadded = false;
+            Look(now);
+            _sendAt = long.MaxValue;
+            if (_state == State.Drained || _isGone || !MayAnswer)
+                return 0;
+            datagram = datagram[..LeastDatagram];
             if (_state == State.Closing)
-                return WriteEnd(datagram[..most], now);
-            for (int at = Initial; at <= Application && most - length >= LeastPacket; at++)
+                return WriteEnd(datagram, now);
+            int length = 0;
+            bool isPadded = false, isFree = _recovery.Congestion.MaySend(now);
+            for (int at = Initial; at <= Application && datagram.Length - length >= LeastPacket; at++)
             {
-                if (!HasToSend(at, now))
+                if (!HasToSend(at, isFree, now))
                     continue;
                 try
                 {
-                    length += WritePacket(at, datagram[length..most], IsLast(at, now), ref isPadded, now);
+                    length += WritePacket(at, datagram[length..], IsLast(at, isFree, now), isFree, ref isPadded, now);
                 }
                 catch (QuicException e) // its keys are worn, and nothing can be said by others
                 {
@@ -673,29 +781,38 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
             }
 
             _bytesSent += length;
+            _recovery.EndDatagram();
+            if (length == 0)
+            {
+                bool isHeld = HasNews(Initial) || HasNews(Handshake) || HasNews(Application);
+                _recovery.Congestion.IsHeld = isHeld;
+                if (isHeld)
+                    _sendAt = _recovery.Congestion.MaySendAt(now);
+            }
+
             return length;
         }
     }
 
-    private bool IsLast(int at, long now)
+    private bool IsLast(int at, bool isFree, long now)
     {
         for (int next = at + 1; next <= Application; next++)
         {
-            if (HasToSend(next, now))
+            if (HasToSend(next, isFree, now))
                 return false;
         }
 
         return true;
     }
 
-    private bool HasToSend(int at, long now)
-    {
-        Space space = _spaces[at];
-        if (space.IsOver || (at == Application ? !_isAgreed : space.Keys is null))
-            return false;
-        return space.AcknowledgeBy <= now || space.Crypto.HasToSend(long.MaxValue)
-            || (at == Application && (_tellsAgreed || _tellsRoom || _tellsRequests || _tellsOthers || _retired.Count > 0 || _challenges.Count > 0 || HasStreamToSend()));
-    }
+    private bool IsOpen(int at) => !_spaces[at].IsOver && (at == Application ? _isAgreed : _spaces[at].Keys is not null);
+
+    /// <summary>Whether a packet of that row of numbers is to leave now: what came is to be acknowledged, the client is to be asked, or there is news and room for it.</summary>
+    private bool HasToSend(int at, bool isFree, long now) => IsOpen(at) && (_spaces[at].AcknowledgeBy <= now || _recovery.HasToProbe(at) || (isFree && HasNews(at)));
+
+    /// <summary>Whether there is something to tell the client, but what came.</summary>
+    private bool HasNews(int at) => IsOpen(at) && (_spaces[at].Crypto.HasToSend(long.MaxValue)
+        || (at == Application && (_tellsAgreed || _tellsRoom || _tellsRequests || _tellsOthers || _retired.Count > 0 || _challenges.Count > 0 || HasStreamToSend())));
 
     /// <summary>Whether a stream has something to send. Those that had, and have no more, lose their turn.</summary>
     private bool HasStreamToSend()
@@ -712,11 +829,11 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
     }
 
     /// <summary>Makes a packet of what there is to send of a row of numbers.</summary>
-    private int WritePacket(int at, Span<byte> room, bool isLast, ref bool isPadded, long now)
+    private int WritePacket(int at, Span<byte> room, bool isLast, bool isFree, ref bool isPadded, long now)
     {
         Space space = _spaces[at];
-        long number = space.Sent.Next;
-        int numberLength = PacketNumber.LengthOf(number, space.Heard);
+        long number = _recovery.Next(at);
+        int numberLength = Math.Max(LeastNumber, PacketNumber.LengthOf(number, _recovery.Heard(at)));
         if (numberLength > PacketNumber.MostBytes)
             return 0; // the client has not said anything for so long that it could not tell this one
         int numberAt = at == Application ? PacketHeader.WriteShort(room, _client, _spins, numberLength)
@@ -726,10 +843,22 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
         if (space.ToAcknowledge > 0 && space.Came.Count > 0)
             WriteAcknowledgment(space, at, ref writer, now);
         int before = writer.Length;
-        WriteCrypto(space, ref writer);
-        if (at == Application)
-            WriteRest(ref writer, space.Sent);
+        bool probes = _recovery.HasToProbe(at);
+        if (probes && !HasNews(at))
+            _recovery.Repeat(at);
+        if (probes || isFree)
+        {
+            WriteCrypto(space, at, ref writer);
+            if (at == Application)
+                WriteRest(ref writer);
+            if (writer.Length == before && (probes || _silent >= MostSilent)) // what the client never hears of would be kept for ever
+                writer.Byte(FrameType.Ping);
+        }
+
         bool isEliciting = writer.Length > before;
+        _silent = isEliciting ? 0 : _silent + 1;
+        if (isEliciting && !_hasAsked)
+            (_idleSince, _hasAsked) = (now, true);
 
         // A client drops an Initial that comes in less (14.1); and what is hidden by itself has to be long enough
         isPadded |= at == Initial && isEliciting;
@@ -742,12 +871,12 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
             _keys!.Seal(packet, numberAt, numberLength, number);
         else
             space.Keys!.Seal(packet, numberAt, numberLength, number);
-        space.Sent.Close(now, length, isEliciting);
+        _recovery.Send(at, length, isEliciting, now);
         return length;
     }
 
     /// <summary>The packets that came, from the last one on (RFC 9000, 19.3).</summary>
-    private static void WriteAcknowledgment(Space space, int at, ref FrameWriter writer, long now)
+    private void WriteAcknowledgment(Space space, int at, ref FrameWriter writer, long now)
     {
         const int Exponent = 3; // of the delay: what a client expects unless it is told otherwise
         writer.Byte(FrameType.Ack);
@@ -763,11 +892,11 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
             writer.Number(space.Came[i].End - 1 - space.Came[i].Start);
         }
 
-        space.Sent.Add(new Sent(Told.Acknowledgment, Start: largest));
+        _recovery.Add(at, new Sent(Told.Acknowledgment, Start: largest));
         (space.ToAcknowledge, space.AcknowledgeBy) = (0, long.MaxValue);
     }
 
-    private static void WriteCrypto(Space space, ref FrameWriter writer)
+    private void WriteCrypto(Space space, int at, ref FrameWriter writer)
     {
         const int LengthSize = 2;
         int header = 1 + FrameWriter.SizeOf(space.Crypto.Written) + LengthSize;
@@ -780,23 +909,23 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
             writer.Reserve(LengthSize);
             writer.WriteShortAt(lengthAt, length);
             space.Crypto.CopyTo(offset, writer.Reserve(length));
-            space.Sent.Add(new Sent(Told.Crypto, Start: offset, End: offset + length));
+            _recovery.Add(at, new Sent(Told.Crypto, Start: offset, End: offset + length));
         }
     }
 
     /// <summary>What only an open connection has to say: of itself first, then of its streams.</summary>
-    private void WriteRest(ref FrameWriter writer, SentPackets sent)
+    private void WriteRest(ref FrameWriter writer)
     {
-        Tell(ref writer, sent, ref _tellsAgreed, FrameType.HandshakeDone, Told.HandshakeDone, -1);
-        Tell(ref writer, sent, ref _tellsRoom, FrameType.MaxData, Told.Room, _allowed);
-        Tell(ref writer, sent, ref _tellsRequests, FrameType.MaxStreams, Told.Streams, _requestsAllowed);
-        Tell(ref writer, sent, ref _tellsOthers, FrameType.MaxOneWayStreams, Told.OneWayStreams, _othersAllowed);
+        Tell(ref writer, ref _tellsAgreed, FrameType.HandshakeDone, Told.HandshakeDone, -1);
+        Tell(ref writer, ref _tellsRoom, FrameType.MaxData, Told.Room, _allowed);
+        Tell(ref writer, ref _tellsRequests, FrameType.MaxStreams, Told.Streams, _requestsAllowed);
+        Tell(ref writer, ref _tellsOthers, FrameType.MaxOneWayStreams, Told.OneWayStreams, _othersAllowed);
         while (_retired.Count > 0 && writer.Left > FrameWriter.MostOf(1))
         {
             long retired = _retired.Dequeue();
             writer.Byte(FrameType.RetireConnectionId);
             writer.Number(retired);
-            sent.Add(new Sent(Told.RetiredId, Start: retired));
+            _recovery.Add(Application, new Sent(Told.RetiredId, Start: retired));
         }
 
         while (_challenges.Count > 0 && writer.Left > FrameWriter.MostOf(1))
@@ -811,21 +940,21 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
             QuicStream stream = _toSend.Dequeue();
             stream.IsQueued = false;
             int before = writer.Length;
-            stream.Write(ref writer, sent);
+            stream.Write(ref writer, _recovery);
             Queue(stream);
             if (writer.Length == before)
                 return;
         }
     }
 
-    private static void Tell(ref FrameWriter writer, SentPackets sent, ref bool tells, byte type, Told what, long value)
+    private void Tell(ref FrameWriter writer, ref bool tells, byte type, Told what, long value)
     {
         if (!tells || writer.Left < FrameWriter.MostOf(1))
             return;
         writer.Byte(type);
         if (value >= 0)
             writer.Number(value);
-        sent.Add(new Sent(what, Start: value));
+        _recovery.Add(Application, new Sent(what, Start: value));
         tells = false;
     }
 
@@ -875,7 +1004,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
         for (int at = Initial; at <= Application; at++)
         {
             Space space = _spaces[at];
-            if (space.IsOver || (at == Application ? !_isAgreed : space.Keys is null))
+            if (!IsOpen(at))
                 continue;
             Span<byte> room = datagram[length..];
             int numberLength = PacketNumber.MostBytes;
@@ -885,10 +1014,10 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
             WriteEnd(ref writer, at);
             Span<byte> packet = room[..(numberAt + numberLength + writer.Length + PayloadKey.Tag)];
             if (at == Application)
-                _keys!.Seal(packet, numberAt, numberLength, space.Sent.Next);
+                _keys!.Seal(packet, numberAt, numberLength, _recovery.Next(at));
             else
-                space.Keys!.Seal(packet, numberAt, numberLength, space.Sent.Next);
-            space.Sent.Close(now, packet.Length, isEliciting: false);
+                space.Keys!.Seal(packet, numberAt, numberLength, _recovery.Next(at));
+            _recovery.Send(at, packet.Length, isEliciting: false, now);
             length += packet.Length;
         }
 
@@ -921,7 +1050,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, IDisposable
         {
             if (_state == State.Open)
                 End(0, isApplication: false, "");
-            _state = State.Drained;
+            (_state, _isGone) = (State.Drained, true);
             foreach (Space space in _spaces)
                 space.Dispose();
             _keys?.Dispose();
