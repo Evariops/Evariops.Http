@@ -294,6 +294,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     public override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
     {
+        CheckPiece(_started && !_ended);
         if (piece.IsEmpty || Verb == Verb.Head)
             return default;
         bool taken = connection.Enter();

@@ -233,4 +233,32 @@ public sealed class ResponseTests
         Assert.Equal(1, answer.Split("HTTP/1.1 ").Length - 1);
         Assert.DoesNotContain("second", answer);
     }
+
+    /// <summary>A piece without a head, or behind a response that is whole, would be bytes that the client takes for something else.</summary>
+    [Theory]
+    [InlineData(true, "first")]
+    [InlineData(false, "")]
+    public async Task A_piece_goes_behind_a_head_alone(bool responds, string body)
+    {
+        Router router = new Router().Map(Verb.Get, "/", async exchange =>
+        {
+            if (responds)
+                exchange.Respond("text/plain"u8, "first"u8);
+            await exchange.WriteAsync(new ReadOnlySequence<byte>("second"u8.ToArray()));
+        }).Map(Verb.Get, "/pieces", static async exchange =>
+        {
+            exchange.Start("text/plain"u8, -1);
+            await exchange.WriteAsync(new ReadOnlySequence<byte>("piece"u8.ToArray()));
+        });
+        var connection = new EngineConnection(router);
+        await connection.SendAsync("GET /pieces HTTP/1.1\r\nHost: a\r\n\r\n"); // what it leaves behind is not to count
+        connection.TakeAnswer();
+        await connection.SendAsync("GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+        if (responds)
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await connection.Served.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+        await connection.Output.FlushAsync(TestContext.Current.CancellationToken);
+        string answer = Encoding.ASCII.GetString(connection.TakeAnswer());
+        Assert.StartsWith(responds ? "HTTP/1.1 200 " : "HTTP/1.1 500 ", answer);
+        Assert.EndsWith("\r\n\r\n" + body, answer);
+    }
 }

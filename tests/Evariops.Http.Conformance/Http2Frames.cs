@@ -135,6 +135,7 @@ public sealed class Http2Frames
         { "8.2.2: connection", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("connection", "close")])] },
         { "8.2.2: transfer-encoding", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("transfer-encoding", "chunked")])] },
         { "8.2.2: te of anything but trailers", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("te", "gzip")])] },
+        { "8.5: CONNECT with a path, and no protocol", Protocol, [Begins(1, EndHeaders | EndStream, Request("CONNECT"))] },
         { "8.3: an unknown pseudo-header", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal(":other", "a")])] },
         { "8.3: a pseudo-header of responses", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal(":status", "200")])] },
         { "8.3: a pseudo-header after a field", Protocol, [Begins(1, EndHeaders | EndStream, Literal(":method", "GET"), Literal(":scheme", "http"), Literal("x", "a"), Literal(":path", "/"))] },

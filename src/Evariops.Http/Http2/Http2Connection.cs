@@ -23,7 +23,8 @@ internal sealed class Http2Connection
     private const int MostUnsent = 256 * 1024;          // of a client that does not read: nothing more is taken from it
     private const int PerTurn = 64 * 1024;              // of the bodies that wait, between two flushes
     private const int MostHeld = 1024 * 1024;           // of responses that the client does not take: its next requests wait until it does
-    private const int MostNoise = 10_000, NoiseOfReset = 10; // what a client makes this work for without asking for anything
+    private const int MostNoise = 10_000, NoiseOfReset = 10; // what a client makes this work for without asking for anything...
+    private const int NoiseForgotten = 100;                  // ... each second of it
     private const long MostWindow = int.MaxValue;
     private const int MostSpare = 32;
 
@@ -79,6 +80,13 @@ internal sealed class Http2Connection
     /// </summary>
     private ConnectionWatch.For WaitsFor()
     {
+        if (_noise > 0)
+        {
+            bool takenForThat = Enter();
+            _noise = Math.Max(0, _noise - NoiseForgotten);
+            Exit(takenForThat);
+        }
+
         if (_streams.Count == 0) // read without the connection: one that begins now is seen the next time
         {
             bool came = _turns != _turnsThen;

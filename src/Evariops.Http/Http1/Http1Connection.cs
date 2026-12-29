@@ -775,6 +775,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     public override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
     {
+        CheckPiece(_stage is Stage.Started or Stage.StartedInChunks);
         if (piece.IsEmpty || Verb == Verb.Head)
             return default;
         if (_stage == Stage.StartedInChunks)

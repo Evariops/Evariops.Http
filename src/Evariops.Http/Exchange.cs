@@ -164,6 +164,13 @@ public abstract class Exchange
             throw new ArgumentException("This is no type of a response.");
     }
 
+    /// <summary>A piece of a response goes between its head and its end.</summary>
+    private protected static void CheckPiece(bool isInPlace)
+    {
+        if (!isInPlace)
+            throw new InvalidOperationException("The response has not started, or is whole already.");
+    }
+
     private void CheckStatus(bool hasBody)
     {
         if (Status is < 200 or > 999)
@@ -251,7 +258,7 @@ public abstract class Exchange
     }
 
     /// <summary>
-    /// The connection as one of WebSockets, or the stream over HTTP/2, once the client has asked for it; null when it has not. A route of GET serves both.
+    /// The connection as one of WebSockets, or the stream over HTTP/2 and HTTP/3, once the client has asked for it; null when it has not. A route of GET serves both.
     /// </summary>
     /// <param name="compresses">
     /// Whether messages are compressed (<c>permessage-deflate</c>) for a client that offers it. It takes processor time for each message, and spares the

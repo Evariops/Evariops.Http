@@ -31,6 +31,9 @@ internal abstract class StreamExchange : Exchange, IFieldSink
 
     public bool TooLarge { get; private set; }
 
+    /// <summary>The head is larger than is read: what it asks is not known.</summary>
+    protected void GiveHeadUp() => TooLarge = true;
+
     /// <summary>The length that the client gave to the body, or -1.</summary>
     protected long Length => _length;
 
@@ -167,6 +170,10 @@ internal abstract class StreamExchange : Exchange, IFieldSink
             if (_asksForSocket)
                 Verb = Verb.Get; // that of the same request over HTTP/1.1
         }
+        else if (Verb == Verb.Connect)
+        {
+            return false; // one of a tunnel says no path
+        }
 
         ReadOnlySpan<byte> target = Head.Bytes.AsSpan(_path, _pathSize);
         if (_pathSize == 0 || !Grammar.IsTarget(target) || (target[0] != '/' && !(Verb == Verb.Options && _pathSize == 1 && target[0] == '*')))
@@ -260,6 +267,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         _socket = new StreamPipe(this);
         Status = 200;
         Start(default, -1);
+        FlushAsync(); // the client waits for it before anything else: this waits for nobody
         return new WebSocketLink(_socket, _socket.Output, default, watch: null, window);
     }
 }

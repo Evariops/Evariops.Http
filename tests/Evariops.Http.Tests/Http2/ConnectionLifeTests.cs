@@ -86,4 +86,23 @@ public sealed class ConnectionLifeTests
         connection.Wait(15);
         Assert.NotNull(connection.Aborted);
     }
+
+    /// <summary>A client that gives a request up now and then, for as long as its connection lasts, is no attack. One that does nothing else is.</summary>
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(1000, true)]
+    public async Task Requests_given_up_are_forgotten_in_time(int eachSecond, bool isAnAttack)
+    {
+        var connection = new EngineConnection(new Router().Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task)), isHttp2: true);
+        await connection.SendAsync(Preface);
+        for (int i = 1; i <= 2000 && !connection.Served.IsCompleted; i++)
+        {
+            await connection.SendAsync([.. Get(2 * i - 1, "/waits"), .. Frame(RstStream, 0, 2 * i - 1, [0, 0, 0, 8])]);
+            connection.TakeAnswer();
+            if (i % eachSecond == 0)
+                connection.Wait(1);
+        }
+
+        Assert.Equal(isAnAttack, connection.Served.IsCompleted);
+    }
 }
