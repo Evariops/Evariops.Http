@@ -96,7 +96,8 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
             {
                 if (_isBroken)
                     SayLastWord();
-                await _transport.Output.FlushAsync().ConfigureAwait(false);
+                if (_isBroken || _handshake is not null || ((Reader)Input).Text.Length == 0) // else, what the client is given to go on with leaves with the response
+                    await _transport.Output.FlushAsync().ConfigureAwait(false);
             }
 
             if (_isBroken)

@@ -3,7 +3,7 @@ using Evariops.Http.Tls;
 
 namespace Evariops.Http.Tests.Tls;
 
-/// <summary>The secrets of the handshake that RFC 8448 writes down (section 3), from the messages of its two ends and what they share.</summary>
+/// <summary>The secrets that RFC 8448 writes down, from the messages of its two ends and what they share: of a handshake (section 3), and of the one that goes on with its session (section 4).</summary>
 public sealed class KeyScheduleTests
 {
     private const string ClientHello =
@@ -81,5 +81,60 @@ public sealed class KeyScheduleTests
 
         keys.EnterApplication(client, server);
         Assert.Equal((ClientApplication, ServerApplication), (Convert.ToHexStringLower(client), Convert.ToHexStringLower(server)));
+
+        keys.Add(Convert.FromHexString(ClientFinished));
+        keys.EnterSessions();
+        keys.MakeSession([0, 0], key = new byte[32]);
+        Assert.Equal(Session, Convert.ToHexStringLower(key));
+    }
+
+    // ---- The one that goes on with its session ---------------------------------------------------------------------
+
+    private const string Session =
+        "4ecd0eb6ec3b4d87f5d6028f922ca4c5851a277fd41311c9e62d2c9492e1c4f3";
+
+    /// <summary>All but the proofs at its end.</summary>
+    private const string SecondClientHello =
+        "010001fc03031bc3ceb6bbe39cff938355b5a50adb6db21b7a6af649d7b4bc419d7876487d95000006130113031302010001cd0000000b0009000006736572766572ff01000100000a0014"
+        + "0012001d00170018001901000101010201030104003300260024001d0020e4ffb68ac05f8d96c99da26698346c6be16482badddafe051a66b4f18d668f0b002a0000002b0003020304000d"
+        + "0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c000240010015005700000000000000000000000000000000000000000000000000"
+        + "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002900dd00b800b22c035d8293"
+        + "59ee5ff7af4ec900000000262a6494dc486d2c8a34cb33fa90bf1b0070ad3c498883c9367c09a2be785abc55cd226097a3a982117283f82a03a143efd3ff5dd36d64e861be7fd61d2827db"
+        + "279cce145077d454a3664d4e6da4d29ee03725a6a4dafcd0fc67d2aea70529513e3da2677fa5906c5b3f7d8f92f228bda40dda721470f9fbf297b5aea617646fac5c03272e970727c621a7"
+        + "9141ef5f7de6505e5bfbc388e93343694093934ae4d357fad6aacb";
+
+    private const string ProofsStart =
+        "002120";
+
+    private const string Proof =
+        "3add4fb2d8fdf822a0ca3cf7678ef5e88dae990141c5924d57bb6fa31b9e5f9d";
+
+    private const string SecondServerHello =
+        "0200005c03033ccfd2dec890222763472ae8136777c9d7358777bb66e91ea5122495f559ea2d00130100003400290002000000330024001d0020121761ee42c333e1b9e77b60dd57c2053c"
+        + "d94512ab47f115e86eff50942cea31002b00020304";
+
+    private const string SecondShared =
+        "f44194756ff9ec9d25180635d66ea6824c6ab3bf179977be37f723570e7ccb2e";
+
+    private const string SecondClientHandshake =
+        "2faac08f851d35fea3604fcb4de82dc62c9b164a70974d0462e27f1ab278700f";
+
+    private const string SecondServerHandshake =
+        "fe927ae271312e8bf0275b581c54eef020450dc4ecffaa05a1a35d27518e7803";
+
+    [Fact]
+    public void The_secrets_of_a_session_that_goes_on_are_those_of_the_RFC()
+    {
+        using var keys = new KeySchedule(HashAlgorithmName.SHA256);
+        byte[] client = new byte[32], server = new byte[32], proof = Convert.FromHexString(Proof);
+        keys.Add(Convert.FromHexString(SecondClientHello));
+        Assert.False(keys.Resume(new byte[32], proof));
+        Assert.False(keys.Resume(Convert.FromHexString(Session), new byte[32]));
+        Assert.False(keys.Resume(Convert.FromHexString(Session), proof[..31]));
+        Assert.True(keys.Resume(Convert.FromHexString(Session), proof));
+        keys.Add([.. Convert.FromHexString(ProofsStart), .. proof]);
+        keys.Add(Convert.FromHexString(SecondServerHello));
+        keys.EnterHandshake(Convert.FromHexString(SecondShared), client, server);
+        Assert.Equal((SecondClientHandshake, SecondServerHandshake), (Convert.ToHexStringLower(client), Convert.ToHexStringLower(server)));
     }
 }

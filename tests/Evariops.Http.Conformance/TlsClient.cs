@@ -20,6 +20,13 @@ internal static class TlsWire
 
     public static byte[] Share(int group, byte[] key) => [.. Short(group), .. Vector(key)];
 
+    /// <summary>What a client would go on with: its sessions, and the proof that it has the secret of each.</summary>
+    public static byte[] Offer(params (byte[] Session, byte[] Proof)[] sessions) =>
+        [.. Vector([.. sessions.SelectMany(static s => (byte[])[.. Vector(s.Session), 1, 2, 3, 4])]), .. Vector([.. sessions.SelectMany(static s => ShortVector(s.Proof))])];
+
+    /// <summary>A session that no server gave.</summary>
+    public static byte[] OfferNone => Offer(([1, 2, 3], new byte[48]));
+
     /// <summary>A record that is not protected.</summary>
     public static byte[] Clear(byte type, params byte[] text) => [type, 3, 3, .. Vector(text)];
 }
@@ -135,19 +142,62 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
     private readonly KeySchedule _keys = new(HashAlgorithmName.SHA384);
     private readonly byte[] _application = new byte[48];
     private Protection? _ours, _theirs;
-    private byte[] _finish = [];
+    private byte[] _finish = [], _handshake = [];
+    private byte[] _said = []; // up to the hello of the server
+    private int _proofsLength;
+    private Session[] _offered = [];
+
+    /// <summary>What the server gave to go on with.</summary>
+    public sealed record Session(int Lifetime, byte[] Mask, byte[] Nonce, byte[] Bytes, byte[] Secret);
+
+    /// <summary>Those that it gave to this client, in their order.</summary>
+    public List<Session> Sessions { get; } = [];
+
+    /// <summary>Which of those that it was offered the server goes on with, or -1.</summary>
+    public int Resumed { get; private set; } = -1;
+
+    /// <summary>The messages of the server until it had finished, by their types.</summary>
+    public List<byte> Flight { get; } = [];
 
     public Hello Hello { get; } = new(isStrict);
 
-    /// <summary>The records of the server, in their order, but for its flight and the updates of its keys, which say what they are.</summary>
+    /// <summary>The records of the server, in their order, but for those that give a session.</summary>
     public List<(byte Type, byte[] Text)> Heard { get; } = [];
 
     /// <summary>A hello, in one record.</summary>
     public byte[] SayHello()
     {
         byte[] message = Hello.ToMessage();
-        _keys.Add(message);
+        _said = [.. _said, .. message];
         return Clear(22, message);
+    }
+
+    /// <summary>A hello that would go on with these sessions, which <paramref name="change"/> may spoil once the proofs are in it.</summary>
+    public byte[] SayHello(Session[] sessions, Action<byte[]>? change = null)
+    {
+        const int Proof = 48;
+        if (Hello.Extensions!.Exists(static e => e.Type == PreSharedKey))
+            Hello.With(PreSharedKey, null); // it is the last one
+        Hello.Also(PreSharedKey, Offer([.. sessions.Select(static s => (s.Bytes, new byte[Proof]))]));
+        byte[] message = Hello.ToMessage();
+        (_offered, _proofsLength) = (sessions, 2 + sessions.Length * (1 + Proof));
+        byte[] said = CryptographicOperations.HashData(HashAlgorithmName.SHA384, [.. _said, .. message[..^_proofsLength]]);
+        for (int i = 0; i < sessions.Length; i++)
+        {
+            byte[] early = HKDF.Extract(HashAlgorithmName.SHA384, sessions[i].Secret, new byte[Proof]);
+            byte[] key = Expand(Expand(early, "res binder", SHA384.HashData([])), "finished", []);
+            HMACSHA384.HashData(key, said).CopyTo(message, message.Length - _proofsLength + 2 + i * (1 + Proof) + 1);
+        }
+
+        change?.Invoke(message);
+        _said = [.. _said, .. message];
+        return Clear(22, message);
+    }
+
+    private static byte[] Expand(byte[] secret, string label, byte[] context)
+    {
+        byte[] name = System.Text.Encoding.ASCII.GetBytes("tls13 " + label);
+        return HKDF.Expand(HashAlgorithmName.SHA384, secret, 48, [0, 48, (byte)name.Length, .. name, (byte)context.Length, .. context]);
     }
 
     public byte[] Seal(byte type, params byte[] text) => SealInner([.. text, type]);
@@ -160,6 +210,8 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
     {
         byte[] record = Seal(22, _finish);
         _ours = new Protection(_application);
+        _keys.Add(_finish);
+        _keys.EnterSessions();
         return record;
     }
 
@@ -187,7 +239,8 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
             Assert.Equal([3, 3], records[(at + 1)..(at + 3)]);
             byte[] record = records[at..(at + length)];
             (byte type, byte[] text) = record[0] == 23 ? _theirs!.Open(record) : (record[0], record[5..]);
-            Heard.Add((type, text));
+            if (type != 22 || text[0] != 4)
+                Heard.Add((type, text));
             if (type == 22)
                 HearMessages(text);
         }
@@ -206,21 +259,29 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
                 continue;
             }
 
+            if (message[0] == 4)
+            {
+                Take(message[4..]);
+                continue;
+            }
+
             byte[] client = new byte[48], server = new byte[48];
             if (message[0] == 2)
             {
-                bool asksAgain = message.AsSpan(6, 32).SequenceEqual(SHA256.HashData("HelloRetryRequest"u8));
-                if (asksAgain)
-                    _keys.ShortenHello();
-                _keys.Add(message);
-                if (asksAgain)
+                if (message.AsSpan(6, 32).SequenceEqual(SHA256.HashData("HelloRetryRequest"u8)))
+                {
+                    _said = [254, 0, 0, 48, .. SHA384.HashData(_said), .. message];
                     continue;
+                }
+
+                HearHello(message);
                 _keys.EnterHandshake(Hello.Share(message[^(isStrict ? 1568 : 1120)..]), client, server); // its key is the last of its extensions
                 (_ours, _theirs, _handshake) = (new Protection(client), new Protection(server), client);
                 continue;
             }
 
             _keys.Add(message);
+            Flight.Add(message[0]);
             if (message[0] != 20)
                 continue;
             var proof = new byte[48];
@@ -231,7 +292,37 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
         }
     }
 
-    private byte[] _handshake = [];
+    /// <summary>The secrets begin with that of the session, if the server goes on with one.</summary>
+    private void HearHello(byte[] message)
+    {
+        for (int at = 4 + 2 + 32 + 1 + message[38] + 2 + 1 + 2; at < message.Length; at += 4 + ((message[at + 2] << 8) | message[at + 3]))
+        {
+            if (message[at + 1] == PreSharedKey)
+                Resumed = (message[at + 4] << 8) | message[at + 5];
+        }
+
+        if (Resumed >= 0)
+        {
+            _keys.Add(_said.AsSpan(0, _said.Length - _proofsLength));
+            Assert.True(_keys.Resume(_offered[Resumed].Secret, _said.AsSpan(_said.Length - _proofsLength + 2 + Resumed * 49 + 1, 48)));
+            _keys.Add(_said.AsSpan(_said.Length - _proofsLength));
+        }
+        else
+        {
+            _keys.Add(_said);
+        }
+
+        _keys.Add(message);
+    }
+
+    private void Take(byte[] body)
+    {
+        byte[] nonce = body[9..(9 + body[8])], rest = body[(9 + body[8])..], secret = new byte[48];
+        int length = BinaryPrimitives.ReadUInt16BigEndian(rest);
+        Assert.Equal([0, 0], rest[(2 + length)..]); // no extension: nothing may be sent too early
+        _keys.MakeSession(nonce, secret);
+        Sessions.Add(new Session(BinaryPrimitives.ReadInt32BigEndian(body), body[4..8], nonce, rest[2..(2 + length)], secret));
+    }
 
     public void Dispose()
     {

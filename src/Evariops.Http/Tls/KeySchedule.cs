@@ -11,7 +11,7 @@ internal sealed class KeySchedule : IDisposable
 {
     public const int MostHash = 48;
 
-    /// <summary>What every handshake of a hash begins with, as none has a key from before: no client can change it.</summary>
+    /// <summary>What every handshake of a hash begins with that has no secret of a session: no client can change it.</summary>
     private sealed class Beginning
     {
         public readonly byte[] OfNothing, Salt;
@@ -33,13 +33,15 @@ internal sealed class KeySchedule : IDisposable
     private readonly Beginning _beginning;
     private readonly IncrementalHash _said;
     private readonly byte[] _secret;
+    private byte[] _salt; // what there was before the two ends share anything
 
     public KeySchedule(HashAlgorithmName hash)
     {
         _hash = hash;
         _beginning = hash == HashAlgorithmName.SHA384 ? s_sha384 : s_sha256;
         _said = IncrementalHash.CreateHash(hash);
-        _secret = new byte[_beginning.Salt.Length];
+        _salt = _beginning.Salt;
+        _secret = new byte[_salt.Length];
     }
 
     /// <summary>The bytes of a hash, and of each secret.</summary>
@@ -63,10 +65,33 @@ internal sealed class KeySchedule : IDisposable
     /// <summary>The hash of all that was said.</summary>
     public void Said(Span<byte> into) => _said.GetCurrentHash(into);
 
+    /// <summary>
+    /// The client goes on with a session. What was said up to here ends with its hello, without the proofs that are at the end of that (RFC 9846, 4.3.11.2). False when the
+    /// proof is of another secret, or of another hello.
+    /// </summary>
+    public bool Resume(ReadOnlySpan<byte> session, ReadOnlySpan<byte> proof)
+    {
+        Span<byte> none = stackalloc byte[Length], early = stackalloc byte[Length], key = stackalloc byte[Length], expected = stackalloc byte[Length];
+        none.Clear();
+        HKDF.Extract(_hash, session, none, early);
+        ExpandLabel(_hash, early, "res binder"u8, _beginning.OfNothing, key);
+        Finish(key, expected);
+        bool isRight = CryptographicOperations.FixedTimeEquals(proof, expected);
+        if (isRight)
+        {
+            _salt = new byte[Length];
+            ExpandLabel(_hash, early, "derived"u8, _beginning.OfNothing, _salt);
+        }
+
+        CryptographicOperations.ZeroMemory(early);
+        CryptographicOperations.ZeroMemory(key);
+        return isRight;
+    }
+
     /// <summary>Once the server has said hello: the secrets of the rest of the handshake, from what the two ends share.</summary>
     public void EnterHandshake(ReadOnlySpan<byte> shared, Span<byte> client, Span<byte> server)
     {
-        HKDF.Extract(_hash, shared, _beginning.Salt, _secret);
+        HKDF.Extract(_hash, shared, _salt, _secret);
         Derive("c hs traffic"u8, client);
         Derive("s hs traffic"u8, server);
     }
@@ -82,6 +107,18 @@ internal sealed class KeySchedule : IDisposable
         Derive("c ap traffic"u8, client);
         Derive("s ap traffic"u8, server);
     }
+
+    /// <summary>Once the client has finished: what the sessions to come have their secrets from. This makes nothing else any more.</summary>
+    public void EnterSessions()
+    {
+        Span<byte> next = stackalloc byte[Length];
+        Derive("res master"u8, next);
+        next.CopyTo(_secret);
+        CryptographicOperations.ZeroMemory(next);
+    }
+
+    /// <summary>The secret of a session, which is another for each nonce.</summary>
+    public void MakeSession(ReadOnlySpan<byte> nonce, Span<byte> into) => ExpandLabel(_hash, _secret, "resumption"u8, nonce, into);
 
     private void Derive(ReadOnlySpan<byte> label, Span<byte> into)
     {
@@ -117,6 +154,8 @@ internal sealed class KeySchedule : IDisposable
     public void Dispose()
     {
         CryptographicOperations.ZeroMemory(_secret);
+        if (_salt != _beginning.Salt)
+            CryptographicOperations.ZeroMemory(_salt);
         _said.Dispose();
     }
 }

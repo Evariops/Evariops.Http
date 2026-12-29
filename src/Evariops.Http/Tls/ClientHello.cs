@@ -3,7 +3,7 @@ namespace Evariops.Http.Tls;
 /// <summary>The messages of a handshake (RFC 9846, B.3).</summary>
 internal static class HandshakeType
 {
-    public const byte ClientHello = 1, ServerHello = 2, EncryptedExtensions = 8, Certificate = 11, CertificateVerify = 15, Finished = 20, KeyUpdate = 24;
+    public const byte ClientHello = 1, ServerHello = 2, NewSessionTicket = 4, EncryptedExtensions = 8, Certificate = 11, CertificateVerify = 15, Finished = 20, KeyUpdate = 24;
 }
 
 /// <summary>What a client begins with (RFC 9846, 4.2.2), as it lies in its message. Extensions that are not known are ignored.</summary>
@@ -31,6 +31,15 @@ internal readonly ref struct ClientHello
     public readonly ReadOnlySpan<byte> Protocols;
 
     public readonly ReadOnlySpan<byte> ServerName, QuicParameters;
+
+    /// <summary>The sessions that it would go on with, each with its age, and the proofs that it has their secrets, as many (RFC 9846, 4.3.11).</summary>
+    public readonly ReadOnlySpan<byte> Sessions, Proofs;
+
+    /// <summary>The bytes of the proofs and of their length: the last of the message, which they are the proof of but for these.</summary>
+    public readonly int ProofsLength;
+
+    /// <summary>Whether it would go on with a session, or be given one to go on with, by a new exchange of keys. The other way tells all to who learns the secret later.</summary>
+    public readonly bool ResumesWithKeys;
 
     /// <summary>Whether it speaks TLS 1.3. Nothing else counts when it does not.</summary>
     public readonly bool SpeaksTls13;
@@ -100,8 +109,17 @@ internal readonly ref struct ClientHello
                         SpeaksTls13 |= versions[0] == 3 && versions[1] == 4;
                     break;
                 case PskModesType:
-                    data.ShortVector(1);
+                    const byte WithKeys = 1;
+                    ResumesWithKeys = data.ShortVector(1).Contains(WithKeys);
                     data.End();
+                    break;
+                case PreSharedKeyType:
+                    Sessions = data.Vector(7);
+                    ProofsLength = data.Left;
+                    Proofs = data.Vector(33);
+                    data.End();
+                    if (Count(Sessions, areProofs: false) != Count(Proofs, areProofs: true))
+                        throw new TlsException(TlsAlert.IllegalParameter, "The client has not a proof for each of its sessions.");
                     break;
                 case SharesType:
                     Shares = data.Vector(0);
@@ -118,6 +136,30 @@ internal readonly ref struct ClientHello
                     break;
             }
         }
+    }
+
+    private static int Count(ReadOnlySpan<byte> list, bool areProofs)
+    {
+        const int LeastProof = 32;
+        int count = 0;
+        for (var reader = new TlsReader(list); !reader.IsAtEnd; count++)
+        {
+            if (areProofs)
+                reader.ShortVector(LeastProof);
+            else
+                TakeSession(ref reader);
+        }
+
+        return count;
+    }
+
+    /// <summary>The next of <see cref="Sessions"/>. How old the client says that it is counts for what it sends too early, which the server does not take.</summary>
+    public static ReadOnlySpan<byte> TakeSession(ref TlsReader sessions)
+    {
+        const int Age = 4;
+        ReadOnlySpan<byte> session = sessions.Vector(1);
+        sessions.Take(Age);
+        return session;
     }
 
     /// <summary>The host that it asks for (RFC 6066, 3).</summary>

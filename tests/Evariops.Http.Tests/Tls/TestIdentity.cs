@@ -20,14 +20,15 @@ internal sealed class TestIdentity : IDisposable
 
     /// <param name="profile">What the server is told, or null: nothing.</param>
     /// <param name="key">The key of the certificate, when it is not that of the profile.</param>
-    public TestIdentity(TlsProfile? profile = null, string? key = null)
+    /// <param name="clock">What its sessions are timed by.</param>
+    public TestIdentity(TlsProfile? profile = null, string? key = null, TimeProvider? clock = null)
     {
         try
         {
             using X509Certificate2 signed = Make(key ?? (profile == TlsProfile.Web ? "P-384" : "ML-DSA-87"), out string pem);
             File.WriteAllText(CertificateFile, signed.ExportCertificatePem());
             File.WriteAllText(KeyFile, pem);
-            Server = new ServerIdentity(CertificateFile, KeyFile, profile);
+            Server = new ServerIdentity(CertificateFile, KeyFile, profile, clock);
         }
         catch
         {

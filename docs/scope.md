@@ -23,7 +23,7 @@ server slower than it was is not taken.
 | HTTP/3, over .NET's QUIC | there, where the native library libmsquic is installed; its table of headers is not used, and its speed was not looked at yet |
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
-| TLS 1.3 with ALPN and `KeyUpdate`, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no session is resumed: each connection is a whole handshake |
+| TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method | there, minimal |
 | Static files, with precompressed Brotli variants | there; no `ETag`, `Last-Modified`, `Range` nor conditional requests |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
@@ -49,8 +49,8 @@ server slower than it was is not taken.
 - **Slow bodies over HTTP/2**: a client that sends nothing at all is cut after 60 seconds, one that sends a byte now and then is not, as it is over
   HTTP/1.1 and HTTP/3.
 - **HTTP/3**: a browser comes to it once a response has told it where it is (`alt-svc`), and handlers have to add that field themselves.
-- **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate. No session to resume
-  either: a client that comes back pays for a whole handshake again.
+- **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate. A session is
+  known to the process that gave it: behind a balancer, or once the server has started again, a client makes a whole handshake.
 
 ## What a release waits for
 
@@ -98,6 +98,13 @@ What follows, in December 2026:
   Tree Certificates are to settle that for browsers, from early 2027 on.
 - **ANSSI and BSI advise a hybrid** for the key exchange, for as long as ML-KEM is young: web has one, and in strict a flaw found in ML-KEM would be enough. The NSA asks
   for none.
+
+**A client that comes back goes on with its session** (RFC 9846, 4.7.1): the server shows no certificate and signs nothing, and in strict it sends 1.8 KB in the place of 13.8.
+
+- There is a new exchange of keys each time, by the group of the profile, so who learns the secret of a session later reads nothing of its connections.
+- Nothing is taken before the handshake (0-RTT): who hears it could say it again, and the profile of the NSA forbids it.
+- The server keeps no session. Each client has its own, sealed by a key that never leaves the memory of the process, and that changes every two hours.
+- A session lasts two hours, as those of OpenSSL do. One may follow the other for a day: then the server proves who it is again.
 
 **HTTP/3 is the exception**: until QUIC is ours, its TLS is that of msquic, which agrees on X25519 alone and on P-256 too. It takes a certificate of web, and a
 server refuses to give it one of strict.

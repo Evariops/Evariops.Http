@@ -13,6 +13,9 @@ internal sealed class ServerIdentity : IDisposable
     /// <summary>What its clients are to have.</summary>
     public TlsProfile Profile { get; }
 
+    /// <summary>What its clients may go on with.</summary>
+    public Sessions Sessions { get; }
+
     /// <summary>The message that tells the certificates: the same for every connection.</summary>
     public byte[] Message { get; }
 
@@ -20,11 +23,13 @@ internal sealed class ServerIdentity : IDisposable
     /// <param name="certificateFile">The certificate, then those that vouch for it, in PEM.</param>
     /// <param name="keyFile">Its private key, in PEM.</param>
     /// <param name="profile">What its clients are to have: <see cref="TlsProfile.Strict"/> unless it is told otherwise. The certificate goes with it.</param>
+    /// <param name="clock">What the sessions are timed by, when a test moves it.</param>
     /// <exception cref="CryptographicException">They are not, or do not go together.</exception>
     /// <exception cref="NotSupportedException">The key is not of the profile.</exception>
     /// <exception cref="PlatformNotSupportedException">The system's cryptography does not know such a key.</exception>
-    public ServerIdentity(string certificateFile, string keyFile, TlsProfile? profile = null)
+    public ServerIdentity(string certificateFile, string keyFile, TlsProfile? profile = null, TimeProvider? clock = null)
     {
+        Sessions = new Sessions(clock ?? TimeProvider.System);
         Profile = profile ?? TlsProfile.Strict;
         if (Profile == TlsProfile.Strict && !MLDsa.IsSupported)
             throw new PlatformNotSupportedException("The system's cryptography does not know ML-DSA, which comes with OpenSSL 3.5.");
@@ -120,5 +125,6 @@ internal sealed class ServerIdentity : IDisposable
         while (_keys.TryTake(out IDisposable? key))
             key.Dispose();
         _certificate.Dispose();
+        Sessions.Dispose();
     }
 }

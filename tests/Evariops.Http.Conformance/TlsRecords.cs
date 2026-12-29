@@ -344,7 +344,7 @@ public abstract class TlsRecords : IDisposable
         hello.Also(EarlyData).Also(PskModes, 1, 1);
         if (isAskedAgain)
             hello.With(Shares, Vector());
-        hello.Also(PreSharedKey, 1, 2, 3);
+        hello.Also(PreSharedKey, OfferNone);
         await SayAsync(server, [.. _client.SayHello(), .. Clear(ChangeCipherSpec, 1), .. Times(records, () => Clear(Text, new byte[length]))]);
         if (isAgreed && isAskedAgain)
         {
@@ -367,7 +367,7 @@ public abstract class TlsRecords : IDisposable
     public async Task Nothing_is_skipped_behind_a_record_that_opens()
     {
         var server = new TlsEcho(_identity.Server);
-        _client.Hello.Also(EarlyData).Also(PskModes, 1, 1).Also(PreSharedKey, 1, 2, 3);
+        _client.Hello.Also(EarlyData).Also(PskModes, 1, 1).Also(PreSharedKey, OfferNone);
         await SayAsync(server, _client.SayHello());
         await SayAsync(server, [.. Clear(Text, new byte[50]), .. _client.Seal(Alert, Warning, UserCanceled)]);
         Assert.False(server.Served.IsCompleted);

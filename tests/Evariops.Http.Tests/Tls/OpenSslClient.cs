@@ -33,6 +33,11 @@ internal sealed class OpenSslClient : IDisposable
     [DllImport(Ssl)] private static extern int SSL_read(nint ssl, byte[] into, int length);
     [DllImport(Ssl)] private static extern int SSL_write(nint ssl, byte[] from, int length);
     [DllImport(Ssl)] private static extern int SSL_key_update(nint ssl, int isAsked);
+    [DllImport(Ssl)] private static extern nint SSL_get1_session(nint ssl);
+    [DllImport(Ssl)] private static extern int SSL_set_session(nint ssl, nint session);
+    [DllImport(Ssl)] private static extern int SSL_session_reused(nint ssl);
+    [DllImport(Ssl)] private static extern int SSL_SESSION_is_resumable(nint session);
+    [DllImport(Ssl)] private static extern void SSL_SESSION_free(nint session);
     [DllImport(Crypto)] private static extern nint BIO_s_mem();
     [DllImport(Crypto)] private static extern nint BIO_new(nint method);
     [DllImport(Crypto)] private static extern nuint ERR_get_error();
@@ -132,6 +137,18 @@ internal sealed class OpenSslClient : IDisposable
 
     /// <summary>Whether the server said that nothing more comes.</summary>
     public bool HasServerEnded { get; private set; }
+
+    /// <summary>Whether the server goes on with the session that this was given, and showed no certificate.</summary>
+    public bool IsResumed => SSL_session_reused(_ssl) == 1;
+
+    /// <summary>Goes on with the last session that another client was given by the server, and has read.</summary>
+    public void Resume(OpenSslClient other)
+    {
+        nint session = SSL_get1_session(other._ssl);
+        Check(session != 0 && SSL_SESSION_is_resumable(session) == 1);
+        Check(SSL_set_session(_ssl, session) == 1);
+        SSL_SESSION_free(session); // it has its own hold of it
+    }
 
     /// <summary>Goes on with its next key from what it writes next on, and may ask the server to do so too.</summary>
     public void UpdateKey(bool asksServer) => Check(SSL_key_update(_ssl, asksServer ? 1 : 0) == 1);

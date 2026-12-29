@@ -16,7 +16,7 @@ internal enum TlsLevel
 /// <summary>What carries a handshake: the records of TCP, or the packets of QUIC. It is called from inside of <see cref="ServerHandshake.Receive"/>.</summary>
 internal interface IHandshakeCarrier
 {
-    /// <summary>Messages for the client, at a level whose secrets were given before. They are the carrier's to copy.</summary>
+    /// <summary>Messages for the client, at a level whose secrets were given before: that of the application too, once the client has finished. They are the carrier's to copy.</summary>
     void Send(TlsLevel level, ReadOnlySpan<byte> messages);
 
     /// <summary>

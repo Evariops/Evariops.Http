@@ -106,9 +106,9 @@ public abstract class OpenSslHandshakeTests : IDisposable
     /// Bytes go from one to the other until both are done, so many at a time from the client; then each says something under the keys that they agreed on. Gives the
     /// hellos of the server too: 2, when it asked for another.
     /// </summary>
-    private async Task<(TlsEcho Server, int Hellos)> AgreeAsync(OpenSslClient client, string[]? protocols = null, int piece = int.MaxValue, long mostRecords = RecordKeys.MostRecords)
+    private async Task<(TlsEcho Server, int Hellos)> AgreeAsync(OpenSslClient client, string[]? protocols = null, int piece = int.MaxValue, long mostRecords = RecordKeys.MostRecords, ServerIdentity? identity = null)
     {
-        var server = new TlsEcho(_identity.Server, protocols, mostRecords);
+        var server = new TlsEcho(identity ?? _identity.Server, protocols, mostRecords);
         int hellos = 0;
         for (int turn = 0; turn < 6 && !(client.Shake() & server.IsAgreed); turn++)
         {
@@ -208,6 +208,36 @@ public abstract class OpenSslHandshakeTests : IDisposable
         for (int i = 0; i < 20; i++)
             await EchoesAsync(client, server, [(byte)i]);
         await EchoesAsync(client, server, new byte[500_000]); // many of them in one text
+    }
+
+    /// <summary>RFC 9846, 4.7.1: a client goes on with its session, one after the other, and is asked for another key when it begins with one that the server does not take.</summary>
+    [Fact]
+    public async Task A_client_goes_on_with_its_session()
+    {
+        using var first = new OpenSslClient(_identity.CertificateFile, _group);
+        await AgreeAsync(first);
+        Assert.False(first.IsResumed);
+        using var second = new OpenSslClient(_identity.CertificateFile, _group);
+        second.Resume(first);
+        await AgreeAsync(second);
+        Assert.True(second.IsResumed);
+        using var third = new OpenSslClient(_identity.CertificateFile, "secp521r1:" + _group);
+        third.Resume(second);
+        Assert.Equal(2, (await AgreeAsync(third)).Hellos);
+        Assert.True(third.IsResumed);
+    }
+
+    /// <summary>The server has started again: the client does not know, and is served all the same.</summary>
+    [Fact]
+    public async Task A_session_of_before_is_none()
+    {
+        using var first = new OpenSslClient(_identity.CertificateFile, _group);
+        await AgreeAsync(first);
+        using var client = new OpenSslClient(_identity.CertificateFile, _group);
+        client.Resume(first);
+        using var again = new ServerIdentity(_identity.CertificateFile, _identity.KeyFile, _identity.Server.Profile);
+        await AgreeAsync(client, identity: again);
+        Assert.False(client.IsResumed);
     }
 
     /// <summary>RFC 9846, 6.1: each end says that it has nothing more to say.</summary>

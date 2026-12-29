@@ -49,7 +49,8 @@ server.Listen(address, new TlsCertificate("server.crt", "server.key", offersHttp
 ```
 
 **No browser connects to the strict profile.** The web one refuses those from before Chrome 131, Firefox 132 and Safari 26, which have no post-quantum key exchange.
-A client without the profile is refused, and never led to anything weaker. `IsSupported` tells whether a profile can be had here; a server whose profile cannot does not start.
+A client without the profile is refused, and never led to anything weaker. One that comes back within two hours goes on with its session, with a new key and without the
+certificate, as long as the process is the same. `IsSupported` tells whether a profile can be had here; a server whose profile cannot does not start.
 
 ## HTTP/3
 

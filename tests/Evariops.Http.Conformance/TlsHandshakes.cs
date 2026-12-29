@@ -114,8 +114,17 @@ public abstract class TlsHandshakes : IDisposable
         ["mlkem, 4.2: a key of ML-KEM-768 by itself"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(h.Group, h.Key[..1184])))),
         ["mlkem, 4.2: a key whose first number is too large"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(h.Group, WithNumber(h.Key, 0))))),
         ["mlkem, 4.2: a key whose last number but one is"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(h.Group, WithNumber(h.Key, h.Numbers - 3))))),
-        ["4.3.11: something behind the key of before"] = (TlsAlert.IllegalParameter, static h => h.Also(PreSharedKey, 0).Also(Padding)),
-        ["4.3.9: a key of before without its modes"] = (TlsAlert.MissingExtension, static h => h.Also(PreSharedKey, 0)),
+        ["4.3.11: something behind the key of before"] = (TlsAlert.IllegalParameter, static h => h.Also(PskModes, 1, 1).Also(PreSharedKey, OfferNone).Also(Padding)),
+        ["4.3.9: a key of before without its modes"] = (TlsAlert.MissingExtension, static h => h.Also(PreSharedKey, OfferNone)),
+        ["4.3.9: no mode in the list"] = (TlsAlert.DecodeError, static h => h.Also(PskModes, 0)),
+        ["4.3.11: a session without its proof"] = (TlsAlert.IllegalParameter, static h => h.Also(PskModes, 1, 1).Also(PreSharedKey, [.. Offer(([1], new byte[48]), ([2], new byte[48]))[..16], .. Vector(ShortVector(new byte[48]))])),
+        ["4.3.11: a proof without its session"] = (TlsAlert.IllegalParameter, static h => h.Also(PskModes, 1, 1).Also(PreSharedKey, [.. Vector([.. Vector(1), 0, 0, 0, 0]), .. Vector([.. ShortVector(new byte[48]), .. ShortVector(new byte[48])])])),
+        ["4.3.11: no session"] = (TlsAlert.DecodeError, static h => h.Also(PskModes, 1, 1).Also(PreSharedKey, [.. Vector(), .. Vector(ShortVector(new byte[48]))])),
+        ["4.3.11: a session of nothing"] = (TlsAlert.DecodeError, static h => h.Also(PskModes, 1, 1).Also(PreSharedKey, Offer(([], new byte[48]), ([1], new byte[48])))),
+        ["4.3.11: a proof that is too short"] = (TlsAlert.DecodeError, static h => h.Also(PskModes, 1, 1).Also(PreSharedKey, Offer(([1], new byte[31]), ([1], new byte[48])))),
+        ["4.3.11: something behind the proofs"] = (TlsAlert.DecodeError, static h => h.Also(PskModes, 1, 1).Also(PreSharedKey, [.. OfferNone, 0])),
+        ["4.3.3: no signatures, and a session that is not the server's"] = (TlsAlert.MissingExtension, static h => h.With(Schemes, null).Also(PskModes, 1, 1).Also(PreSharedKey, OfferNone)),
+        ["4.3.3: no signature in common, and a session that is not the server's"] = (TlsAlert.HandshakeFailure, static h => h.With(Schemes, Vector(4, 3)).Also(PskModes, 1, 1).Also(PreSharedKey, OfferNone)),
         ["9.2: no signatures"] = (TlsAlert.MissingExtension, static h => h.With(Schemes, null)),
         ["9.2: no groups"] = (TlsAlert.MissingExtension, static h => h.With(Groups, null)),
         ["9.2: no keys"] = (TlsAlert.MissingExtension, static h => h.With(Shares, null)),
@@ -310,7 +319,7 @@ public abstract class TlsHandshakes : IDisposable
         var hello = new Hello(_isStrict) { Suites = [0x0A, 0x0A, 0x13, 0x02], Session = new byte[32] };
         hello.With(Versions, ShortVector(0x0A, 0x0A, 3, 4, 3, 3)).With(Groups, Vector([0x0A, 0x0A, .. Short(hello.Group)])).With(Schemes, Vector(0x0A, 0x0A, 9, 6, 5, 3))
             .With(Shares, Vector([.. Share(0x0A0A, [0]), .. Share(hello.Group, hello.Key)])).Also(0x0A0A).Also(0x1A1A, 0).Also(0x1A1A, 0).Also(Padding, new byte[200])
-            .Also(PskModes, 1, 1).Also(42).Also(49).Also(ServerName, Vector([1, .. Vector(1, 2), 0, .. Vector("example.org"u8.ToArray())])).Also(PreSharedKey, 1, 2, 3);
+            .Also(PskModes, 1, 1).Also(42).Also(49).Also(ServerName, Vector([1, .. Vector(1, 2), 0, .. Vector("example.org"u8.ToArray())])).Also(PreSharedKey, OfferNone);
         (ServerHandshake server, Carrier carrier) = Serve(protocols: "h2");
         server.Receive(TlsLevel.Hello, hello.ToMessage());
         Assert.Equal("example.org", Encoding.ASCII.GetString(server.ServerName));
