@@ -654,7 +654,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
-        Check(contentType, !body.IsEmpty);
+        Check(contentType, !body.IsEmpty, _stage != Stage.Nothing);
         bool inOne = body.Length <= 16 * 1024 && Verb != Verb.Head;
         Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0) + (inOne ? body.Length : 0));
         int at = WriteHead(span, contentType, body.Length);
@@ -763,7 +763,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     public override void Start(ReadOnlySpan<byte> contentType, long length)
     {
-        Check(contentType, hasBody: false);
+        Check(contentType, hasBody: false, _stage != Stage.Nothing);
         if (HasNoBody)
             length = 0;
         Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0));
@@ -835,6 +835,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         watch.ClientStillSends = true;
         if (_stage == Stage.Upgraded || (_stage != Stage.Nothing && Head is not null))
             return; // this request has its response, or the beginning of it: another would be taken for that of the next
+        _stage = Stage.Nothing; // that was of the request before
         Head ??= Head.Rent();
         _fields?.Release();
         if (Verb == Verb.Head)

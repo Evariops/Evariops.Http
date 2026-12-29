@@ -153,9 +153,11 @@ public abstract class Exchange
     /// <summary>Whether a response of this status has no body, whatever it is asked for (RFC 9110, 6.4.1).</summary>
     private protected bool HasNoBody => Status is 204 or 205 or 304;
 
-    /// <summary>What a handler says of its response, before a byte of it is written.</summary>
-    private protected void Check(ReadOnlySpan<byte> contentType, bool hasBody)
+    /// <summary>What a handler says of its response, before a byte of it is written. A second one would be taken for that of the next request.</summary>
+    private protected void Check(ReadOnlySpan<byte> contentType, bool hasBody, bool hasStarted)
     {
+        if (hasStarted)
+            throw new InvalidOperationException("The request has its response already.");
         if (Status != 200)
             CheckStatus(hasBody);
         if (!Grammar.IsValue(contentType))

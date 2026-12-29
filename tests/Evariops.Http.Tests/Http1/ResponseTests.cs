@@ -209,4 +209,28 @@ public sealed class ResponseTests
         Assert.Contains("upgrade: websocket\r\n", answer);
         Assert.Contains("connection: ", answer, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>A second response is an error of the handler: the client would take it for that of its next request.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_request_has_one_response(bool begins)
+    {
+        Router router = new Router().Map(Verb.Get, "/", exchange =>
+        {
+            if (begins)
+                exchange.Start("text/plain"u8, -1);
+            else
+                exchange.Respond("text/plain"u8, "first"u8);
+            exchange.Respond("text/plain"u8, "second"u8);
+            return default;
+        });
+        var connection = new EngineConnection(router);
+        await connection.SendAsync("GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await connection.Served); // which the host is told of
+        await connection.Output.FlushAsync(TestContext.Current.CancellationToken);
+        string answer = Encoding.ASCII.GetString(connection.TakeAnswer());
+        Assert.Equal(1, answer.Split("HTTP/1.1 ").Length - 1);
+        Assert.DoesNotContain("second", answer);
+    }
 }

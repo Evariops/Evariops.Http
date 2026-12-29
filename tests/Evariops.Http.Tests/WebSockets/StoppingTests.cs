@@ -1,4 +1,5 @@
 using Evariops.Http.WebSockets;
+using static Evariops.Http.Tests.Http2.FrameClient;
 
 namespace Evariops.Http.Tests.WebSockets;
 
@@ -33,5 +34,33 @@ public sealed class StoppingTests
         await connection.Served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal([0x88, 2, 0x03, 0xE9], connection.TakeAnswer());
         Assert.Null(connection.Aborted);
+    }
+
+    /// <summary>The server had begun to stop when the handler took the WebSocket: it is told as the others were.</summary>
+    [Fact]
+    public async Task One_that_is_accepted_after_the_server_began_to_stop_is_closed_too()
+    {
+        var goesOn = new TaskCompletionSource();
+        var connection = new EngineConnection(new Router().Map(Verb.Get, "/ws", async exchange =>
+        {
+            await goesOn.Task;
+            using WebSocketLink? socket = exchange.AcceptWebSocket();
+            while (await socket!.WaitAsync())
+            {
+            }
+        }), isHttp2: true);
+        await connection.SendAsync([.. Preface, .. Frame(Headers, EndHeaders, 1, [.. Literal(":method", "CONNECT"), .. Literal(":protocol", "websocket"), 0x86, .. Literal(":path", "/ws"), .. Literal(":authority", "a")])]);
+        connection.Stop();
+        connection.Wait(2);
+        connection.TakeAnswer();
+        goesOn.SetResult();
+        for (int i = 0; i < 100 && !connection.Served.IsCompleted; i++) // the handler goes on when it can
+        {
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+            connection.Wait(1);
+        }
+
+        Assert.True(connection.Served.IsCompletedSuccessfully);
+        Assert.Contains(Read(connection.TakeAnswer()), static f => f is { Type: Data, Payload: [0x88, 2, 0x03, 0xE9] });
     }
 }

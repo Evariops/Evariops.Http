@@ -90,6 +90,8 @@ internal sealed class Http2Connection
         try
         {
             EndThoseThatLinger();
+            if (_isStopping)
+                TellStreamsToStop(); // some may have become WebSockets since
             bool hasMoved = _moved != _movedThen;
             _movedThen = _moved;
             if (hasMoved)
@@ -266,9 +268,14 @@ internal sealed class Http2Connection
             _lastServed = _last;
         _isStopping = true;
         WriteGoAway(Http2Error.None);
+        TellStreamsToStop();
+        _isOver = _streams.Count == 0;
+    }
+
+    private void TellStreamsToStop()
+    {
         foreach (Http2Stream stream in _streams.Values.ToArray()) // some may be over before the next is told
             stream.TellStop();
-        _isOver = _streams.Count == 0;
     }
 
     private void Fail(Http2Error error)

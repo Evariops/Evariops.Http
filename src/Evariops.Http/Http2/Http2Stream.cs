@@ -231,7 +231,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         {
             if (IsAborted)
                 return;
-            Check(contentType, !body.IsEmpty);
+            Check(contentType, !body.IsEmpty, _started);
             bool hasBody = !body.IsEmpty && Verb != Verb.Head;
             WriteHead(contentType, body.Length, !hasBody);
             if (!hasBody)
@@ -256,7 +256,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         {
             if (IsAborted)
                 return;
-            Check(contentType, !body.IsEmpty);
+            Check(contentType, !body.IsEmpty, _started);
             bool hasBody = !body.IsEmpty && Verb != Verb.Head;
             WriteHead(contentType, body.Length, !hasBody);
             if (!hasBody)
@@ -275,7 +275,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     public override void Start(ReadOnlySpan<byte> contentType, long length)
     {
-        Check(contentType, hasBody: false);
+        Check(contentType, hasBody: false, _started);
         if (HasNoBody)
             length = 0;
         bool taken = connection.Enter();
@@ -330,7 +330,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
             _fields?.Release();
             Respond(default, default(ReadOnlySpan<byte>));
         }
-        else if (error is not null || _toWrite > 0)
+        else if (error is not null || (_toWrite > 0 && Verb != Verb.Head))
         {
             connection.Reset(this, Http2Error.InternalError); // it is not whole, and the client has to see that
         }
