@@ -5,24 +5,45 @@ using Evariops.Http.Tls13;
 
 namespace Evariops.Http.Conformance;
 
+public sealed class StrictTlsHandshakes() : TlsHandshakes(isStrict: true);
+
+/// <summary>The same for browsers, whose key is of X25519 as well.</summary>
+public sealed class WebTlsHandshakes() : TlsHandshakes(isStrict: false)
+{
+    /// <summary>RFC 9846, 7.4.2: keys that make the same secret with any other. The half of ML-KEM is right, and the secret would hold: it is refused all the same.</summary>
+    [Theory]
+    [InlineData("0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("0100000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("E0EB7A7C3B41B8AE1656E3FAF19FC46ADA098DEB9C32B1FD866205165F49B800")]
+    [InlineData("ECFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7F")]
+    public void A_key_of_X25519_that_makes_no_secret_is_refused(string key) => RefusesKey(Convert.FromHexString(key));
+}
+
 /// <summary>
 /// What RFC 9846 wants of the messages of a client, and RFC 9001 when they come by QUIC: each wrong one ends the handshake with the alert that they name. A
 /// client that is right, and not ours, is in the tests of the server.
 /// </summary>
-public sealed class TlsHandshakes : IDisposable
+public abstract class TlsHandshakes : IDisposable
 {
     private const int ServerName = 0, Groups = 10, Schemes = 13, Protocols = 16, Padding = 21, PreSharedKey = 41, Versions = 43, PskModes = 45, Shares = 51, Quic = 57;
-    private const int MlKem1024 = 0x0202, HeaderLength = 4;
+    private const int HeaderLength = 4;
 
     private readonly TestIdentity _identity;
+    private readonly bool _isStrict;
 
-    public TlsHandshakes()
+    protected TlsHandshakes(bool isStrict)
     {
-        Assert.SkipUnless(TestIdentity.IsPossible, "The cryptography below has no ML-DSA nor ML-KEM.");
-        _identity = new TestIdentity();
+        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
+        Assert.SkipUnless(profile.IsSupported, "The cryptography below has not all of the profile.");
+        _isStrict = isStrict;
+        _identity = new TestIdentity(profile);
     }
 
-    public void Dispose() => _identity?.Dispose();
+    public void Dispose()
+    {
+        GC.SuppressFinalize(this);
+        _identity?.Dispose();
+    }
 
     // ---- The client --------------------------------------------------------------------------------------------
 
@@ -39,22 +60,25 @@ public sealed class TlsHandshakes : IDisposable
     /// <summary>A hello that is right, for a test to make it wrong in one thing.</summary>
     private sealed class Hello
     {
+        /// <summary>The group of the profile, one that it has not, and the bytes of the key that are numbers of ML-KEM.</summary>
+        public readonly int Group, OtherGroup, Numbers;
         public int Version = 0x0303;
         public byte[] Session = [], Suites = [0x13, 0x02], Compressions = [0], Behind = [];
         public readonly byte[] Random = RandomNumberGenerator.GetBytes(32);
         public readonly byte[] Key;
         public List<(int Type, byte[] Data)>? Extensions;
 
-        public Hello()
+        public Hello(bool isStrict)
         {
-            using MLKem key = MLKem.GenerateKey(MLKemAlgorithm.MLKem1024);
-            Key = key.ExportEncapsulationKey();
+            (Group, OtherGroup, Numbers) = isStrict ? (0x0202, 0x11EC, 1536) : (0x11EC, 0x0202, 1152);
+            using MLKem key = MLKem.GenerateKey(isStrict ? MLKemAlgorithm.MLKem1024 : MLKemAlgorithm.MLKem768);
+            Key = isStrict ? key.ExportEncapsulationKey() : [.. key.ExportEncapsulationKey(), 9, .. new byte[31]]; // RFC 7748: the key of a secret that is 1
             Extensions =
             [
                 (Versions, ShortVector(3, 4)),
-                (Groups, Vector(Short(MlKem1024))),
-                (Schemes, Vector(9, 4, 9, 5, 9, 6)),
-                (Shares, Vector(Share(MlKem1024, Key))),
+                (Groups, Vector(Short(Group))),
+                (Schemes, isStrict ? Vector(9, 4, 9, 5, 9, 6) : Vector(4, 3, 8, 4, 5, 3)),
+                (Shares, Vector(Share(Group, Key))),
             ];
         }
 
@@ -131,7 +155,7 @@ public sealed class TlsHandshakes : IDisposable
         ["4.2.2: a compression beside none"] = (TlsAlert.IllegalParameter, static h => { h.Compressions = [0, 1]; return h; }),
         ["4.2.2: no word on compression"] = (TlsAlert.DecodeError, static h => { h.Compressions = []; return h; }),
         ["4.2.1: no suite in common"] = (TlsAlert.HandshakeFailure, static h => { h.Suites = [0x13, 0x01, 0x13, 0x03, 0xC0, 0x30]; return h; }),
-        ["4.3: an extension that comes twice"] = (TlsAlert.IllegalParameter, static h => h.Also(Groups, Vector(Short(MlKem1024)))),
+        ["4.3: an extension that comes twice"] = (TlsAlert.IllegalParameter, static h => h.Also(Groups, Vector(Short(h.Group)))),
         ["4.3: an extension that is cut"] = (TlsAlert.DecodeError, static h => h.With(Schemes, [0, 4, 9, 4])),
         ["4.3: an extension with something behind"] = (TlsAlert.DecodeError, static h => h.With(Schemes, [0, 2, 9, 6, 0])),
         ["4.3.1: no extension at all"] = (TlsAlert.ProtocolVersion, static h => { h.Extensions = null; return h; }),
@@ -139,16 +163,16 @@ public sealed class TlsHandshakes : IDisposable
         ["4.3.1: TLS 1.2 alone"] = (TlsAlert.ProtocolVersion, static h => h.With(Versions, ShortVector(3, 3))),
         ["4.3.1: versions of an odd length"] = (TlsAlert.DecodeError, static h => h.With(Versions, ShortVector(3, 4, 3))),
         ["4.3.1: an empty list of versions"] = (TlsAlert.DecodeError, static h => h.With(Versions, [0])),
-        ["4.3.3: no signature in common"] = (TlsAlert.HandshakeFailure, static h => h.With(Schemes, Vector(4, 3, 8, 4, 9, 4, 9, 5))),
-        ["4.3.7: no group in common"] = (TlsAlert.HandshakeFailure, static h => h.With(Groups, Vector(0, 0x1D, 0x11, 0xEC, 0x02, 0x01))),
+        ["4.3.3: no signature in common"] = (TlsAlert.HandshakeFailure, static h => h.With(Schemes, Vector(4, 3, 8, 4, 9, 4, 9, 5, 6, 3))),
+        ["4.3.7: no group in common"] = (TlsAlert.HandshakeFailure, static h => h.With(Groups, Vector([0, 0x1D, 0, 0x17, 2, 1, .. Short(h.OtherGroup)]))),
         ["4.3.7: an empty list of groups"] = (TlsAlert.DecodeError, static h => h.With(Groups, Vector())),
-        ["4.3.8: two keys of a group"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector([.. Share(MlKem1024, h.Key), .. Share(MlKem1024, h.Key)]))),
-        ["4.3.8: an empty key"] = (TlsAlert.DecodeError, static h => h.With(Shares, Vector(Share(MlKem1024, [])))),
-        ["4.3.8: a key that is cut"] = (TlsAlert.DecodeError, static h => h.With(Shares, Vector(Share(MlKem1024, h.Key)[..^1]))),
-        ["mlkem, 4.2: a key too short"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(MlKem1024, h.Key[..^1])))),
-        ["mlkem, 4.2: a key of another size of ML-KEM"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(MlKem1024, h.Key[..1184])))),
-        ["mlkem, 4.2: a key whose first number is too large"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(MlKem1024, WithNumber(h.Key, 0))))),
-        ["mlkem, 4.2: a key whose last number but one is"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(MlKem1024, WithNumber(h.Key, 1533))))),
+        ["4.3.8: two keys of a group"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector([.. Share(h.Group, h.Key), .. Share(h.Group, h.Key)]))),
+        ["4.3.8: an empty key"] = (TlsAlert.DecodeError, static h => h.With(Shares, Vector(Share(h.Group, [])))),
+        ["4.3.8: a key that is cut"] = (TlsAlert.DecodeError, static h => h.With(Shares, Vector(Share(h.Group, h.Key)[..^1]))),
+        ["mlkem, 4.2: a key too short"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(h.Group, h.Key[..^1])))),
+        ["mlkem, 4.2: a key of ML-KEM-768 by itself"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(h.Group, h.Key[..1184])))),
+        ["mlkem, 4.2: a key whose first number is too large"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(h.Group, WithNumber(h.Key, 0))))),
+        ["mlkem, 4.2: a key whose last number but one is"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector(Share(h.Group, WithNumber(h.Key, h.Numbers - 3))))),
         ["4.3.11: something behind the key of before"] = (TlsAlert.IllegalParameter, static h => h.Also(PreSharedKey, 0).Also(Padding)),
         ["4.3.9: a key of before without its modes"] = (TlsAlert.MissingExtension, static h => h.Also(PreSharedKey, 0)),
         ["9.2: no signatures"] = (TlsAlert.MissingExtension, static h => h.With(Schemes, null)),
@@ -163,6 +187,14 @@ public sealed class TlsHandshakes : IDisposable
         ["9001, 8.2: words of QUIC over TCP"] = (TlsAlert.UnsupportedExtension, static h => h.Also(Quic, 1)),
     };
 
+    /// <summary>A hello whose key ends with these bytes.</summary>
+    protected void RefusesKey(byte[] end)
+    {
+        var hello = new Hello(_isStrict);
+        hello.With(Shares, Vector(Share(hello.Group, [.. hello.Key[..^end.Length], .. end])));
+        Assert.Equal(TlsAlert.IllegalParameter, Refused(Serve().Server, TlsLevel.Hello, hello.ToMessage()));
+    }
+
     public static TheoryData<string> Wrong => [.. s_wrong.Keys];
 
     [Theory]
@@ -171,7 +203,7 @@ public sealed class TlsHandshakes : IDisposable
     {
         (TlsAlert alert, Func<Hello, Hello> wrong) = s_wrong[what];
         (ServerHandshake server, Carrier carrier) = Serve(protocols: "h2");
-        Assert.Equal(alert, Refused(server, TlsLevel.Hello, wrong(new Hello()).ToMessage()));
+        Assert.Equal(alert, Refused(server, TlsLevel.Hello, wrong(new Hello(_isStrict)).ToMessage()));
         Assert.Empty(carrier.Sent); // nor does the server say anything before it knows
         server.Dispose();
     }
@@ -182,7 +214,7 @@ public sealed class TlsHandshakes : IDisposable
     [InlineData("8.4: a session, to look like TLS 1.2", (int)TlsAlert.IllegalParameter)]
     public void A_wrong_hello_over_QUIC_is_refused(string what, int alert)
     {
-        var hello = new Hello();
+        var hello = new Hello(_isStrict);
         if (what[2] != '1')
             hello.Also(Protocols, Vector(ShortVector("h3"u8.ToArray())));
         if (what[2] != '2')
@@ -198,8 +230,9 @@ public sealed class TlsHandshakes : IDisposable
     [Fact]
     public void A_hello_that_is_damaged_is_taken_or_refused()
     {
-        byte[] whole = new Hello { Session = new byte[4] }.Also(ServerName, Vector([0, .. Vector((byte)'a')])).Also(Protocols, Vector(ShortVector("h2"u8.ToArray()))).ToMessage();
-        int key = whole.AsSpan().IndexOf([.. Short(MlKem1024), .. Short(1568)]) + 4;
+        byte[] whole = new Hello(_isStrict) { Session = new byte[4] }.Also(ServerName, Vector([0, .. Vector((byte)'a')])).Also(Protocols, Vector(ShortVector("h2"u8.ToArray()))).ToMessage();
+        var length = new Hello(_isStrict).Key.Length;
+        int key = whole.AsSpan().IndexOf([.. Short(new Hello(_isStrict).Group), .. Short(length)]) + 4;
         int taken = 0, refused = 0;
         void Try(byte[] message)
         {
@@ -217,13 +250,13 @@ public sealed class TlsHandshakes : IDisposable
             server.Dispose();
         }
 
-        for (int length = 0; length < whole.Length - HeaderLength; length++)
-            Try(Message(1, whole[HeaderLength..(HeaderLength + length)]));
+        for (int cut = 0; cut < whole.Length - HeaderLength; cut++)
+            Try(Message(1, whole[HeaderLength..(HeaderLength + cut)]));
         Assert.Equal(0, taken);
         for (int at = HeaderLength; at < whole.Length; at++)
         {
             if (at == key + 8)
-                at = key + 1560; // the numbers of the key are looked at elsewhere
+                at = key + length - 8; // the numbers of the key are looked at elsewhere
             foreach (byte value in (byte[])[0, 0xFF, (byte)(whole[at] ^ 1), (byte)(whole[at] ^ 0x80)])
             {
                 var changed = (byte[])whole.Clone();
@@ -240,7 +273,7 @@ public sealed class TlsHandshakes : IDisposable
     [Fact]
     public void A_message_out_of_its_place_is_refused()
     {
-        byte[] hello = new Hello().ToMessage();
+        byte[] hello = new Hello(_isStrict).ToMessage();
         Assert.Equal(TlsAlert.UnexpectedMessage, Refused(Serve().Server, TlsLevel.Hello, Message(20, new byte[48])));
         Assert.Equal(TlsAlert.UnexpectedMessage, Refused(Serve().Server, TlsLevel.Hello, 2)); // from its first byte on
         Assert.Equal(TlsAlert.UnexpectedMessage, Refused(Serve().Server, TlsLevel.Handshake, hello));
@@ -257,7 +290,7 @@ public sealed class TlsHandshakes : IDisposable
     [Fact]
     public void A_client_finishes_with_what_it_heard()
     {
-        byte[] hello = new Hello().ToMessage();
+        byte[] hello = new Hello(_isStrict).ToMessage();
         (ServerHandshake server, Carrier carrier) = Serve();
         server.Receive(TlsLevel.Hello, hello);
         Assert.False(server.IsOver);
@@ -278,7 +311,7 @@ public sealed class TlsHandshakes : IDisposable
     [InlineData("5.1: something behind it", (int)TlsAlert.UnexpectedMessage)]
     public void A_client_that_finishes_wrongly_is_refused(string what, int alert)
     {
-        byte[] hello = new Hello().ToMessage();
+        byte[] hello = new Hello(_isStrict).ToMessage();
         (ServerHandshake server, Carrier carrier) = Serve();
         server.Receive(TlsLevel.Hello, hello);
         byte[] finish = carrier.Finish(hello);
@@ -297,15 +330,15 @@ public sealed class TlsHandshakes : IDisposable
     [InlineData("4.3.8: nor its group", (int)TlsAlert.HandshakeFailure)]
     public void A_second_hello_is_the_first_with_the_key_that_was_asked(string what, int? alert)
     {
-        var hello = new Hello { Session = [1, 2, 3] };
+        var hello = new Hello(_isStrict) { Session = [1, 2, 3] };
         byte[] key = hello.Extensions![^1].Data;
-        hello.With(Shares, Vector(Share(0x001D, new byte[32]))).With(Groups, Vector([.. Short(0x001D), .. Short(MlKem1024)]));
+        hello.With(Shares, Vector(Share(0x001D, new byte[32]))).With(Groups, Vector([.. Short(0x001D), .. Short(hello.Group)]));
         (ServerHandshake server, Carrier carrier) = Serve();
         server.Receive(TlsLevel.Hello, hello.ToMessage());
 
         byte[] asked = Assert.Single(carrier.Sent).Messages;
         byte[] asksAgain = SHA256.HashData("HelloRetryRequest"u8);
-        Assert.Equal([3, 3, .. asksAgain, 3, 1, 2, 3, 0x13, 0x02, 0, 0, 12, 0, 43, 0, 2, 3, 4, 0, 51, 0, 2, 2, 2], asked[HeaderLength..]);
+        Assert.Equal([3, 3, .. asksAgain, 3, 1, 2, 3, 0x13, 0x02, 0, 0, 12, 0, 43, 0, 2, 3, 4, 0, 51, 0, 2, .. Short(hello.Group)], asked[HeaderLength..]);
         Assert.Empty(carrier.Secrets);
         Assert.Equal(TlsLevel.Hello, server.Level);
 
@@ -333,9 +366,9 @@ public sealed class TlsHandshakes : IDisposable
     [Fact]
     public void What_is_not_known_changes_nothing()
     {
-        var hello = new Hello { Suites = [0x0A, 0x0A, 0x13, 0x02], Session = new byte[32] };
-        hello.With(Versions, ShortVector(0x0A, 0x0A, 3, 4, 3, 3)).With(Groups, Vector([0x0A, 0x0A, .. Short(MlKem1024)])).With(Schemes, Vector(0x0A, 0x0A, 9, 6))
-            .With(Shares, Vector([.. Share(0x0A0A, [0]), .. Share(MlKem1024, hello.Key)])).Also(0x0A0A).Also(0x1A1A, 0).Also(0x1A1A, 0).Also(Padding, new byte[200])
+        var hello = new Hello(_isStrict) { Suites = [0x0A, 0x0A, 0x13, 0x02], Session = new byte[32] };
+        hello.With(Versions, ShortVector(0x0A, 0x0A, 3, 4, 3, 3)).With(Groups, Vector([0x0A, 0x0A, .. Short(hello.Group)])).With(Schemes, Vector(0x0A, 0x0A, 9, 6, 5, 3))
+            .With(Shares, Vector([.. Share(0x0A0A, [0]), .. Share(hello.Group, hello.Key)])).Also(0x0A0A).Also(0x1A1A, 0).Also(0x1A1A, 0).Also(Padding, new byte[200])
             .Also(PskModes, 1, 1).Also(42).Also(49).Also(ServerName, Vector([1, .. Vector(1, 2), 0, .. Vector("example.org"u8.ToArray())])).Also(PreSharedKey, 1, 2, 3);
         (ServerHandshake server, Carrier carrier) = Serve(protocols: "h2");
         server.Receive(TlsLevel.Hello, hello.ToMessage());
@@ -350,7 +383,7 @@ public sealed class TlsHandshakes : IDisposable
     [Fact]
     public void Over_QUIC_the_transport_is_told_both_ways()
     {
-        byte[] hello = new Hello().Also(Protocols, Vector(ShortVector("h3"u8.ToArray()))).Also(Quic, 4, 5, 6).ToMessage();
+        byte[] hello = new Hello(_isStrict).Also(Protocols, Vector(ShortVector("h3"u8.ToArray()))).Also(Quic, 4, 5, 6).ToMessage();
         (ServerHandshake server, Carrier carrier) = Serve(overQuic: true, "h3");
         server.Receive(TlsLevel.Hello, hello);
         Assert.Equal([4, 5, 6], server.ClientQuicParameters);

@@ -8,7 +8,10 @@ namespace Evariops.Http.Tls13;
 internal sealed class ServerIdentity : IDisposable
 {
     private readonly X509Certificate2 _certificate;
-    private readonly ConcurrentBag<MLDsa> _keys = []; // the same key, for one connection at a time each
+    private readonly ConcurrentBag<IDisposable> _keys = []; // the same key, for one connection at a time each
+
+    /// <summary>What its clients are to have.</summary>
+    public TlsProfile Profile { get; }
 
     /// <summary>The message that tells the certificates: the same for every connection.</summary>
     public byte[] Message { get; }
@@ -16,23 +19,21 @@ internal sealed class ServerIdentity : IDisposable
     /// <summary>Reads the certificate and its key.</summary>
     /// <param name="certificateFile">The certificate, then those that vouch for it, in PEM.</param>
     /// <param name="keyFile">Its private key, in PEM.</param>
+    /// <param name="profile">What its clients are to have: <see cref="TlsProfile.Strict"/> unless it is told otherwise. The certificate goes with it.</param>
     /// <exception cref="CryptographicException">They are not, or do not go together.</exception>
-    /// <exception cref="NotSupportedException">The key is not of ML-DSA-87.</exception>
-    /// <exception cref="PlatformNotSupportedException">The system's cryptography knows neither ML-DSA nor ML-KEM.</exception>
-    public ServerIdentity(string certificateFile, string keyFile)
+    /// <exception cref="NotSupportedException">The key is not of the profile.</exception>
+    /// <exception cref="PlatformNotSupportedException">The cryptography of .NET has not all of the profile.</exception>
+    public ServerIdentity(string certificateFile, string keyFile, TlsProfile? profile = null)
     {
-        if (!MLDsa.IsSupported || !MLKem.IsSupported)
-            throw new PlatformNotSupportedException("The cryptography of .NET has no ML-DSA nor ML-KEM here: on Linux, it takes OpenSSL 3.5 or later.");
+        Profile = profile ?? TlsProfile.Strict;
+        if (!Profile.IsSupported)
+            throw new PlatformNotSupportedException("The cryptography of .NET lacks what this takes: ML-KEM and ML-DSA are of OpenSSL 3.5 or later, and X25519, for browsers, of .NET 11.");
         var chain = new X509Certificate2Collection();
         chain.ImportFromPemFile(certificateFile);
         try
         {
-            using (MLDsa? key = PublicKeyOf(chain[0]))
-            {
-                if (key?.Algorithm != TlsProfile.Signature)
-                    throw new NotSupportedException("The key of a certificate is of ML-DSA-87, and of nothing else.");
-            }
-
+            if (!IsOfProfile(chain[0]))
+                throw new NotSupportedException(Profile == TlsProfile.Strict ? "The key of a certificate is of ML-DSA-87, and of nothing else." : "The key of a certificate for browsers is on the curve P-384.");
             _certificate = X509Certificate2.CreateFromPemFile(certificateFile, keyFile);
             Message = Write(chain);
         }
@@ -48,6 +49,19 @@ internal sealed class ServerIdentity : IDisposable
 
     private static MLDsa PrivateKeyOf(X509Certificate2 certificate) => certificate.GetMLDsaPrivateKey()!;
 #pragma warning restore SYSLIB5006
+
+    private bool IsOfProfile(X509Certificate2 certificate)
+    {
+        const string P384 = "1.3.132.0.34";
+        if (Profile == TlsProfile.Strict)
+        {
+            using MLDsa? key = PublicKeyOf(certificate);
+            return key?.Algorithm == MLDsaAlgorithm.MLDsa87;
+        }
+
+        using ECDsa? point = certificate.GetECDsaPublicKey();
+        return point?.ExportParameters(includePrivateParameters: false).Curve.Oid.Value == P384;
+    }
 
     private static byte[] Write(X509Certificate2Collection chain)
     {
@@ -75,17 +89,29 @@ internal sealed class ServerIdentity : IDisposable
         to[2] = (byte)length;
     }
 
-    public void Sign(ReadOnlySpan<byte> content, Span<byte> into)
+    /// <summary>Signs, and gives the bytes of the signature.</summary>
+    public int Sign(ReadOnlySpan<byte> content, Span<byte> into)
     {
-        if (!_keys.TryTake(out MLDsa? key))
-            key = PrivateKeyOf(_certificate);
-        key.SignData(content, into[..TlsProfile.SignatureLength]);
+        if (!_keys.TryTake(out IDisposable? key))
+            key = Profile == TlsProfile.Strict ? PrivateKeyOf(_certificate) : _certificate.GetECDsaPrivateKey()!;
+        int length;
+        if (key is MLDsa lattice)
+        {
+            length = lattice.Algorithm.SignatureSizeInBytes;
+            lattice.SignData(content, into[..length]);
+        }
+        else if (!((ECDsa)key).TrySignData(content, into, HashAlgorithmName.SHA384, DSASignatureFormat.Rfc3279DerSequence, out length))
+        {
+            throw new CryptographicException("The certificate cannot sign.");
+        }
+
         _keys.Add(key);
+        return length;
     }
 
     public void Dispose()
     {
-        while (_keys.TryTake(out MLDsa? key))
+        while (_keys.TryTake(out IDisposable? key))
             key.Dispose();
         _certificate.Dispose();
     }

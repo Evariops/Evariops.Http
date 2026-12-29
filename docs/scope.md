@@ -24,7 +24,7 @@ server slower than it was is not taken.
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, by the system's OpenSSL. No version before it | there |
-| TLS 1.3 in C#, post-quantum alone (see below) | its handshake is there and tested, and no connection uses it yet: records, `KeyUpdate` and sessions to resume are to come |
+| TLS 1.3 in C#, post-quantum alone or for browsers (see below) | its handshake is there and tested, and no connection uses it yet: records, `KeyUpdate` and sessions to resume are to come |
 | Routing by path and method | there, minimal |
 | Static files, with precompressed Brotli variants | there; no `ETag`, `Last-Modified`, `Range` nor conditional requests |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
@@ -71,26 +71,35 @@ server slower than it was is not taken.
 secrets, and serves QUIC (RFC 9001) as well as TCP. QUIC needs those secrets, which neither `SslStream` nor the `TlsBufferSession` of .NET 11 gives.
 The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later: to have them in C# is another project.
 
-**What is asymmetric is post-quantum, and nothing else is taken**: no X25519 nor P-256, alone or beside ML-KEM; no certificate of RSA or of a curve. That
-is so of this TLS. The one that connections use until it takes over, by OpenSSL, still agrees on `X25519MLKEM768`, X25519 or P-384, and takes any
-certificate; that of HTTP/3 is msquic's.
+A server has one of two profiles, given with its certificate. Each has one of each algorithm: there is nothing for a client to choose between, nothing weaker
+for it to be led to, and it never goes from one profile to the other.
 
-It has one of each algorithm, the CNSA 2.0 profile of the NSA: there is nothing to choose between, and nothing weaker to be led to.
-
-| | Taken | Why |
+| | Strict, unless told otherwise | Web, for who asks for it |
 |:--|:--|:--|
-| Key exchange | `MLKEM1024` | The one size of ML-KEM by itself that BoringSSL, NSS, Go, OpenSSL, AWS-LC, s2n, rustls and GnuTLS all have: the first three have no other. |
-| Signature | ML-DSA-87 | As strong as that. Its signatures are of 4.6 KB, where those of ML-DSA-44 are of 2.4. |
-| Records | AES-256-GCM | The same. RFC 9846 wants AES-128 as well of who follows no profile; every client has both. |
+| For | services that one runs both ends of | browsers |
+| Key exchange | `MLKEM1024` | `X25519MLKEM768` (RFC 10024) |
+| Certificate | ML-DSA-87 | ECDSA, P-384 |
+| Records | AES-256-GCM | AES-256-GCM |
+| .NET | 10 or later | 11, the first to have X25519 |
 
-What follows from the rule, in December 2026:
+**Strict** is the CNSA 2.0 profile of the NSA: what is asymmetric in it is post-quantum, and nothing else is taken. `MLKEM1024` is the one size of ML-KEM by itself that
+BoringSSL, NSS, Go, OpenSSL, AWS-LC, s2n, rustls and GnuTLS all have. **Web** makes two exceptions, no more: X25519 beside ML-KEM and never by itself, and a
+certificate of P-384, for want of post-quantum ones that a browser would trust. P-256 and RSA are taken by neither.
 
-- **No browser connects as it is installed.** They offer `X25519MLKEM768`, which has X25519 in it. Firefox has `MLKEM1024` behind `security.tls.enable_mlkem1024`,
-  and Chrome behind its setting for CNSA 2.0, without a key at first: it takes the second round trip of a `HelloRetryRequest`.
-- **Nor does Cloudflare**, to a server behind it: its groups are X25519, P-256, P-384, P-521 and `X25519MLKEM768`.
-- **No public authority gives a certificate of ML-DSA, and no browser or system would trust it.** Merkle Tree Certificates are to come in their place, from early
-  2027 on. An authority of one's own gives them.
-- **ANSSI and BSI advise a hybrid** for the key exchange, for as long as ML-KEM is young: a flaw found in it alone would be enough here. The NSA asks for none.
+What follows, in December 2026:
+
+- **No browser connects to strict.** They offer `X25519MLKEM768`. Firefox 162 adds `MLKEM1024` with `security.tls.enable_mlkem1024`, and is refused all the same: it
+  takes no signature of ML-DSA. No public authority gives such a certificate either; one of one's own does.
+- **Nor does Cloudflare**, to a server behind it: its groups are X25519, P-256, P-384, P-521 and `X25519MLKEM768`. Web is within its reach.
+- **Web refuses the browsers that have X25519 alone**: those before Chrome and Edge 131, Firefox 132 and Safari 26. By what Cloudflare counts, that is over a quarter of
+  the traffic of browsers.
+- **What web signs is not post-quantum.** What is recorded today stays closed to a quantum computer of tomorrow; one that existed could pass for the server. Merkle
+  Tree Certificates are to settle that for browsers, from early 2027 on.
+- **ANSSI and BSI advise a hybrid** for the key exchange, for as long as ML-KEM is young: web has one, and in strict a flaw found in ML-KEM would be enough. The NSA asks
+  for none.
+
+None of this is what connections use yet. The OpenSSL that they have until then agrees on `X25519MLKEM768`, X25519 or P-384, and takes any certificate; the TLS of
+HTTP/3 is msquic's.
 
 ## Layout of the repository
 
