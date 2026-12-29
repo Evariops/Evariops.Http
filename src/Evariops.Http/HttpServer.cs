@@ -11,10 +11,10 @@ namespace Evariops.Http;
 /// <summary>An HTTP server: it listens, serves each connection with its router, watches over all of them once a second, and stops without cutting a request.</summary>
 public sealed class HttpServer : IAsyncDisposable
 {
-    private sealed class Endpoint(IPEndPoint address, TlsContext? tls, bool isHttp2, bool isHttp3)
+    private sealed class Endpoint(IPEndPoint address, TlsCertificate? tls, bool isHttp2, bool isHttp3)
     {
         public readonly IPEndPoint Address = address;
-        public readonly TlsContext? Tls = tls;
+        public readonly TlsCertificate? Tls = tls;
         public readonly bool IsHttp2 = isHttp2, IsHttp3 = isHttp3;
     }
 
@@ -50,7 +50,7 @@ public sealed class HttpServer : IAsyncDisposable
     /// <param name="address">Where to listen. Port 0 takes a free one, that <see cref="Addresses"/> tells. IPv6's "any" address takes IPv4 too.</param>
     /// <param name="tls">The certificate, for TLS.</param>
     /// <returns>This server.</returns>
-    public HttpServer Listen(IPEndPoint address, TlsContext? tls = null) => Add(address, tls, isHttp2: false);
+    public HttpServer Listen(IPEndPoint address, TlsCertificate? tls = null) => Add(address, tls, isHttp2: false);
 
     /// <summary>Adds an endpoint of HTTP/2 in clear, for clients that speak it from their first byte on.</summary>
     /// <param name="address">Where to listen.</param>
@@ -64,7 +64,7 @@ public sealed class HttpServer : IAsyncDisposable
     /// <param name="address">Where to listen: the port of an endpoint of TLS may be taken again, since that one is of TCP.</param>
     /// <param name="tls">The certificate. The versions of HTTP that it offers are those of its other endpoints, and not of this one.</param>
     /// <returns>This server.</returns>
-    public HttpServer ListenHttp3(IPEndPoint address, TlsContext tls)
+    public HttpServer ListenHttp3(IPEndPoint address, TlsCertificate tls)
     {
         ArgumentNullException.ThrowIfNull(tls);
         return Add(address, tls, isHttp2: false, isHttp3: true);
@@ -76,7 +76,7 @@ public sealed class HttpServer : IAsyncDisposable
     /// </summary>
     public static bool IsHttp3Supported => System.Net.Quic.QuicListener.IsSupported;
 
-    private HttpServer Add(IPEndPoint address, TlsContext? tls, bool isHttp2, bool isHttp3 = false)
+    private HttpServer Add(IPEndPoint address, TlsCertificate? tls, bool isHttp2, bool isHttp3 = false)
     {
         ArgumentNullException.ThrowIfNull(address);
         lock (_hold)

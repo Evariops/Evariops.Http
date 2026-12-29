@@ -4,11 +4,14 @@ using System.Net.Security;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
 using Evariops.Http.Http3;
-using TlsContext = Evariops.Http.Tls.TlsContext; // .NET 11 has one too
+using Evariops.Http.Tls;
 
 namespace Evariops.Http.Hosting;
 
-/// <summary>An address where QUIC is listened to, by .NET's own: it needs a native library, libmsquic, that .NET does not bring.</summary>
+/// <summary>
+/// An address where QUIC is listened to, by .NET's own: it needs a native library, libmsquic, that .NET does not bring. It is here for a time, until QUIC
+/// is ours (docs/scope.md).
+/// </summary>
 internal sealed class QuicEndpoint : ServerListener
 {
     // As HTTP/2 tells its clients: what one may send before it is read, on a stream and on all of them together. Powers of two
@@ -21,13 +24,13 @@ internal sealed class QuicEndpoint : ServerListener
     private readonly CancellationToken _stopping;
 
     /// <exception cref="PlatformNotSupportedException">libmsquic is missing.</exception>
-    public QuicEndpoint(IPEndPoint address, int backlog, TlsContext tls, CancellationToken stopping)
+    public QuicEndpoint(IPEndPoint address, int backlog, TlsCertificate tls, CancellationToken stopping)
     {
         if (!QuicListener.IsSupported)
             throw new PlatformNotSupportedException("HTTP/3 needs QUIC, that .NET has from the native library libmsquic: it is not installed here.");
         _stopping = stopping;
         var certificates = new X509Certificate2Collection();
-        certificates.ImportFromPemFile(tls.Certificate); // the first is that of the server, and the others vouch for it
+        certificates.ImportFromPemFile(tls.CertificateFile); // the first is that of the server, and the others vouch for it
         var ours = new QuicServerConnectionOptions
         {
             DefaultStreamErrorCode = (long)Http3Error.RequestCancelled,
@@ -46,7 +49,7 @@ internal sealed class QuicEndpoint : ServerListener
             ServerAuthenticationOptions = new SslServerAuthenticationOptions
             {
                 ApplicationProtocols = [SslApplicationProtocol.Http3],
-                ServerCertificateContext = SslStreamCertificateContext.Create(X509Certificate2.CreateFromPemFile(tls.Certificate, tls.Key), certificates, offline: true),
+                ServerCertificateContext = SslStreamCertificateContext.Create(X509Certificate2.CreateFromPemFile(tls.CertificateFile, tls.KeyFile), certificates, offline: true),
             },
         };
         ValueTask<QuicListener> listening = QuicListener.ListenAsync(new QuicListenerOptions
@@ -122,7 +125,7 @@ internal sealed class QuicServerConnection(QuicConnection connection, Cancellati
         public ValueTask DisposeAsync() => stream.DisposeAsync();
     }
 
-    public override Task ServeAsync(Router router, TlsContext? tls, bool isHttp2) => new Http3Connection(this, router, this).RunAsync();
+    public override Task ServeAsync(Router router, TlsCertificate? tls, bool isHttp2) => new Http3Connection(this, router, this).RunAsync();
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<IQuicStream?> AcceptAsync()

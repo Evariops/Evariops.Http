@@ -6,11 +6,11 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Evariops.Http.Tests.Http3;
+using Evariops.Http.Tls;
 using Evariops.Http.WebSockets;
 using Grpc.Core;
 using Grpc.Net.Client;
 using static Evariops.Http.Tests.Http3.Http3Client;
-using TlsContext = Evariops.Http.Tls.TlsContext; // .NET 11 has one too
 
 namespace Evariops.Http.Tests.Server;
 
@@ -22,7 +22,7 @@ public sealed class Http3Tests : IAsyncDisposable
     private readonly string _directory = Directory.CreateTempSubdirectory("evariops-http3-").FullName;
     private readonly TaskCompletionSource _began = new(TaskCreationOptions.RunContinuationsAsynchronously), _goesOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _failed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TlsContext _tls;
+    private readonly TlsCertificate _tls;
     private readonly HttpServer _server;
 
     public Http3Tests()
@@ -36,7 +36,7 @@ public sealed class Http3Tests : IAsyncDisposable
             File.WriteAllText(key, pair.ExportPkcs8PrivateKeyPem());
         }
 
-        _tls = new TlsContext(certificate, key, offersHttp2: true);
+        _tls = new TlsCertificate(certificate, key, offersHttp2: true);
         var any = new IPEndPoint(IPAddress.Loopback, 0);
         _server = new HttpServer(new Router()
             .Map(Verb.Get, "/hello", static exchange =>

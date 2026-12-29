@@ -34,7 +34,7 @@ public static class HttpEngine
     /// <param name="router">What serves its requests.</param>
     /// <param name="watch">The watch of this connection.</param>
     /// <param name="tls">The certificate, and what is offered to the client.</param>
-    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsContext tls)
+    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsCertificate tls)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(router);
@@ -43,7 +43,7 @@ public static class HttpEngine
         return ServeTls(transport, router, watch, tls);
     }
 
-    private static async Task ServeTls(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsContext context)
+    private static async Task ServeTls(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsCertificate certificate)
     {
         using var late = new CancellationTokenSource(s_forHandshake);
         TlsPipe? tls;
@@ -51,7 +51,7 @@ public static class HttpEngine
         {
             try
             {
-                tls = await TlsPipe.AcceptAsync(transport, context).ConfigureAwait(false);
+                tls = await TlsPipe.AcceptAsync(transport, certificate).ConfigureAwait(false);
             }
             catch (Exception e) when (IsEnd(e))
             {

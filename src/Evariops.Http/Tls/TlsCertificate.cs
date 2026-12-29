@@ -3,8 +3,8 @@ using System.Runtime.InteropServices;
 
 namespace Evariops.Http.Tls;
 
-/// <summary>What the connections of an endpoint agree on: its certificate, the versions of TLS, and the protocols above it.</summary>
-public sealed unsafe class TlsContext
+/// <summary>The certificate of an endpoint, and what its connections agree on with it: the versions of TLS, and the protocols above it.</summary>
+public sealed unsafe class TlsCertificate
 {
     private const int SetMinimum = 123, SetGroups = 92, SetMode = 33;
     private const int ModeMovingBuffer = 2, ModePartial = 1;
@@ -13,19 +13,19 @@ public sealed unsafe class TlsContext
     internal nint Handle { get; }
 
     /// <summary>The files, for what does its TLS itself: QUIC.</summary>
-    internal string Certificate { get; }
+    internal string CertificateFile { get; }
 
-    internal string Key { get; }
+    internal string KeyFile { get; }
 
     /// <summary>Reads the certificate and its key.</summary>
     /// <param name="certificate">The file of the certificate and of those that vouch for it, in PEM.</param>
     /// <param name="key">The file of its private key, in PEM.</param>
     /// <param name="offersHttp2">Whether clients may choose HTTP/2 as well as HTTP/1.1.</param>
     /// <exception cref="InvalidOperationException">OpenSSL does not take them.</exception>
-    public TlsContext(string certificate, string key, bool offersHttp2)
+    public TlsCertificate(string certificate, string key, bool offersHttp2)
     {
-        Certificate = certificate;
-        Key = key;
+        CertificateFile = certificate;
+        KeyFile = key;
         Handle = OpenSsl.SSL_CTX_new(OpenSsl.TLS_server_method());
         Check(Handle != 0);
         Check(OpenSsl.SSL_CTX_use_certificate_chain_file(Handle, certificate) == 1);

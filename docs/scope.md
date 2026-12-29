@@ -7,6 +7,8 @@ server slower than it was is not taken.
 
 - **It stands alone.** `Evariops.Http` is one library, that references .NET itself, the rings of Evariops.IO and the codecs of its responses: no
   ASP.NET Core, no framework. A test holds it to that.
+- **No dependency is the goal.** What is managed is .NET itself and libraries of Evariops already. What is native goes one after the other (see
+  below), and a test holds the list: it may only shrink.
 - **Everything is .NET.** The tests, conformance suites, load tools and scripts of this repository are C#. None of them needs a container, another
   language or another repository.
 - **Only what an application or a host needs is public**, and each change to it is declared (`PublicAPI.Unshipped.txt`).
@@ -54,12 +56,21 @@ server slower than it was is not taken.
 - **Evariops.IO.Rings and Evariops.IO.Rings.Transport on nuget.org.** Until then they are built from a clone of Evariops.IO beside this repository, or
   from where `RingsSource` says (`Directory.Build.props`), and neither a package nor a CI of this repository alone is possible.
 
-## What is to be decided
+## What it still depends on
 
-- **The QUIC of HTTP/3.** Its engine asks little of it (`IQuicConnection`), and has that from System.Net.Quic, which brings nothing of its own but
-  needs libmsquic, a native library that neither .NET nor its container images have. It runs on threads of its own, away from the rings, and copies
-  what it receives. A QUIC in .NET over Evariops.IO.Rings, with the TLS of the system's OpenSSL (3.5 has what that takes), would need no library
-  more; it is a project of its own, that measures are to justify.
+| What | For | How it goes |
+|:--|:--|:--|
+| libmsquic, by System.Net.Quic | HTTP/3 | A QUIC of our own over Evariops.IO.Rings, behind `IQuicConnection`: all that the engine asks of one. System.Net.Quic is there until then |
+| OpenSSL 3, called directly | TLS | A TLS that is .NET's or ours, below |
+| libc (`statx`) | the cache of files | nothing: it is Linux itself |
+
+QUIC does its handshake by TLS 1.3, and needs the secrets that come out of it. OpenSSL gives them from 3.5 on, which would trade a native library for
+a newer one. A handshake of TLS 1.3 in C#, over `System.Security.Cryptography`, needs none, and could serve TCP too: it is the first thing to write.
+.NET still calls the system's OpenSSL for its cryptography on Linux, but that is a dependency of .NET, and whatever version it finds will do.
+
+For TLS over TCP, .NET 11 has `TlsBufferSession`, which works on bytes as `TlsPipe` does. It is experimental, .NET 10 does not have it, and it gives no
+secret to QUIC. TLS 1.2 stays with one of the two for as long as clients need it. Whatever takes the place of the direct calls is to be measured against
+them first.
 
 ## Layout of the repository
 

@@ -19,7 +19,7 @@ Router router = new Router()
 
 await using HttpServer server = new HttpServer(router)
     .Listen(new IPEndPoint(IPAddress.IPv6Any, 8080))
-    .Listen(new IPEndPoint(IPAddress.IPv6Any, 8443), new TlsContext("server.crt", "server.key", offersHttp2: true));
+    .Listen(new IPEndPoint(IPAddress.IPv6Any, 8443), new TlsCertificate("server.crt", "server.key", offersHttp2: true));
 await server.RunAsync(); // until Ctrl+C or SIGTERM, then the requests that run are answered
 ```
 

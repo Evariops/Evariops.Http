@@ -34,7 +34,7 @@ internal abstract class ServerConnection : ConnectionWatch
     }
 
     /// <summary>Serves it until it is over, as its endpoint wants.</summary>
-    public abstract Task ServeAsync(Router router, TlsContext? tls, bool isHttp2);
+    public abstract Task ServeAsync(Router router, TlsCertificate? tls, bool isHttp2);
 
     /// <summary>The engine has done with it: what was written leaves, then it ends.</summary>
     public abstract Task EndAsync();
@@ -76,7 +76,7 @@ internal abstract class ByteConnection(PipeReader received, CancellationToken st
     {
     }
 
-    public override Task ServeAsync(Router router, TlsContext? tls, bool isHttp2)
+    public override Task ServeAsync(Router router, TlsCertificate? tls, bool isHttp2)
     {
         Begin();
         return tls is null ? HttpEngine.ServeAsync(Transport, router, this, isHttp2) : HttpEngine.ServeAsync(Transport, router, this, tls);

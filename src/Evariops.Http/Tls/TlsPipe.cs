@@ -21,11 +21,11 @@ internal sealed class TlsPipe : IDuplexPipe
     private bool _hasWritten;                // OpenSSL has, since the transport was last flushed
     private Exception? _failure;             // of the transport, while OpenSSL was writing to it
 
-    private TlsPipe(IDuplexPipe transport, TlsContext context)
+    private TlsPipe(IDuplexPipe transport, TlsCertificate certificate)
     {
         _transport = transport;
         nint both = OpenSsl.BIO_new(s_method);
-        _ssl = OpenSsl.SSL_new(context.Handle);
+        _ssl = OpenSsl.SSL_new(certificate.Handle);
         if (_ssl == 0 || both == 0)
             throw new InvalidOperationException($"TLS cannot begin: {OpenSsl.LastError()}.");
         OpenSsl.BIO_set_init(both, 1);
@@ -45,9 +45,9 @@ internal sealed class TlsPipe : IDuplexPipe
     // ---- The beginning and the end --------------------------------------------------------------------------
 
     /// <summary>Null when the client and the server do not agree, or when the client leaves.</summary>
-    public static async Task<TlsPipe?> AcceptAsync(IDuplexPipe transport, TlsContext context)
+    public static async Task<TlsPipe?> AcceptAsync(IDuplexPipe transport, TlsCertificate certificate)
     {
-        var pipe = new TlsPipe(transport, context);
+        var pipe = new TlsPipe(transport, certificate);
         bool isAgreed = false;
         try
         {

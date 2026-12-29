@@ -62,7 +62,7 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
         _server = new HttpServer(router, new HttpServerOptions { Transport = transport })
             .Listen(any)
             .ListenHttp2(any)
-            .Listen(any, new TlsContext(certificate, key, offersHttp2: true));
+            .Listen(any, new TlsCertificate(certificate, key, offersHttp2: true));
         _server.Start();
         Assert.Equal(transport == HttpTransport.Rings, _server.IsOnRings);
         (Http1Port, Http2Port, TlsPort) = (_server.Addresses[0].Port, _server.Addresses[1].Port, _server.Addresses[2].Port);

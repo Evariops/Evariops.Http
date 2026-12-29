@@ -35,7 +35,7 @@ io_uring: allow `io_uring_setup`, `io_uring_enter` and `io_uring_register` in on
 ## HTTP/3
 
 ```csharp
-var tls = new TlsContext("server.crt", "server.key", offersHttp2: true);
+var tls = new TlsCertificate("server.crt", "server.key", offersHttp2: true);
 var address = new IPEndPoint(IPAddress.IPv6Any, 443);
 server.Listen(address, tls);
 if (HttpServer.IsHttp3Supported)

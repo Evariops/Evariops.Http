@@ -7,8 +7,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Evariops.Http.Tests.Http2;
+using Evariops.Http.Tls;
 using Evariops.IO.Rings.Transport;
-using TlsContext = Evariops.Http.Tls.TlsContext;
 
 namespace Evariops.Http.Resilience;
 
@@ -69,7 +69,7 @@ public abstract class Crowds : IAsyncLifetime
                 exchange.RespondNumber(body.Length);
             });
         var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Failed = _failures.Enqueue }).Listen(any).ListenHttp2(any).Listen(any, new TlsContext(certificate, key, offersHttp2: true));
+        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Failed = _failures.Enqueue }).Listen(any).ListenHttp2(any).Listen(any, new TlsCertificate(certificate, key, offersHttp2: true));
         _server.Start();
     }
 
