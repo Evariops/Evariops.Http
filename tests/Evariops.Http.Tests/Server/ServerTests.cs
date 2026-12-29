@@ -108,15 +108,43 @@ public abstract class ServerTests
         Assert.Equal(ServerFixture.Page, whole.ToArray());
     }
 
-    [Fact]
-    public async Task A_WebSocket_gets_its_messages_back()
+    [Theory]
+    [InlineData(Endpoint.Http1)]
+    [InlineData(Endpoint.Http2)]
+    [InlineData(Endpoint.Http1OverTls)]
+    [InlineData(Endpoint.Http2OverTls)]
+    public async Task A_WebSocket_gets_its_messages_back(Endpoint endpoint)
     {
+        (string origin, Version version) = endpoint switch
+        {
+            Endpoint.Http1 => ($"ws://127.0.0.1:{_server.Http1Port}", HttpVersion.Version11),
+            Endpoint.Http2 => ($"ws://127.0.0.1:{_server.Http2Port}", HttpVersion.Version20),
+            Endpoint.Http1OverTls => ($"wss://127.0.0.1:{_server.TlsPort}", HttpVersion.Version11),
+            _ => ($"wss://127.0.0.1:{_server.TlsPort}", HttpVersion.Version20),
+        };
+        using var handler = new SocketsHttpHandler();
+        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made by the fixture, for this run
+        using var invoker = new HttpMessageInvoker(handler);
         using var client = new ClientWebSocket();
-        await client.ConnectAsync(new Uri($"ws://127.0.0.1:{_server.Http1Port}/ws"), Cancelled);
-        await client.SendAsync(Encoding.UTF8.GetBytes("one"), WebSocketMessageType.Text, endOfMessage: true, Cancelled);
-        var buffer = new byte[16];
-        WebSocketReceiveResult got = await client.ReceiveAsync(buffer, Cancelled);
-        Assert.Equal((WebSocketMessageType.Text, true, "one"), (got.MessageType, got.EndOfMessage, Encoding.UTF8.GetString(buffer, 0, got.Count)));
+        client.Options.HttpVersion = version;
+        client.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+        await client.ConnectAsync(new Uri(origin + "/ws"), invoker, Cancelled);
+        var buffer = new byte[200_000];
+        foreach (int length in new[] { 3, 0, 5_000, 200_000 })
+        {
+            string text = new('x', length);
+            await client.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, endOfMessage: true, Cancelled);
+            int had = 0;
+            WebSocketReceiveResult got;
+            do
+            {
+                got = await client.ReceiveAsync(new ArraySegment<byte>(buffer, had, buffer.Length - had), Cancelled);
+                had += got.Count;
+            }
+            while (!got.EndOfMessage);
+            Assert.Equal((WebSocketMessageType.Text, text), (got.MessageType, Encoding.UTF8.GetString(buffer, 0, had)));
+        }
+
         await client.CloseAsync(WebSocketCloseStatus.NormalClosure, null, Cancelled);
         Assert.Equal(WebSocketCloseStatus.NormalClosure, client.CloseStatus);
     }

@@ -89,6 +89,7 @@ internal sealed class Http2Connection
         bool taken = Enter();
         try
         {
+            EndThoseThatLinger();
             bool hasMoved = _moved != _movedThen;
             _movedThen = _moved;
             if (hasMoved)
@@ -104,6 +105,25 @@ internal sealed class Http2Connection
         finally
         {
             Exit(taken);
+        }
+    }
+
+    private const int MostLinger = 5; // seconds
+
+    /// <summary>Their responses have left, all of them, and their clients do not end their side: no more is wanted (RFC 9113, 8.1).</summary>
+    private void EndThoseThatLinger()
+    {
+        List<Http2Stream>? late = null;
+        foreach (Http2Stream stream in _streams.Values)
+        {
+            if (stream.IsServed && stream.IsSent && ++stream.Lingered > MostLinger)
+                (late ??= []).Add(stream);
+        }
+
+        foreach (Http2Stream stream in late ?? [])
+        {
+            Reset(stream, Http2Error.None);
+            Over(stream);
         }
     }
 
@@ -170,10 +190,11 @@ internal sealed class Http2Connection
     private void Begin()
     {
         bool taken = Enter();
-        Span<byte> settings = stackalloc byte[18];
+        Span<byte> settings = stackalloc byte[24];
         WriteSetting(settings, 3, MostStreams);
         WriteSetting(settings[6..], 4, StreamWindow);
         WriteSetting(settings[12..], 6, Head.MostBytes);
+        WriteSetting(settings[18..], 8, 1); // WebSockets are served too (RFC 8441)
         WriteFrame(Settings, 0, 0, settings);
         WriteNumber(WindowUpdate, 0, ConnectionWindow - 65535);
         Exit(taken);
@@ -245,6 +266,8 @@ internal sealed class Http2Connection
             _lastServed = _last;
         _isStopping = true;
         WriteGoAway(Http2Error.None);
+        foreach (Http2Stream stream in _streams.Values.ToArray()) // some may be over before the next is told
+            stream.TellStop();
         _isOver = _streams.Count == 0;
     }
 

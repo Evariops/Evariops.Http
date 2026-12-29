@@ -248,7 +248,9 @@ public abstract class Exchange
         Respond("text/plain"u8, text[..length]);
     }
 
-    /// <summary>The connection as one of WebSockets, once the client has asked for it; null when it has not.</summary>
+    /// <summary>
+    /// The connection as one of WebSockets, or the stream over HTTP/2, once the client has asked for it; null when it has not. A route of GET serves both.
+    /// </summary>
     public virtual WebSocketLink? AcceptWebSocket() => null;
 
     private protected void ResetRequest()

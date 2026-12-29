@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
 using Evariops.Http.Protocol;
+using Evariops.Http.WebSockets;
 
 namespace Evariops.Http.Http2;
 
@@ -16,6 +17,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         Scheme = 4,
         Authority = 8,
         Regular = 16,
+        Protocol = 32,
     }
 
     private const int MostWaiting = 64 * 1024; // of what is written before its writer waits
@@ -30,6 +32,8 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
     // The request
     private Seen _seen;
     private bool _malformed, _isTrailer;
+    private bool _asksForSocket;   // an extended CONNECT (RFC 8441)
+    private Http2Pipe? _socket;    // that was accepted
     private int _listSize, _path, _pathSize, _cookies;
     private long _length;          // of the body, -1: not told
     private long _bodyReceived;
@@ -57,8 +61,11 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
     /// <summary>Whether more of its body came than is read for nothing.</summary>
     public bool IsBodyLarge => _bodyReceived > 256 * 1024;
 
-    /// <summary>For the rest of its body, or for room to send what is written.</summary>
-    public bool WaitsForClient => _readable.IsAwaited || Waiting > 0;
+    /// <summary>For the rest of its body, or for room to send what is written. A WebSocket may say nothing for as long as it likes.</summary>
+    public bool WaitsForClient => (_readable.IsAwaited && _socket is null) || Waiting > 0;
+
+    /// <summary>The seconds since all of its response left, while its client has not ended its side.</summary>
+    public int Lingered;
 
     public long Waiting => _lent.Length + _rest.Length;
 
@@ -74,7 +81,8 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         ResetRequest();
         Verb = Verb.Other;
         _seen = 0;
-        _malformed = _isTrailer = TooLarge = _wantsWhole = false;
+        _malformed = _isTrailer = TooLarge = _wantsWhole = _asksForSocket = IsToldToStop = false;
+        Lingered = 0;
         _listSize = _cookies = 0;
         _length = -1;
         _bodyReceived = 0;
@@ -91,6 +99,8 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         GiveUpRest();
         _fields?.Release();
         _trailers?.Release();
+        _socket?.Release();
+        _socket = null;
         _lent = default;
     }
 
@@ -160,6 +170,10 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
                 _malformed |= !Grammar.IsAuthority(text);
                 SetAuthority(value, valueLength);
                 break;
+            case FieldKind.Protocol:
+                Once(Seen.Protocol);
+                _asksForSocket = text.SequenceEqual("websocket"u8);
+                break;
             case FieldKind.ContentLength:
                 _seen |= Seen.Regular;
                 _malformed |= _isTrailer || !Grammar.TryParseLength(text, out long length) || (_length >= 0 && _length != length);
@@ -195,6 +209,14 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         const Seen Needed = Seen.Method | Seen.Path | Seen.Scheme;
         if ((_seen & Needed) != Needed || (RemoteEnded && _length > 0))
             return false;
+        if ((_seen & Seen.Protocol) != 0)
+        {
+            if (Verb != Verb.Connect || (_seen & Seen.Authority) == 0)
+                return false;
+            if (_asksForSocket)
+                Verb = Verb.Get; // that of the same request over HTTP/1.1
+        }
+
         ReadOnlySpan<byte> target = Head.Bytes.AsSpan(_path, _pathSize);
         if (_pathSize == 0 || !Grammar.IsTarget(target) || (target[0] != '/' && !(Verb == Verb.Options && _pathSize == 1 && target[0] == '*')))
             return false;
@@ -319,7 +341,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
                     return new ReadOnlySequence<byte>(_reading.WrittenMemory);
                 }
 
-                if (RemoteEnded)
+                if (RemoteEnded || IsToldToStop)
                     return default;
                 waiting = Wait(_readable);
             }
@@ -330,6 +352,35 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
             await waiting.ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Whether the WebSocket is to end, for the server stops: its reads give nothing more.</summary>
+    public bool IsToldToStop { get; private set; }
+
+    /// <summary>The server stops. A request is answered; a WebSocket would last.</summary>
+    public void TellStop()
+    {
+        if (_socket is null || IsToldToStop)
+            return;
+        IsToldToStop = true;
+        _readable.Set();
+    }
+
+    public override WebSocketLink? AcceptWebSocket()
+    {
+        if (!_asksForSocket || _started)
+            return null;
+        if (TryGetHeader("sec-websocket-version"u8, out ReadOnlySpan<byte> version) && !version.SequenceEqual("13"u8))
+        {
+            WriteField("sec-websocket-version"u8, "13"u8);
+            Respond(400);
+            return null;
+        }
+
+        _socket = new Http2Pipe(this);
+        Status = 200;
+        Start(default, -1);
+        return new WebSocketLink(_socket, _socket.Output, default, watch: null);
     }
 
     private ValueTask Wait(Signal signal) => IsAborted ? throw Aborted() : signal.Wait();
@@ -368,7 +419,9 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
     private void WriteHead(ReadOnlySpan<byte> contentType, long length, bool isLast)
     {
-        connection.WriteHeaders(Id, Status, contentType, Status is 204 or 304 ? -1 : length, _fields is null ? default : _fields.Written, isLast);
+        // To a CONNECT, any 2xx says that it is open: a page that knows nothing of WebSockets does not say that
+        int status = _asksForSocket && _socket is null && Status < 300 ? 400 : Status;
+        connection.WriteHeaders(Id, status, contentType, Status is 204 or 304 ? -1 : length, _fields is null ? default : _fields.Written, isLast);
         _fields?.Release();
         _started = true;
         _ended = isLast;

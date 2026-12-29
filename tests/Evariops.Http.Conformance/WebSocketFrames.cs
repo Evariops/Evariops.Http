@@ -1,11 +1,17 @@
 using System.Buffers.Binary;
 using System.Text;
+using Evariops.Http.Tests.Http2;
 using Evariops.Http.WebSockets;
 
 namespace Evariops.Http.Conformance;
 
+public sealed class WebSocketFramesOverHttp1() : WebSocketFrames(isHttp2: false);
+
+/// <summary>The same in a stream of HTTP/2 (RFC 8441).</summary>
+public sealed class WebSocketFramesOverHttp2() : WebSocketFrames(isHttp2: true);
+
 /// <summary>WebSockets as RFC 6455 wants them: the handshake, the frames, their cuts, their text, and their end.</summary>
-public sealed class WebSocketFrames
+public abstract class WebSocketFrames(bool isHttp2)
 {
     private const int Continuation = 0, Text = 1, Binary = 2, Close = 8, Ping = 9, Pong = 10;
 
@@ -25,6 +31,10 @@ public sealed class WebSocketFrames
                 socket.Write(kind, message);
         }
         while (await socket.WaitAsync());
+    }).Map(Verb.Get, "/page", static exchange =>
+    {
+        exchange.Respond("text/plain"u8, "a page"u8);
+        return default;
     });
 
     private static string Upgrade(string without = "", string with = "") =>
@@ -66,21 +76,68 @@ public sealed class WebSocketFrames
         return frames;
     }
 
-    private static async Task<(EngineConnection Connection, List<(int Code, byte[] Payload)> Frames)> SendAsync(params byte[][] frames)
+    private async Task<(bool IsOver, List<(int Code, byte[] Payload)> Frames)> SendAsync(params byte[][] frames)
     {
-        var connection = new EngineConnection(s_router);
-        await connection.SendAsync(Upgrade());
+        var connection = new EngineConnection(s_router, isHttp2);
+        await connection.SendAsync(isHttp2 ? [.. FrameClient.Preface, .. FrameClient.Frame(FrameClient.Settings, 0, 0, [0, 4, 0x7F, 0, 0, 0]), .. FrameClient.Frame(FrameClient.WindowUpdate, 0, 0, [0x7F, 0, 0, 0]), .. Connect()] : Encoding.ASCII.GetBytes(Upgrade()));
         connection.TakeAnswer();
         var got = new List<byte>();
+        bool isOver = false;
         foreach (byte[] frame in frames)
         {
-            if (connection.Served.IsCompleted)
-                break;
-            await connection.SendAsync(frame);
-            got.AddRange(connection.TakeAnswer());
+            for (int at = 0; (at < frame.Length || at == 0) && !(isOver |= connection.Served.IsCompleted); at += 16_384)
+            {
+                byte[] piece = frame[at..Math.Min(frame.Length, at + 16_384)];
+                await connection.SendAsync(isHttp2 ? FrameClient.Frame(FrameClient.Data, 0, 1, piece) : piece);
+                while (connection.TakeAnswer() is { Length: > 0 } answer)
+                    got.AddRange(answer);
+            }
         }
 
-        return (connection, Read([.. got]));
+        isOver |= connection.Served.IsCompleted;
+        if (!isHttp2)
+            return (isOver, Read([.. got]));
+        List<(byte Type, byte Flags, int Stream, byte[] Payload)> data = [.. FrameClient.Read([.. got]).Where(static f => f.Type == FrameClient.Data)];
+        return (isOver || data.Exists(static f => (f.Flags & FrameClient.EndStream) != 0), Read([.. data.SelectMany(static f => f.Payload)]));
+    }
+
+    private static byte[] Connect(string protocol = "websocket", string version = "13", string path = "/ws") =>
+        FrameClient.Frame(FrameClient.Headers, FrameClient.EndHeaders, 1, [.. FrameClient.Literal(":method", "CONNECT"), .. FrameClient.Literal(":protocol", protocol), .. FrameClient.Literal(":scheme", "http"), .. FrameClient.Literal(":path", path), .. FrameClient.Literal(":authority", "a"), .. FrameClient.Literal("sec-websocket-version", version)]);
+
+    /// <summary>RFC 8441: 3, the server says that it can; 4 and 5, how it is asked. Any 2xx would say that the socket is open.</summary>
+    [Theory]
+    [InlineData("websocket", "13", "/ws", 200)]
+    [InlineData("websocket", "8", "/ws", 400)]
+    [InlineData("websocket", "13", "/page", 400)]
+    [InlineData("other", "13", "/ws", 405)]
+    public async Task A_stream_becomes_a_WebSocket(string protocol, string version, string path, int status)
+    {
+        Assert.SkipUnless(isHttp2, "Of HTTP/2 alone.");
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync([.. FrameClient.Preface, .. Connect(protocol, version, path)]);
+        List<(byte Type, byte Flags, int Stream, byte[] Payload)> got = FrameClient.Read(connection.TakeAnswer());
+        Assert.Contains("000800000001", Convert.ToHexString(got[0].Payload), StringComparison.Ordinal);
+        byte[] head = got.Single(static f => f is { Type: FrameClient.Headers, Stream: 1 }).Payload;
+        Assert.Equal(status, head[0] == 0x88 ? 200 : int.Parse(Encoding.ASCII.GetString(head, 2, 3), System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>It goes on while others are served beside it, and is told of the stop.</summary>
+    [Fact]
+    public async Task A_WebSocket_lives_among_requests_and_is_told_of_the_stop()
+    {
+        Assert.SkipUnless(isHttp2, "Of HTTP/2 alone.");
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync([.. FrameClient.Preface, .. Connect(), .. FrameClient.Get(3, "/page")]);
+        Assert.Contains(FrameClient.Read(connection.TakeAnswer()), static f => f is { Type: FrameClient.Data, Stream: 3 } && f.Payload.AsSpan().SequenceEqual("a page"u8));
+        connection.Wait(1000);
+        Assert.False(connection.Served.IsCompleted);
+        connection.Stop();
+        connection.Wait(1);
+        byte[] last = [.. FrameClient.Read(connection.TakeAnswer()).Where(static f => f is { Type: FrameClient.Data, Stream: 1 }).SelectMany(static f => f.Payload)];
+        Assert.Equal([0x88, 2, 0x03, 0xE9], last);
+        connection.Wait(10); // the client does not end its side: it is not waited for
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Null(connection.Aborted);
     }
 
     // ---- The handshake (4.2) -----------------------------------------------------------------------------------
@@ -137,10 +194,10 @@ public sealed class WebSocketFrames
     [Fact]
     public async Task A_message_in_pieces_comes_back_whole()
     {
-        (EngineConnection connection, List<(int Code, byte[] Payload)> got) = await SendAsync(
+        (bool isOver, List<(int Code, byte[] Payload)> got) = await SendAsync(
             Frame(Text, "a\u00e9", isLast: false), Frame(Ping, "still there?"), Frame(Continuation, "", isLast: false), Frame(Continuation, "b"), Frame(Text, "next"));
         Assert.Equal([(Pong, "still there?"), (Text, "a\u00e9b"), (Text, "next")], got.Select(static f => (f.Code, Encoding.UTF8.GetString(f.Payload))));
-        Assert.False(connection.Served.IsCompleted);
+        Assert.False(isOver);
     }
 
     /// <summary>5.6: a symbol may be cut between two frames.</summary>
@@ -199,10 +256,10 @@ public sealed class WebSocketFrames
     [MemberData(nameof(Wrong))]
     public async Task What_is_wrong_ends_the_connection(string what, int code, byte[][] frames)
     {
-        (EngineConnection connection, List<(int Code, byte[] Payload)> got) = await SendAsync([.. frames, Frame(Text, "ignored")]);
+        (bool isOver, List<(int Code, byte[] Payload)> got) = await SendAsync([.. frames, Frame(Text, "ignored")]);
         (int last, byte[] payload) = Assert.Single(got);
         Assert.True((Close, code) == (last, BinaryPrimitives.ReadUInt16BigEndian(payload)), $"{what}: {last}, {Convert.ToHexString(payload)}");
-        Assert.True(connection.Served.IsCompleted);
+        Assert.True(isOver);
     }
 
     /// <summary>5.5.1 and 7.4: the server answers with the code that it was given, and then says nothing more.</summary>
@@ -216,9 +273,9 @@ public sealed class WebSocketFrames
     public async Task A_client_that_closes_is_answered(int code, int answered = 0)
     {
         byte[] payload = code < 0 ? [] : [(byte)(code >> 8), (byte)code, .. "bye"u8];
-        (EngineConnection connection, List<(int Code, byte[] Payload)> got) = await SendAsync([.. Frame(Text, "last"), .. Frame(Close, payload), .. Frame(Text, "ignored")]);
+        (bool isOver, List<(int Code, byte[] Payload)> got) = await SendAsync([.. Frame(Text, "last"), .. Frame(Close, payload), .. Frame(Text, "ignored")]);
         Assert.Equal([Text, Close], got.Select(static f => f.Code));
         Assert.Equal(answered == 0 ? code : answered, BinaryPrimitives.ReadUInt16BigEndian(got[1].Payload));
-        Assert.True(connection.Served.IsCompleted);
+        Assert.True(isOver);
     }
 }

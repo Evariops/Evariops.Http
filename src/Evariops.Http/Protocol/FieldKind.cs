@@ -8,6 +8,7 @@ internal enum FieldKind : byte
     Path,
     Scheme,
     Authority,
+    Protocol, // of what a CONNECT opens (RFC 8441)
     UnknownPseudo,
     ContentLength,
     Cookie, // which HTTP/2 may cut into several
@@ -25,7 +26,8 @@ internal static class FieldKinds
         if (name[0] == ':')
         {
             return name.SequenceEqual(":method"u8) ? FieldKind.Method : name.SequenceEqual(":path"u8) ? FieldKind.Path
-                : name.SequenceEqual(":scheme"u8) ? FieldKind.Scheme : name.SequenceEqual(":authority"u8) ? FieldKind.Authority : FieldKind.UnknownPseudo;
+                : name.SequenceEqual(":scheme"u8) ? FieldKind.Scheme : name.SequenceEqual(":authority"u8) ? FieldKind.Authority
+                : name.SequenceEqual(":protocol"u8) ? FieldKind.Protocol : FieldKind.UnknownPseudo;
         }
 
         if (!Grammar.IsLowercaseToken(name))
