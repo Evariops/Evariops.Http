@@ -88,7 +88,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         Head = null!;
         _receiving.Release();
         _reading.Release();
-        _rest.Release();
+        GiveUpRest();
         _fields?.Release();
         _lent = default;
     }
@@ -292,7 +292,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
     {
         IsAborted = true;
         _lent = default;
-        _rest.Release();
+        GiveUpRest();
         _readable.Set(Aborted());
         _writable.Set(Aborted());
     }
@@ -328,6 +328,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
             _ended = true;
             if (connection.TryWriteWhole(this, body))
                 return;
+            Keep(body.Length);
             _rest.Write(body);
             connection.Queue(this);
         }
@@ -391,6 +392,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
                 throw Aborted();
             if (_toWrite >= 0 && (_toWrite -= piece.Length) < 0)
                 throw new InvalidOperationException("The response is longer than was told.");
+            Keep(piece.Length);
             _rest.Write(piece);
             connection.Queue(this);
             return _rest.Length < MostWaiting ? default : Wait(_writable);
@@ -429,6 +431,15 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         }
     }
 
+    /// <summary>So many bytes more, or fewer, wait in <see cref="_rest"/>: the connection counts those of all its streams.</summary>
+    private void Keep(long bytes) => connection.Holds(bytes);
+
+    private void GiveUpRest()
+    {
+        Keep(-_rest.Length);
+        _rest.Release();
+    }
+
     /// <summary>What is to leave next, <paramref name="most"/> bytes of it at most.</summary>
     public ReadOnlySpan<byte> Next(int most, out bool isLast)
     {
@@ -441,9 +452,14 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
     public void Sent(int count)
     {
         if (_lent.IsEmpty)
+        {
             _rest.Consume(count);
+            Keep(-count);
+        }
         else
+        {
             _lent = _lent[count..];
+        }
     }
 
     /// <summary>The writer that waited for room goes on.</summary>

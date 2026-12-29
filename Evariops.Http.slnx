@@ -4,6 +4,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Evariops.Http.Conformance/Evariops.Http.Conformance.csproj" />
+    <Project Path="tests/Evariops.Http.Resilience/Evariops.Http.Resilience.csproj" />
     <Project Path="tests/Evariops.Http.Tests/Evariops.Http.Tests.csproj" />
   </Folder>
   <Folder Name="/samples/">

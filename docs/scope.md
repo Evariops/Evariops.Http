@@ -63,12 +63,12 @@ server slower than it was is not taken.
 | `src/Evariops.Http` | the server, one folder for each namespace |
 | `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets |
 | `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541 and 6455, case by case and section by section, over connections in memory |
+| `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |
 
 Still to come, each of them in C#:
 
 | Path | Contents |
 |:--|:--|
-| `tests/Evariops.Http.Resilience` | slow, broken and hostile clients, floods, memory under load, stopping |
 | `fuzz/Evariops.Http.Fuzz` | the parsers: heads, chunks, HPACK, frames, WebSockets |
 | `bench/Evariops.Http.Bench` | the load generator, and the comparison of a change with the code before it |

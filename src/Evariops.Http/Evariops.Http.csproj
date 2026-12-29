@@ -35,6 +35,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Evariops.Http.Tests" />
     <InternalsVisibleTo Include="Evariops.Http.Conformance" />
+    <InternalsVisibleTo Include="Evariops.Http.Resilience" />
   </ItemGroup>
 
 </Project>

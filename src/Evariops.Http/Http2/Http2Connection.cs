@@ -22,6 +22,7 @@ internal sealed class Http2Connection
     private const int MostBlock = 64 * 1024;            // of the headers of a request, in all its frames
     private const int MostUnsent = 256 * 1024;          // of a client that does not read: nothing more is taken from it
     private const int PerTurn = 64 * 1024;              // of the bodies that wait, between two flushes
+    private const int MostHeld = 1024 * 1024;           // of responses that the client does not take: its next requests wait until it does
     private const int MostNoise = 10_000, NoiseOfReset = 10; // what a client makes this work for without asking for anything
     private const long MostWindow = int.MaxValue;
     private const int MostSpare = 32;
@@ -34,6 +35,8 @@ internal sealed class Http2Connection
     private readonly ConnectionWatch _watch;
     private readonly Dictionary<int, Http2Stream> _streams = [];
     private readonly Queue<Http2Stream> _sending = new(); // those that have something to send, and room for it
+    private readonly Queue<Http2Stream> _parked = new();  // requests whose client is to take some of its responses first
+    private long _held;                                   // of these responses, in memory of the connection
     private readonly HpackDecoder _decoder = new();
     private readonly HpackEncoder _encoder = new();
     private readonly PooledBuffer _out = new();
@@ -193,6 +196,8 @@ internal sealed class Http2Connection
             Drop(stream);
         }
 
+        while (_parked.TryDequeue(out Http2Stream? stream))
+            Recycle(stream);
         _block?.Release();
         _out.Release();
         _holder = 0;
@@ -486,9 +491,37 @@ internal sealed class Http2Connection
             Refuse(stream, Http2Error.Protocol);
         else if (_streams.Count >= MostStreams || _isStopping)
             Refuse(stream, Http2Error.RefusedStream);
+        else if (_held > MostHeld || _parked.Count > 0)
+            Park(stream);
         else
             Serve(stream);
     }
+
+    /// <summary>
+    /// A response is written whole, whether its client takes it or not: one that asked for the largest again and again, and took none, had the server
+    /// hold 256 of them for each of its connections. Its body may come meanwhile, within its window.
+    /// </summary>
+    private void Park(Http2Stream stream)
+    {
+        stream.IsKept = true;
+        _streams.Add(stream.Id, stream);
+        _parked.Enqueue(stream);
+    }
+
+    /// <summary>The client took enough: its requests that wait are served, for as long as it holds.</summary>
+    private void ServeParked()
+    {
+        while (_held <= MostHeld && !_isOver && _parked.TryDequeue(out Http2Stream? stream))
+        {
+            if (stream.IsAborted)
+                Recycle(stream); // given up meanwhile
+            else
+                Serve(stream);
+        }
+    }
+
+    /// <summary>For a stream: so many more bytes of its response wait in memory of the connection, or so many fewer.</summary>
+    public void Holds(long bytes) => _held += bytes;
 
     private void Refuse(Http2Stream stream, Http2Error error)
     {
@@ -522,8 +555,12 @@ internal sealed class Http2Connection
             return;
         }
 
-        stream.IsKept = true;
-        _streams.Add(stream.Id, stream);
+        if (!stream.IsKept)
+        {
+            stream.IsKept = true;
+            _streams.Add(stream.Id, stream);
+        }
+
         if (!served.IsCompletedSuccessfully)
             _ = Follow(served, stream);
     }
@@ -830,6 +867,8 @@ internal sealed class Http2Connection
         while (!_isClosed)
         {
             Fill();
+            if (_parked.Count > 0 && _held <= MostHeld)
+                ServeParked();
             if (_out.Length == 0 || _isFlushing)
                 return;
             Flush();

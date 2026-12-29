@@ -1,0 +1,353 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Evariops.Http.Tests.Http2;
+using Evariops.IO.Rings.Transport;
+using TlsContext = Evariops.Http.Tls.TlsContext;
+
+namespace Evariops.Http.Resilience;
+
+public sealed class CrowdsOnRings() : Crowds(HttpTransport.Rings);
+
+public sealed class CrowdsOnSockets() : Crowds(HttpTransport.Sockets);
+
+/// <summary>Many clients at once, most of them slow, broken or hostile: the server forgets each of them, tells of no failure, and serves the others meanwhile.</summary>
+[Collection(nameof(Alone))]
+public abstract class Crowds : IAsyncLifetime
+{
+    private static readonly TimeSpan s_guard = TimeSpan.FromSeconds(30);
+    private static readonly byte[] s_large = new byte[300_000];
+
+    private readonly string _directory = Directory.CreateTempSubdirectory("evariops-http-").FullName;
+    private readonly ConcurrentQueue<Exception> _failures = new();
+    private readonly HttpServer _server;
+
+    protected Crowds(HttpTransport transport)
+    {
+        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        string certificate = Path.Combine(_directory, "server.crt"), key = Path.Combine(_directory, "server.key");
+        using (var pair = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+        {
+            using X509Certificate2 signed = new CertificateRequest("CN=localhost", pair, HashAlgorithmName.SHA256).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+            File.WriteAllText(certificate, signed.ExportCertificatePem());
+            File.WriteAllText(key, pair.ExportPkcs8PrivateKeyPem());
+        }
+
+        Router router = new Router()
+            .Map(Verb.Get, "/hello", static exchange =>
+            {
+                exchange.Respond("text/plain"u8, "hello"u8);
+                return default;
+            })
+            .Map(Verb.Get, "/large", static exchange =>
+            {
+                exchange.Respond("text/plain"u8, s_large);
+                return default;
+            })
+            .Map(Verb.Get, "/later", static async exchange =>
+            {
+                await Task.Delay(20);
+                exchange.Respond("text/plain"u8, "later"u8);
+            })
+            .Map(Verb.Get, "/pieces", static async exchange =>
+            {
+                exchange.Start("text/plain"u8, -1);
+                for (int i = 0; i < 20; i++)
+                {
+                    await exchange.WriteAsync(new ReadOnlySequence<byte>(new byte[10_000]));
+                    await Task.Yield();
+                }
+            })
+            .Map(Verb.Post, "/length", static async exchange =>
+            {
+                ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(1_000_000);
+                exchange.RespondNumber(body.Length);
+            });
+        var any = new IPEndPoint(IPAddress.Loopback, 0);
+        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Failed = _failures.Enqueue }).Listen(any).ListenHttp2(any).Listen(any, new TlsContext(certificate, key, offersHttp2: true));
+        _server.Start();
+    }
+
+    public ValueTask InitializeAsync() => default;
+
+    public async ValueTask DisposeAsync()
+    {
+        GC.SuppressFinalize(this);
+        await _server.DisposeAsync();
+        Directory.Delete(_directory, recursive: true);
+    }
+
+    private const int Clear = 0, Http2 = 1, Tls = 2;
+
+    private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
+
+    private async Task<Socket> ConnectAsync(int endpoint = Clear)
+    {
+        var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        await client.ConnectAsync(_server.Addresses[endpoint], Cancelled);
+        return client;
+    }
+
+    /// <summary>A client like any other gets its response, soon enough.</summary>
+    private async Task IsServedAsync()
+    {
+        using Socket client = await ConnectAsync();
+        await client.SendAsync("GET /hello HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"u8.ToArray(), Cancelled);
+        var answer = new MemoryStream();
+        await using var stream = new NetworkStream(client);
+        await stream.CopyToAsync(answer, Cancelled).WaitAsync(TimeSpan.FromSeconds(5), Cancelled);
+        Assert.EndsWith("\r\n\r\nhello", Encoding.Latin1.GetString(answer.ToArray()));
+    }
+
+    /// <summary>Everybody left: the server has forgotten them all, and nothing went wrong.</summary>
+    private async Task IsQuietAsync()
+    {
+        long end = Environment.TickCount64 + (long)s_guard.TotalMilliseconds;
+        while (_server.ConnectionCount > 0 && Environment.TickCount64 < end)
+            await Task.Delay(10, Cancelled);
+        Assert.Equal(0, _server.ConnectionCount);
+        Assert.True(_failures.IsEmpty, _failures.TryPeek(out Exception? first) ? first.ToString() : "");
+        await IsServedAsync();
+    }
+
+    private static async Task ManyAsync(int count, int atOnce, Func<int, Task> client)
+    {
+        int next = -1;
+        await Task.WhenAll(Enumerable.Range(0, atOnce).Select(async _ =>
+        {
+            for (int i = Interlocked.Increment(ref next); i < count; i = Interlocked.Increment(ref next))
+                await client(i);
+        })).WaitAsync(s_guard, Cancelled);
+    }
+
+    private static byte[] Requests(int endpoint, Random random)
+    {
+        string[] paths = ["/hello", "/large", "/later", "/pieces", "/none"];
+        var all = new List<byte>();
+        if (endpoint == Http2)
+        {
+            all.AddRange(FrameClient.Preface);
+            for (int i = 0; i < 5; i++)
+                all.AddRange(FrameClient.Get(2 * i + 1, paths[random.Next(paths.Length)]));
+            return [.. all];
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            all.AddRange(Encoding.Latin1.GetBytes(random.Next(3) switch
+            {
+                0 => "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\n\r\n" + new string('a', 5000),
+                1 => "POST /length HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n400\r\n" + new string('a', 1024) + "\r\n0\r\n\r\n",
+                _ => $"GET {paths[random.Next(paths.Length)]} HTTP/1.1\r\nHost: a\r\n\r\n",
+            }));
+        }
+
+        return [.. all];
+    }
+
+    /// <summary>Clients that leave at any byte of what they send or receive, politely or not.</summary>
+    [Theory]
+    [InlineData(Clear)]
+    [InlineData(Http2)]
+    public async Task Clients_that_leave_at_any_moment(int endpoint)
+    {
+        Task crowd = ManyAsync(1500, 50, async i =>
+        {
+            var random = new Random(i);
+            Socket client = await ConnectAsync(endpoint);
+            byte[] requests = Requests(endpoint, random);
+            try
+            {
+                await client.SendAsync(requests.AsMemory(0, random.Next(requests.Length + 1)), Cancelled);
+                if (random.Next(2) == 0)
+                    await client.ReceiveAsync(new byte[random.Next(1, 100_000)], Cancelled).AsTask().WaitAsync(TimeSpan.FromMilliseconds(random.Next(1, 30)), Cancelled);
+            }
+            catch (Exception e) when (e is SocketException or TimeoutException)
+            {
+                // It got nothing yet, or the server refused what was cut
+            }
+
+            if (random.Next(2) == 0)
+                client.Close(0); // a reset
+            else
+                client.Dispose();
+        });
+        for (int i = 0; i < 5; i++)
+            await IsServedAsync();
+        await crowd;
+        await IsQuietAsync();
+    }
+
+    /// <summary>Half of a request each, and nothing more: they are cut after 30 seconds, and keep nobody waiting until then.</summary>
+    [Fact]
+    public async Task Clients_that_never_end_their_request()
+    {
+        var clients = new ConcurrentBag<Socket>();
+        await ManyAsync(1000, 50, async i =>
+        {
+            Socket client = await ConnectAsync(i % 2);
+            clients.Add(client);
+            await client.SendAsync(i % 2 == 0 ? "GET /hello HTTP/1.1\r\nHo"u8.ToArray() : FrameClient.Preface[..20], Cancelled);
+        });
+        for (int i = 0; i < 20; i++)
+            await IsServedAsync();
+        Assert.True(_server.ConnectionCount >= 1000);
+        foreach (Socket client in clients)
+            client.Dispose();
+        await IsQuietAsync();
+    }
+
+    /// <summary>What comes to a port of TLS is not always TLS, and a handshake is not always ended.</summary>
+    [Fact]
+    public async Task Handshakes_that_go_wrong()
+    {
+        byte[] hello = await HelloAsync();
+        await ManyAsync(600, 30, async i =>
+        {
+            var random = new Random(i);
+            using Socket client = await ConnectAsync(Tls);
+            byte[] sent = (i % 4) switch
+            {
+                0 => "GET /hello HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray(),
+                1 => hello[..random.Next(1, hello.Length)],
+                2 => [.. hello.Select((b, at) => at > 5 && random.Next(20) == 0 ? (byte)random.Next(256) : b)],
+                _ => hello,
+            };
+            try
+            {
+                await client.SendAsync(sent, Cancelled);
+                if (i % 3 == 0)
+                    await client.ReceiveAsync(new byte[1000], Cancelled).AsTask().WaitAsync(TimeSpan.FromMilliseconds(20), Cancelled);
+            }
+            catch (Exception e) when (e is SocketException or TimeoutException)
+            {
+                // Refused, or it waits for the rest
+            }
+        });
+        await IsQuietAsync();
+        using HttpClient client = OverTls();
+        Assert.Equal("hello", await client.GetStringAsync($"https://127.0.0.1:{_server.Addresses[Tls].Port}/hello", Cancelled));
+    }
+
+    /// <summary>The first bytes that .NET's client sends.</summary>
+    private static async Task<byte[]> HelloAsync()
+    {
+        var said = new MemoryStream();
+        await using var client = new SslStream(new Recorder(said));
+        await Assert.ThrowsAnyAsync<IOException>(() => client.AuthenticateAsClientAsync("localhost"));
+        return said.ToArray();
+    }
+
+    /// <summary>Keeps what is written, and has nothing to read.</summary>
+    private sealed class Recorder(MemoryStream said) : MemoryStream
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            said.Write(buffer.Span);
+            return default;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => new(0);
+    }
+
+    private static HttpClient OverTls()
+    {
+        var handler = new SocketsHttpHandler();
+        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this test
+        return new HttpClient(handler);
+    }
+
+    /// <summary>Connections of one request each, as a client without keep-alive makes them.</summary>
+    [Fact]
+    public async Task Connections_that_come_and_go()
+    {
+        await ManyAsync(3000, 50, _ => IsServedAsync());
+        await IsQuietAsync();
+    }
+
+    /// <summary>The server stops while hundreds of clients ask: each response comes whole, or not at all.</summary>
+    [Fact]
+    public async Task A_stop_among_requests_cuts_no_response()
+    {
+        int whole = 0, none = 0;
+        var begun = new TaskCompletionSource();
+        Task crowd = Task.WhenAll(Enumerable.Range(0, 100).Select(async i =>
+        {
+            string path = (i % 3) switch { 0 => "/hello", 1 => "/later", _ => "/large" };
+            int length = (i % 3) switch { 0 => 5, 1 => 5, _ => s_large.Length };
+            byte[] request = Encoding.Latin1.GetBytes($"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n");
+            var buffer = new byte[500_000];
+            try
+            {
+                using Socket client = await ConnectAsync();
+                while (true)
+                {
+                    await client.SendAsync(request, Cancelled);
+                    int had = 0, end = -1;
+                    while (end < 0 || had < end + 4 + length)
+                    {
+                        int more;
+                        try
+                        {
+                            more = await client.ReceiveAsync(buffer.AsMemory(had), Cancelled);
+                        }
+                        catch (SocketException) when (had == 0)
+                        {
+                            more = 0; // it was closed before the request came
+                        }
+
+                        if (more == 0)
+                        {
+                            Assert.Equal(0, had); // nothing of a response, or all of it
+                            Interlocked.Increment(ref none);
+                            return;
+                        }
+
+                        had += more;
+                        end = buffer.AsSpan(0, had).IndexOf("\r\n\r\n"u8);
+                    }
+
+                    Assert.Equal(end + 4 + length, had);
+                    if (Interlocked.Increment(ref whole) == 500)
+                        begun.TrySetResult();
+                }
+            }
+            catch (SocketException)
+            {
+                Interlocked.Increment(ref none); // the server listens no more, or had closed
+            }
+        }));
+        await begun.Task.WaitAsync(s_guard, Cancelled);
+        await _server.StopAsync(Cancelled).WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
+        await crowd.WaitAsync(s_guard, Cancelled);
+        Assert.Equal(100, none);
+        Assert.Equal(0, _server.ConnectionCount);
+        Assert.True(_failures.IsEmpty, _failures.TryPeek(out Exception? first) ? first.ToString() : "");
+    }
+
+    /// <summary>Three thousand large responses that nobody takes.</summary>
+    [Fact]
+    public async Task Clients_that_read_slowly_keep_nobody_waiting()
+    {
+        var slow = new ConcurrentBag<Socket>();
+        await ManyAsync(300, 50, async i =>
+        {
+            Socket client = await ConnectAsync(i % 2);
+            client.ReceiveBufferSize = 4096;
+            slow.Add(client);
+            byte[] asks = i % 2 == 0 ? Encoding.Latin1.GetBytes(string.Concat(Enumerable.Repeat("GET /large HTTP/1.1\r\nHost: a\r\n\r\n", 10)))
+                : [.. FrameClient.Preface, .. Enumerable.Range(0, 10).SelectMany(static n => FrameClient.Get(2 * n + 1, "/large"))];
+            await client.SendAsync(asks, Cancelled); // and reads nothing
+        });
+        for (int i = 0; i < 20; i++)
+            await IsServedAsync();
+        foreach (Socket client in slow)
+            client.Dispose();
+        await IsQuietAsync();
+    }
+}
