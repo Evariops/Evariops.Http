@@ -37,17 +37,21 @@ public sealed class WebSocketLink : IDisposable
     private int _fragmented;        // the kind of the message whose frames are coming, or 0
     private int _held;              // of the bytes of _message, those counted among all the connections'
     private bool _isOver, _unflushed = true;
+    private readonly int _window;   // of what is compressed for the client, or 0: messages are not compressed
+    private bool _isCompressed;     // the message whose frames are coming
+    private PooledBuffer? _text;    // the last one, out of its compression
 
     private struct Frame
     {
         public int Code, HeaderLength;
-        public bool IsLast;
+        public bool IsLast, IsCompressed;
         public int Length;
         public uint Mask;
     }
 
-    internal WebSocketLink(PipeReader input, PipeWriter output, ReadOnlySequence<byte> received, ConnectionWatch? watch)
+    internal WebSocketLink(PipeReader input, PipeWriter output, ReadOnlySequence<byte> received, ConnectionWatch? watch, int window)
     {
+        _window = window;
         _input = input;
         _output = output;
         _buffer = received;
@@ -86,7 +90,7 @@ public sealed class WebSocketLink : IDisposable
                 continue;
             }
 
-            if (frame.IsLast && _fragmented == 0 && frame.Length <= Small)
+            if (frame.IsLast && _fragmented == 0 && frame.Length <= Small && !frame.IsCompressed)
             {
                 Span<byte> small = (t_small ??= new byte[Small]).AsSpan(0, frame.Length);
                 Take(frame, small);
@@ -104,16 +108,41 @@ public sealed class WebSocketLink : IDisposable
             Take(frame, whole.GetSpan(frame.Length)[..frame.Length]);
             whole.Advance(frame.Length);
             if (frame.Code != 0)
+            {
                 _fragmented = frame.Code;
+                _isCompressed = frame.IsCompressed;
+            }
+
             if (!frame.IsLast)
                 continue;
             kind = (MessageKind)_fragmented;
             _fragmented = 0;
-            return Give(kind, message = whole.Written);
+            if (!_isCompressed)
+                return Give(kind, message = whole.Written);
+            if (!TryDecompress(whole))
+                break;
+            return Give(kind, message = _text!.Written);
         }
 
         kind = default;
         message = default;
+        return false;
+    }
+
+    private bool TryDecompress(PooledBuffer compressed)
+    {
+        PooledBuffer text = _text ??= new PooledBuffer();
+        int code = MessageDeflate.Decompress(compressed.Written, text, MostBytes);
+        if (code == 0 && !HeldBytes.TryTake(text.Length))
+            code = 1013;
+        if (code == 0)
+        {
+            _held += text.Length;
+            return true;
+        }
+
+        text.Release();
+        End(code);
         return false;
     }
 
@@ -124,6 +153,7 @@ public sealed class WebSocketLink : IDisposable
         HeldBytes.Give(_held);
         _held = 0;
         _message!.Release();
+        _text?.Release();
     }
 
     /// <summary>The connection is over, however it ended.</summary>
@@ -157,8 +187,9 @@ public sealed class WebSocketLink : IDisposable
             return false;
         int first = header[0], second = header[1], code = first & 0xF;
         bool isLast = (first & 0x80) != 0;
-        // No extension is agreed on, and a client masks what it sends
-        if ((first & 0x70) != 0 || (second & 0x80) == 0 || code is (> 2 and < Close) or > Pong
+        // The first bit says that a message is compressed, if that was agreed on; no other extension is. And a client masks what it sends
+        bool isCompressed = (first & 0x40) != 0;
+        if ((first & 0x30) != 0 || (isCompressed && (_window == 0 || code is not (1 or 2))) || (second & 0x80) == 0 || code is (> 2 and < Close) or > Pong
             || (code >= Close && (!isLast || (second & 0x7F) > 125)) || (code is 1 or 2 && _fragmented != 0) || (code == 0 && _fragmented == 0))
         {
             End(1002);
@@ -193,6 +224,7 @@ public sealed class WebSocketLink : IDisposable
         frame.Mask = MemoryMarshal.Read<uint>(header[at..]);
         frame.Code = code;
         frame.IsLast = isLast;
+        frame.IsCompressed = isCompressed;
         frame.Length = (int)length;
         frame.HeaderLength = at + 4;
         if (available < frame.HeaderLength + length && !_buffer.IsSingleSegment)
@@ -272,7 +304,21 @@ public sealed class WebSocketLink : IDisposable
     // ---- Writing --------------------------------------------------------------------------------------------
 
     /// <summary>Writes a message. It leaves with the next <see cref="WaitAsync"/>.</summary>
-    public void Write(MessageKind kind, ReadOnlySpan<byte> message) => Write((int)kind, message);
+    public void Write(MessageKind kind, ReadOnlySpan<byte> message)
+    {
+        if (_window == 0 || message.Length < MessageDeflate.Least || _isOver)
+        {
+            Write((int)kind, message);
+            return;
+        }
+
+        var compressed = new PooledBuffer();
+        if (MessageDeflate.TryCompress(message, _window, compressed))
+            Write((int)kind | 0x40, compressed.Written);
+        else
+            Write((int)kind, message);
+        compressed.Release();
+    }
 
     private void Write(int code, ReadOnlySpan<byte> payload)
     {

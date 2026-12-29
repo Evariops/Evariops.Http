@@ -366,7 +366,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         _readable.Set();
     }
 
-    public override WebSocketLink? AcceptWebSocket()
+    public override WebSocketLink? AcceptWebSocket(bool compresses = false)
     {
         if (!_asksForSocket || _started)
             return null;
@@ -377,10 +377,17 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
             return null;
         }
 
+        int window = compresses ? MessageDeflate.Negotiate(this) : 0;
+        if (window != 0)
+        {
+            Span<byte> answer = stackalloc byte[MessageDeflate.MostAnswer];
+            WriteField("sec-websocket-extensions"u8, answer[..MessageDeflate.WriteAnswer(answer, window)]);
+        }
+
         _socket = new Http2Pipe(this);
         Status = 200;
         Start(default, -1);
-        return new WebSocketLink(_socket, _socket.Output, default, watch: null);
+        return new WebSocketLink(_socket, _socket.Output, default, watch: null, window);
     }
 
     private ValueTask Wait(Signal signal) => IsAborted ? throw Aborted() : signal.Wait();

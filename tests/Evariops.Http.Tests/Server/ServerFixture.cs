@@ -70,7 +70,7 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
 
     private static async ValueTask Echo(Exchange exchange)
     {
-        using WebSocketLink? socket = exchange.AcceptWebSocket();
+        using WebSocketLink? socket = exchange.AcceptWebSocket(compresses: true);
         if (socket is null)
             return;
         do

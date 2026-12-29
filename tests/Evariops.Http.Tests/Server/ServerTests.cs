@@ -113,7 +113,11 @@ public abstract class ServerTests
     [InlineData(Endpoint.Http2)]
     [InlineData(Endpoint.Http1OverTls)]
     [InlineData(Endpoint.Http2OverTls)]
-    public async Task A_WebSocket_gets_its_messages_back(Endpoint endpoint)
+    [InlineData(Endpoint.Http1, 15)]
+    [InlineData(Endpoint.Http2, 15)]
+    [InlineData(Endpoint.Http1, 9)] // the client reads with no more than that
+    [InlineData(Endpoint.Http2, 12)]
+    public async Task A_WebSocket_gets_its_messages_back(Endpoint endpoint, int window = 0)
     {
         (string origin, Version version) = endpoint switch
         {
@@ -128,11 +132,18 @@ public abstract class ServerTests
         using var client = new ClientWebSocket();
         client.Options.HttpVersion = version;
         client.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+        if (window != 0)
+            client.Options.DangerousDeflateOptions = new WebSocketDeflateOptions { ServerMaxWindowBits = window };
         await client.ConnectAsync(new Uri(origin + "/ws"), invoker, Cancelled);
         var buffer = new byte[200_000];
         foreach (int length in new[] { 3, 0, 5_000, 200_000 })
         {
-            string text = new('x', length);
+            string text = string.Create(length, 0, static (span, _) =>
+            {
+                var random = new Random(1);
+                for (int i = 0; i < span.Length; i++)
+                    span[i] = i > 700 && random.Next(4) != 0 ? span[i - 1 - random.Next(700)] : (char)('a' + random.Next(26));
+            });
             await client.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, endOfMessage: true, Cancelled);
             int had = 0;
             WebSocketReceiveResult got;

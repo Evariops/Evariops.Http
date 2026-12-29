@@ -17,7 +17,7 @@ public abstract class WebSocketFrames(bool isHttp2)
 
     private static readonly Router s_router = new Router().Map(Verb.Get, "/ws", static async exchange =>
     {
-        using WebSocketLink? socket = exchange.AcceptWebSocket();
+        using WebSocketLink? socket = exchange.AcceptWebSocket(compresses: true);
         if (socket is null)
         {
             if (!exchange.HasStarted)
@@ -62,24 +62,26 @@ public abstract class WebSocketFrames(bool isHttp2)
         var frames = new List<(int, byte[])>();
         for (int at = 0; at < bytes.Length;)
         {
-            Assert.Equal(0x80, bytes[at] & 0xF0); // whole, and nothing reserved
+            Assert.Equal(0x80, bytes[at] & 0xB0); // whole, and nothing reserved but what says that it is compressed
             Assert.Equal(0, bytes[at + 1] & 0x80); // 5.1: a server masks nothing
             int length = bytes[at + 1], header = 2;
             if (length == 126)
                 (length, header) = (BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(at + 2)), 4);
             else if (length == 127)
                 (length, header) = ((int)BinaryPrimitives.ReadInt64BigEndian(bytes.AsSpan(at + 2)), 10);
-            frames.Add((bytes[at] & 0xF, bytes[(at + header)..(at + header + length)]));
+            frames.Add((bytes[at] & 0x4F, bytes[(at + header)..(at + header + length)]));
             at += header + length;
         }
 
         return frames;
     }
 
-    private async Task<(bool IsOver, List<(int Code, byte[] Payload)> Frames)> SendAsync(params byte[][] frames)
+    private Task<(bool IsOver, List<(int Code, byte[] Payload)> Frames)> SendAsync(params byte[][] frames) => SendAsync("", frames);
+
+    private async Task<(bool IsOver, List<(int Code, byte[] Payload)> Frames)> SendAsync(string extensions, byte[][] frames)
     {
         var connection = new EngineConnection(s_router, isHttp2);
-        await connection.SendAsync(isHttp2 ? [.. FrameClient.Preface, .. FrameClient.Frame(FrameClient.Settings, 0, 0, [0, 4, 0x7F, 0, 0, 0]), .. FrameClient.Frame(FrameClient.WindowUpdate, 0, 0, [0x7F, 0, 0, 0]), .. Connect()] : Encoding.ASCII.GetBytes(Upgrade()));
+        await connection.SendAsync(isHttp2 ? [.. FrameClient.Preface, .. FrameClient.Frame(FrameClient.Settings, 0, 0, [0, 4, 0x7F, 0, 0, 0]), .. FrameClient.Frame(FrameClient.WindowUpdate, 0, 0, [0x7F, 0, 0, 0]), .. Connect(extensions: extensions)] : Encoding.ASCII.GetBytes(Upgrade(with: extensions.Length > 0 ? $"Sec-WebSocket-Extensions: {extensions}\r\n" : "")));
         connection.TakeAnswer();
         var got = new List<byte>();
         bool isOver = false;
@@ -101,8 +103,8 @@ public abstract class WebSocketFrames(bool isHttp2)
         return (isOver || data.Exists(static f => (f.Flags & FrameClient.EndStream) != 0), Read([.. data.SelectMany(static f => f.Payload)]));
     }
 
-    private static byte[] Connect(string protocol = "websocket", string version = "13", string path = "/ws") =>
-        FrameClient.Frame(FrameClient.Headers, FrameClient.EndHeaders, 1, [.. FrameClient.Literal(":method", "CONNECT"), .. FrameClient.Literal(":protocol", protocol), .. FrameClient.Literal(":scheme", "http"), .. FrameClient.Literal(":path", path), .. FrameClient.Literal(":authority", "a"), .. FrameClient.Literal("sec-websocket-version", version)]);
+    private static byte[] Connect(string protocol = "websocket", string version = "13", string path = "/ws", string extensions = "") =>
+        FrameClient.Frame(FrameClient.Headers, FrameClient.EndHeaders, 1, [.. FrameClient.Literal(":method", "CONNECT"), .. FrameClient.Literal(":protocol", protocol), .. FrameClient.Literal(":scheme", "http"), .. FrameClient.Literal(":path", path), .. FrameClient.Literal(":authority", "a"), .. FrameClient.Literal("sec-websocket-version", version), .. extensions.Length > 0 ? FrameClient.Literal("sec-websocket-extensions", extensions) : []]);
 
     /// <summary>RFC 8441: 3, the server says that it can; 4 and 5, how it is asked. Any 2xx would say that the socket is open.</summary>
     [Theory]
@@ -277,5 +279,109 @@ public abstract class WebSocketFrames(bool isHttp2)
         Assert.Equal([Text, Close], got.Select(static f => f.Code));
         Assert.Equal(answered == 0 ? code : answered, BinaryPrimitives.ReadUInt16BigEndian(got[1].Payload));
         Assert.True(isOver);
+    }
+
+    // ---- Compressed messages (RFC 7692) -------------------------------------------------------------------------
+
+    private const string Deflate = "permessage-deflate";
+
+    /// <summary>7.2.3: the examples of the RFC, all of which say "Hello".</summary>
+    [Theory]
+    [InlineData("C107 F248 CDC9 C907 00")] // one frame
+    [InlineData("4103 F248 CD", "8004 C9C9 0700")] // two
+    [InlineData("C10B 0005 00FA FF48 656C 6C6F 00")] // a block without compression
+    [InlineData("C108 F348 CDC9 C907 0000")] // the last block of a stream
+    [InlineData("C10D F248 0500 0000 FFFF CAC9 C907 00")] // two blocks
+    public async Task The_messages_of_the_RFC(params string[] frames)
+    {
+        (bool isOver, List<(int Code, byte[] Payload)> got) = await SendAsync(Deflate, [.. frames.Select(static f => Masked(Convert.FromHexString(f.Replace(" ", "", StringComparison.Ordinal))))]);
+        Assert.Equal((Text, "Hello"), (Assert.Single(got).Code, Encoding.UTF8.GetString(got[0].Payload)));
+        Assert.False(isOver);
+    }
+
+    private static byte[] Masked(byte[] frame) => [frame[0], (byte)(frame[1] | 0x80), 0, 0, 0, 0, .. frame[2..]];
+
+    private static byte[] Deflated(byte[] text)
+    {
+        var into = new MemoryStream();
+        using (var stream = new System.IO.Compression.DeflateStream(into, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            stream.Write(text);
+        return [.. into.ToArray(), 0]; // the last block of a stream, then the beginning of the one that the RFC adds
+    }
+
+    private static byte[] Inflated(byte[] compressed)
+    {
+        var text = new MemoryStream();
+        using var stream = new System.IO.Compression.DeflateStream(new MemoryStream([.. compressed, 0, 0, 0xFF, 0xFF, 1, 0, 0, 0xFF, 0xFF]), System.IO.Compression.CompressionMode.Decompress);
+        stream.CopyTo(text);
+        return text.ToArray();
+    }
+
+    /// <summary>What is worth it goes back compressed, each message by itself.</summary>
+    [Theory]
+    [InlineData(200)]
+    [InlineData(5_000)]
+    [InlineData(1_000_000)]
+    public async Task A_long_text_goes_back_compressed(int length)
+    {
+        byte[] text = [.. Enumerable.Range(0, length).Select(static i => (byte)('a' + i % 7 * (i % 31) % 26))];
+        (_, List<(int Code, byte[] Payload)> got) = await SendAsync(Deflate, [Frame(Text, Deflated(text), reserved: 0x40), Frame(Text, text)]);
+        Assert.Equal([Text | 0x40, Text | 0x40], got.Select(static f => f.Code));
+        Assert.All(got, f => Assert.True(f.Payload.Length < length && Inflated(f.Payload).AsSpan().SequenceEqual(text)));
+    }
+
+    [Fact]
+    public async Task What_does_not_compress_goes_back_as_it_is()
+    {
+        var noise = new byte[10_000];
+        new Random(5).NextBytes(noise);
+        (_, List<(int Code, byte[] Payload)> got) = await SendAsync(Deflate, [Frame(Binary, noise), Frame(Binary, Deflated(noise), reserved: 0x40)]);
+        Assert.All(got, f => Assert.True(f.Code == Binary && f.Payload.AsSpan().SequenceEqual(noise)));
+        Assert.Equal(2, got.Count);
+    }
+
+    public static TheoryData<string, int, byte[][]> WronglyCompressed => new()
+    {
+        { "no deflate at all", 1007, [Frame(Text, [0xFF, 0xFF, 0xFF], reserved: 0x40)] },
+        { "text that is none", 1007, [Frame(Text, Deflated([0xC0, 0xAF]), reserved: 0x40)] },
+        { "10 MB in 10 KB", 1009, [Frame(Binary, Deflated(new byte[10_000_000]), reserved: 0x40)] },
+        { "6.1: a compressed control", 1002, [Frame(Ping, [], reserved: 0x40)] },
+        { "6.1: only the first frame says it", 1002, [Frame(Text, [0xF2], isLast: false, reserved: 0x40), Frame(Continuation, [0x48], reserved: 0x40)] },
+        { "another reserved bit", 1002, [Frame(Text, [], reserved: 0x20)] },
+    };
+
+    [Theory]
+    [MemberData(nameof(WronglyCompressed))]
+    public async Task What_is_wrongly_compressed_ends_the_connection(string what, int code, byte[][] frames)
+    {
+        (bool isOver, List<(int Code, byte[] Payload)> got) = await SendAsync(Deflate, frames);
+        Assert.True((Close, code) == (Assert.Single(got).Code, BinaryPrimitives.ReadUInt16BigEndian(got[0].Payload)), what);
+        Assert.True(isOver);
+    }
+
+    /// <summary>7.1: the first offer that can be taken is, and one that is not understood is not.</summary>
+    [Theory]
+    [InlineData(Deflate, "")]
+    [InlineData("Permessage-Deflate; client_max_window_bits", "")]
+    [InlineData(Deflate + "; client_max_window_bits=10; server_no_context_takeover; client_no_context_takeover", "")]
+    [InlineData(Deflate + "; server_max_window_bits=10", "; server_max_window_bits=10")]
+    [InlineData(Deflate + "; server_max_window_bits=\"12\"", "; server_max_window_bits=12")]
+    [InlineData(Deflate + "; server_max_window_bits=8, " + Deflate, "")]
+    [InlineData("x-other, " + Deflate + "; x-unknown, " + Deflate + "; server_max_window_bits=9", "; server_max_window_bits=9")]
+    [InlineData("x-other", null)]
+    [InlineData(Deflate + "; server_max_window_bits", null)]
+    [InlineData(Deflate + "; server_max_window_bits=16", null)]
+    [InlineData(Deflate + "; server_max_window_bits=010", null)]
+    [InlineData(Deflate + "; client_max_window_bits=7", null)]
+    [InlineData(Deflate + "; server_no_context_takeover=1", null)]
+    [InlineData(Deflate + "; client_max_window_bits; client_max_window_bits", null)]
+    [InlineData("", null)]
+    public async Task Compression_is_agreed_on(string offers, string? window)
+    {
+        string answer = await EngineConnection.AnswerAsync(s_router, Upgrade(with: $"Sec-WebSocket-Extensions: {offers}\r\n"));
+        if (window is null)
+            Assert.DoesNotContain("Extensions", answer);
+        else
+            Assert.Contains($"Sec-WebSocket-Extensions: {Deflate}; server_no_context_takeover; client_no_context_takeover{window}\r\n", answer);
     }
 }

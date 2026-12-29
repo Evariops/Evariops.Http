@@ -49,6 +49,9 @@ internal sealed class PooledBuffer : IBufferWriter<byte>
             Release();
     }
 
+    /// <summary>The last bytes are not wanted.</summary>
+    public void Shorten(int count) => _end -= count;
+
     public void Clear() => _start = _end = 0;
 
     public void Release()
