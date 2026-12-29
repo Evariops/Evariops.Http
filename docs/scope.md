@@ -20,7 +20,7 @@ server slower than it was is not taken.
 |:--|:--|
 | HTTP/1.1: strict parsing, chunks, pipelining, `100-continue`; HTTP/1.0 clients | there |
 | HTTP/2, over TLS and in clear, flow control both ways, limits against floods | there |
-| HTTP/3, over .NET's QUIC | there, where the native library libmsquic is installed; its table of headers is not used, and its speed was not looked at yet |
+| HTTP/3, over a QUIC of our own | there, in a library beside the server (`Evariops.Http.Quic`); its table of headers is not used, and its speed was not looked at yet |
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no early data (0-RTT), by choice |
@@ -61,7 +61,6 @@ server slower than it was is not taken.
 
 | What | For | How it goes |
 |:--|:--|:--|
-| libmsquic, by System.Net.Quic | HTTP/3 | A QUIC of our own, below. System.Net.Quic is there until then |
 | OpenSSL 3.5, by `System.Security.Cryptography` | the algorithms of TLS | Those in C#, which is another project |
 | libc (`statx`) | the cache of files | nothing: it is Linux itself |
 
@@ -110,27 +109,29 @@ What follows, in December 2026:
 - The server keeps no session. Each client has its own, sealed by a key that never leaves the memory of the process, and that changes every two hours.
 - A session lasts two hours, as those of OpenSSL do. One may follow the other for a day: then the server proves who it is again.
 
-**HTTP/3 is the exception**: until QUIC is ours, its TLS is that of msquic, which agrees on X25519 alone and on P-256 too. It takes a certificate of web, and a
-server refuses to give it one of strict.
+HTTP/3 has the same, by the same two profiles.
 
 ## The QUIC in C#
 
-`Evariops.Http.Quic` is to carry HTTP/3 in the place of libmsquic: version 1 (RFC 9000, 9001 and 9002), the server's side alone, with the TLS above and its two profiles. It is a
-library beside the server, which it knows and which does not know it: who has no use for HTTP/3 does not take it. `ListenHttp3` will be its own to give.
+`Evariops.Http.Quic` carries HTTP/3: version 1 (RFC 9000, 9001 and 9002), the server's side alone, with the TLS above and its two profiles, and without a native library. It is a
+library beside the server, which it knows and which does not know it: who has no use for HTTP/3 does not take it. `ListenHttp3` is its own to give.
 
 | Part | State |
 |:--|:--|
 | Packets: their headers, several in a datagram, their numbers; how they are protected, and the keys that change under way; Retry, other versions, connections that were forgotten | there and tested, also with the QUIC of OpenSSL as a client |
-| A connection: its frames, the handshake over them, with both profiles and sessions, its streams and what each end may send, what came and what is told of it, the names of the client, its end | there and tested, without a network nor a clock: datagrams go in and out by calls. HTTP/3 is served over it so, and curl and OpenSSL had theirs through a carrier made for the occasion |
-| Losses (RFC 9002), how much is on its way at a time (CUBIC, RFC 9438, with the beginning of RFC 9406) and at what pace, and what else takes time: a client that has gone, a handshake that does not end, keys and names that are forgotten | there and tested, over paths that lose, delay and mix up what they carry, in a time that is made up; and with curl and OpenSSL, one datagram in ten lost |
-| UDP, by .NET's sockets, then by io_uring | to come |
+| A connection: its frames, the handshake over them, with both profiles and sessions, its streams and what each end may send, what came and what is told of it, the names of the client, its end | there and tested, without a network nor a clock: datagrams go in and out by calls. HTTP/3 is served over it so |
+| Losses (RFC 9002), how much is on its way at a time (CUBIC, RFC 9438, with the beginning of RFC 9406) and at what pace, and what else takes time: a client that has gone, a handshake that does not end, keys and names that are forgotten | there and tested, over paths that lose, delay and mix up what they carry, in a time that is made up; and with curl and OpenSSL, with datagrams that are lost for good |
+| UDP, by .NET's sockets: several on a port, that the kernel shares the clients among, and up to 54 datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, with the QUIC of OpenSSL, curl and Firefox as clients |
+| UDP by io_uring | to come: `HttpServerOptions.Transport` does not say anything of HTTP/3 yet |
 
 - **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, that neither profile takes.
   Browsers have `X25519MLKEM768` over QUIC as over TCP.
 - **Until a client has shown that it is where it says, it is sent three times what came at the most**, and nothing of the application comes or goes before the handshake is over: what
   comes too early is dropped, and the client sends it again.
 - **What is written is copied, up to 512 KB of a connection**, for its writer to go on at once. Past that it is lent, and who wrote it waits until the client has it.
-- **There is no way for a client to move to another address** yet, and it is told so. It may change its name.
+- **There is no way for a client to move to another address** yet, and it is told so. One whose router gives it another port loses its connection, and makes another. It may change its name.
+- **Answers leave from the address that the system chooses**, which .NET's sockets do not let be said: on a host that has several, an endpoint is to listen to the one that clients use.
+- **A client does not hear that the server has restarted**: what would end its connection at once is made by a key of the process that had it. It finds out once nothing answers.
 - **A datagram has 1200 bytes**, which every path takes. Most take more, and to find how much (RFC 8899) is to come; so is to hear from routers that they fill up (ECN).
 - **How much of a path is used is a test**, not a measure: over the simulated ones that lose nothing by themselves, from 1 Mb/s to 1 Gb/s, one response has about nine tenths of it, or more, once
   it is under way. Where one packet in a thousand is lost for no reason, CUBIC gets much less, as it does for TCP.
@@ -141,8 +142,8 @@ library beside the server, which it knows and which does not know it: who has no
 | Path | Contents |
 |:--|:--|
 | `src/Evariops.Http` | the server, one folder for each namespace |
-| `src/Evariops.Http.Quic` | QUIC, on the way |
-| `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. Those of HTTP/3 are skipped without libmsquic |
+| `src/Evariops.Http.Quic` | HTTP/3 over UDP: QUIC |
+| `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. HTTP/3 is asked by the QUIC of OpenSSL |
 | `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000, 9001 and 9002, case by case and section by section, over connections in memory |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |

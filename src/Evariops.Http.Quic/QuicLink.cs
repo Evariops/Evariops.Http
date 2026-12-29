@@ -116,9 +116,13 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <param name="name">How the server names itself: a client puts it in all of its packets.</param>
     /// <param name="resetToken">What ends the connection when the server has forgotten that name.</param>
     /// <param name="limits">What the client may do.</param>
+    /// <param name="beforeRetry">
+    /// How the client named the server at first, if it was asked to begin again and has shown so that it is where it says; or nothing. Then <paramref name="first"/> has the
+    /// name that the server gave itself.
+    /// </param>
     /// <param name="now">The time.</param>
     /// <param name="wake">Called when there is something to send that no datagram has brought about. It is not to call this back before it returns.</param>
-    public QuicLink(TlsOffer offer, in PacketHeader first, ReadOnlySpan<byte> name, ReadOnlySpan<byte> resetToken, in QuicLimits limits, long now, Action wake)
+    public QuicLink(TlsOffer offer, in PacketHeader first, ReadOnlySpan<byte> name, ReadOnlySpan<byte> resetToken, in QuicLimits limits, ReadOnlySpan<byte> beforeRetry, long now, Action wake)
     {
         _recovery = new Recovery(this);
         (_agreeBy, _idleSince) = (now + MostHandshake, now);
@@ -127,7 +131,9 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         _firstSource = _client;
         (_requestsAllowed, _othersAllowed, _allowed) = (limits.Streams, limits.OneWayStreams, limits.ConnectionWindow);
         _spaces[Initial].Keys = PacketKeys.OfInitial(first.Destination);
-        _tls = new ServerHandshake(offer, this, TransportParameters.Write(first.Destination, name, resetToken, limits));
+        _isReachable = !beforeRetry.IsEmpty;
+        _tls = new ServerHandshake(offer, this, _isReachable ? TransportParameters.Write(beforeRetry, first.Destination, name, resetToken, limits)
+            : TransportParameters.Write(first.Destination, default, name, resetToken, limits));
     }
 
     /// <summary>What is held while anything of the connection is looked at.</summary>
@@ -195,7 +201,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
                 bool isPadded = datagram.Length >= LeastDatagram;
                 for (Span<byte> rest = datagram; _state == State.Open && PacketHeader.TryRead(rest, _name.Length, out PacketHeader header); rest = rest[header.Length..])
                 {
-                    if (header.Destination.SequenceEqual(_name) || (!_isReachable && header.Destination.SequenceEqual(_firstDestination)))
+                    if (header.Destination.SequenceEqual(_name) || (!_spaces[Initial].IsOver && header.Destination.SequenceEqual(_firstDestination)))
                         Take(rest[..header.Length], header, isPadded, now);
                 }
             }
@@ -235,7 +241,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
 
         if (number < space.Floor || space.Came.Has(number, number + 1))
             return; // it came already
-        if (at == Handshake && !_isReachable)
+        if (at == Handshake && !_spaces[Initial].IsOver)
         {
             _isReachable = true; // it has read what was sent there
             Drop(Initial);

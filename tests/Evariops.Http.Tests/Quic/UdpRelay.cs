@@ -1,0 +1,73 @@
+using System.Net;
+using System.Net.Sockets;
+
+namespace Evariops.Http.Tests.Quic;
+
+/// <summary>Stands between one client and the server, and does to their datagrams what a network does.</summary>
+internal sealed class UdpRelay : IDisposable
+{
+    private readonly Socket _forClient = New(), _forServer = New();
+    private readonly IPEndPoint _server;
+    private readonly Random _random = new(1);
+    private Socket? _moved;
+    private EndPoint? _client;
+
+    public UdpRelay(IPEndPoint server)
+    {
+        _server = server;
+        _ = GoAsync(_forClient, fromClient: true);
+        _ = GoAsync(_forServer, fromClient: false);
+    }
+
+    public IPEndPoint Address => (IPEndPoint)_forClient.LocalEndPoint!;
+
+    /// <summary>The part of the datagrams that is lost, both ways.</summary>
+    public double Lost { get; set; }
+
+    public int Carried;
+
+    /// <summary>From now on, the client seems to be elsewhere.</summary>
+    public void Move()
+    {
+        _moved = New();
+        _ = GoAsync(_moved, fromClient: false);
+    }
+
+    private static Socket New()
+    {
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 4 * 1024 * 1024, SendBufferSize = 4 * 1024 * 1024 };
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return socket;
+    }
+
+    private async Task GoAsync(Socket socket, bool fromClient)
+    {
+        var datagram = new byte[2048];
+        while (true)
+        {
+            try
+            {
+                SocketReceiveFromResult came = await socket.ReceiveFromAsync(datagram, SocketFlags.None, new IPEndPoint(IPAddress.Any, 0));
+                if (fromClient)
+                    _client = came.RemoteEndPoint;
+                Interlocked.Increment(ref Carried);
+                bool isLost;
+                lock (_random)
+                    isLost = _random.NextDouble() < Lost;
+                if (!isLost)
+                    await (fromClient ? _moved ?? _forServer : _forClient).SendToAsync(datagram.AsMemory(0, came.ReceivedBytes), SocketFlags.None, fromClient ? _server : _client!);
+            }
+            catch (Exception e) when (e is SocketException or ObjectDisposedException)
+            {
+                return;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        _forClient.Dispose();
+        _forServer.Dispose();
+        _moved?.Dispose();
+    }
+}

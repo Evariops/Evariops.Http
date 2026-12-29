@@ -12,11 +12,6 @@ public sealed class TlsCertificate
 
     internal bool OffersHttp2 { get; }
 
-    /// <summary>The files, for what does its TLS itself: the QUIC of .NET.</summary>
-    internal string CertificateFile { get; }
-
-    internal string KeyFile { get; }
-
     /// <summary>Reads the certificate and its key.</summary>
     /// <param name="certificate">The file of the certificate and of those that vouch for it, in PEM.</param>
     /// <param name="key">The file of its private key, in PEM.</param>
@@ -27,8 +22,6 @@ public sealed class TlsCertificate
     /// <exception cref="PlatformNotSupportedException">The system's cryptography does not know such a key.</exception>
     public TlsCertificate(string certificate, string key, bool offersHttp2, TlsProfile? profile = null)
     {
-        CertificateFile = certificate;
-        KeyFile = key;
         Identity = new ServerIdentity(certificate, key, profile);
         OffersHttp2 = offersHttp2;
     }

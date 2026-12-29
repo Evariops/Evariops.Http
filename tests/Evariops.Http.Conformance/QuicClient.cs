@@ -50,7 +50,7 @@ internal sealed class QuicClient : IDisposable
         PacketHeader.WriteLong(first, PacketKind.Initial, s_firstDestination, Name, 4);
         (first[^1], first[7 + 8 + Name.Length + 1], first[7 + 8 + Name.Length + 2]) = (0, 0x40, 0x20);
         Assert.True(PacketHeader.TryRead(first, 8, out PacketHeader header));
-        Link = new QuicLink(new TlsOffer([identity.Server], ["h3"u8.ToArray()]), header, s_server, new byte[16], limits ?? Limits, Now, () => Wakes++);
+        Link = new QuicLink(new TlsOffer([identity.Server], ["h3"u8.ToArray()]), header, s_server, new byte[16], limits ?? Limits, default, Now, () => Wakes++);
     }
 
     public TlsClient Tls { get; }

@@ -18,8 +18,10 @@ internal sealed class TlsOffer
 
     public byte[][] Protocols { get; }
 
+    /// <param name="certificates">Who the server is.</param>
+    /// <param name="protocol">The one protocol above, or null: the versions of HTTP that the certificates offer.</param>
     /// <exception cref="ArgumentException">There is none, two are of one profile, or they do not offer the same versions of HTTP.</exception>
-    public static TlsOffer Of(IReadOnlyList<TlsCertificate> certificates)
+    public static TlsOffer Of(IReadOnlyList<TlsCertificate> certificates, byte[]? protocol = null)
     {
         ArgumentNullException.ThrowIfNull(certificates);
         foreach (TlsCertificate one in certificates)
@@ -28,12 +30,15 @@ internal sealed class TlsOffer
             throw new ArgumentException("TLS takes a certificate.", nameof(certificates));
         if (certificates.DistinctBy(static c => c.Profile).Count() != certificates.Count)
             throw new ArgumentException("An endpoint has one certificate for each profile.", nameof(certificates));
+        ServerIdentity[] identities = [.. certificates.Select(static c => c.Identity)];
+        if (protocol is not null)
+            return new TlsOffer(identities, [protocol]);
         if (certificates.DistinctBy(static c => c.OffersHttp2).Count() != 1)
             throw new ArgumentException("The certificates of an endpoint offer the same versions of HTTP.", nameof(certificates));
-        return new TlsOffer([.. certificates.Select(static c => c.Identity)], certificates[0].OffersHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()]);
+        return new TlsOffer(identities, certificates[0].OffersHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()]);
     }
 
-    /// <summary>Whether connections of TCP can agree on all of it here.</summary>
+    /// <summary>Whether connections can agree on all of it here.</summary>
     /// <exception cref="PlatformNotSupportedException">They cannot.</exception>
     public void ThrowUnlessSupported()
     {

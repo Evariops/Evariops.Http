@@ -1,0 +1,3 @@
+#nullable enable
+Evariops.Http.HttpServerExtensions
+static Evariops.Http.HttpServerExtensions.ListenHttp3(this Evariops.Http.HttpServer! server, System.Net.IPEndPoint! address, params Evariops.Http.Tls.TlsCertificate![]! tls) -> Evariops.Http.HttpServer!

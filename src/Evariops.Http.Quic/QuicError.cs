@@ -5,6 +5,7 @@ internal enum QuicError
 {
     None = 0x00,
     Internal = 0x01,
+    Refused = 0x02,
     FlowControl = 0x03,
     StreamLimit = 0x04,
     StreamState = 0x05,

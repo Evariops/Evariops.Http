@@ -19,7 +19,10 @@ public sealed class HttpServerOptions
     /// <summary>How long the requests that run have to end once the server stops: 30 seconds by default. What is left is cut then.</summary>
     public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>The connections that the kernel keeps until they are accepted, for each endpoint: 512 by default.</summary>
+    /// <summary>
+    /// The connections that the kernel keeps until they are accepted, for each endpoint: 512 by default. For HTTP/3, the handshakes under way from which on a client has to show
+    /// that it is at its address before the server does anything for it.
+    /// </summary>
     public int Backlog { get; init; } = 512;
 
     /// <summary>

@@ -1,0 +1,26 @@
+# Evariops.Http.Quic
+
+HTTP/3 for [Evariops.Http](https://github.com/Evariops/Evariops.Http): QUIC in C#, without a native library.
+
+```csharp
+var address = new IPEndPoint(IPAddress.IPv6Any, 443);
+var strict = new TlsCertificate("strict.crt", "strict.key", offersHttp2: true);
+var web = new TlsCertificate("web.crt", "web.key", offersHttp2: true, TlsProfile.Web);
+
+await using HttpServer server = new HttpServer(router)
+    .Listen(address, strict, web)
+    .ListenHttp3(address, strict, web); // the same port, of UDP
+await server.RunAsync();
+```
+
+Handlers are those of the other versions of HTTP, and so are the profiles of TLS: post-quantum, always. A client that has neither profile is refused, and
+.NET's own is one of them: `HttpClient` offers no post-quantum key exchange over HTTP/3.
+
+Browsers come to it once a response over TLS has told them where it is, by a field that your handlers add: `alt-svc: h3=":443"`.
+
+On a host that has several addresses, listen to the one that clients use, and not to "any": answers leave from the address that the system chooses.
+
+The kernel gives a socket as much memory as `net.core.rmem_max` and `net.core.wmem_max` say, and the server asks for 4 MB. The defaults of many
+distributions are less, and lose datagrams when many come at once.
+
+Requirements: those of Evariops.Http.

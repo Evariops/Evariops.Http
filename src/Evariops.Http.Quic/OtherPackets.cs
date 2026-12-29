@@ -34,6 +34,22 @@ internal static class OtherPackets
         return length + Tag;
     }
 
+    /// <summary>To a client that is not served, though nothing is wrong with what it sent (RFC 9000, 10.2.3 and 20.1). Gives its length.</summary>
+    public static int WriteRefusal(Span<byte> to, in PacketHeader received)
+    {
+        const int NumberLength = 4;
+        int numberAt = PacketHeader.WriteLong(to, PacketKind.Initial, received.Source, received.Destination, NumberLength);
+        var writer = new FrameWriter(to[(numberAt + NumberLength)..^PayloadKey.Tag]);
+        writer.Byte(FrameType.Close);
+        writer.Number((long)QuicError.Refused);
+        writer.Number(FrameType.Padding); // no frame in particular
+        writer.Number(0);
+        int length = numberAt + NumberLength + writer.Length + PayloadKey.Tag;
+        using PacketKeys keys = PacketKeys.OfInitial(received.Destination);
+        keys.Seal(to[..length], numberAt, NumberLength, number: 0);
+        return length;
+    }
+
     [ThreadStatic]
     private static AesGcm? t_retry; // it serves one thread at a time
 

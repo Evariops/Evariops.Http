@@ -17,11 +17,13 @@ Router router = new Router()
     })
     .Map(Verb.Get, "/files/", StaticFiles.Of("/srv/www"));
 
+var strict = new TlsCertificate("strict.crt", "strict.key", offersHttp2: true);         // ML-KEM and ML-DSA, for who has them
+var web = new TlsCertificate("web.crt", "web.key", offersHttp2: true, TlsProfile.Web);  // and for browsers
+
 await using HttpServer server = new HttpServer(router)
     .Listen(new IPEndPoint(IPAddress.IPv6Any, 8080))
-    .Listen(new IPEndPoint(IPAddress.IPv6Any, 8443),
-        new TlsCertificate("strict.crt", "strict.key", offersHttp2: true),                // ML-KEM and ML-DSA, for who has them
-        new TlsCertificate("web.crt", "web.key", offersHttp2: true, TlsProfile.Web));     // and for browsers
+    .Listen(new IPEndPoint(IPAddress.IPv6Any, 8443), strict, web)
+    .ListenHttp3(new IPEndPoint(IPAddress.IPv6Any, 8443), strict, web); // over UDP, from Evariops.Http.Quic
 await server.RunAsync(); // until Ctrl+C or SIGTERM, then the requests that run are answered
 ```
 
@@ -40,8 +42,6 @@ dotnet build Evariops.Http.slnx -c Release
 dotnet test --solution Evariops.Http.slnx -c Release
 dotnet run --project samples/WebServer -c Release -- /srv/www
 ```
-
-HTTP/3 needs libmsquic, from the packages of Microsoft for your distribution. Its tests over a true QUIC are skipped without it; those of its engine are not.
 
 ## License
 

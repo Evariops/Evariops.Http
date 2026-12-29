@@ -1,6 +1,7 @@
 # Evariops.Http
 
-A small and very fast HTTP server for .NET, without ASP.NET Core: HTTP/1.1, HTTP/2, HTTP/3, WebSockets and TLS, with static files and compression.
+A small and very fast HTTP server for .NET, without ASP.NET Core: HTTP/1.1, HTTP/2, WebSockets and TLS, with static files and compression; and
+HTTP/3, by `Evariops.Http.Quic`.
 
 ```csharp
 Router router = new Router().Map(Verb.Get, "/hello", static exchange =>
@@ -59,16 +60,12 @@ certificate, as long as the process is the same. `IsSupported` tells whether a p
 
 ## HTTP/3
 
+It is of a library beside this one, `Evariops.Http.Quic`, which has QUIC in C#:
+
 ```csharp
-var tls = new TlsCertificate("server.crt", "server.key", offersHttp2: true, TlsProfile.Web);
-var address = new IPEndPoint(IPAddress.IPv6Any, 443);
-server.Listen(address, tls);
-if (HttpServer.IsHttp3Supported)
-    server.ListenHttp3(address, tls); // the same port, of UDP
+server.Listen(address, strict, web).ListenHttp3(address, strict, web); // the same port, of UDP
 ```
 
-It takes .NET's QUIC, and that a native library, libmsquic, which the packages of Microsoft have for most distributions; the images of .NET do not have it.
-Its TLS is libmsquic's for now: it agrees on more than the profile has, and is refused a certificate of the strict one.
 Browsers come to it once a response over TLS has told them where it is, by a field that your handlers add: `alt-svc: h3=":443"`.
 
 ## Stopping
@@ -76,4 +73,4 @@ Browsers come to it once a response over TLS has told them where it is, by a fie
 `RunAsync` stops on Ctrl+C or SIGTERM; `StopAsync` does the same on demand. Nothing more is accepted, the connections that wait for a request
 end, and the requests that run are answered. What still runs after `HttpServerOptions.StopTimeout`, 30 seconds by default, is cut.
 
-Requirements: Linux, 6.1 or later for io_uring; .NET 10 or 11; OpenSSL 3.5 for TLS; libmsquic for HTTP/3.
+Requirements: Linux, 6.1 or later for io_uring; .NET 10 or 11; OpenSSL 3.5 for TLS.

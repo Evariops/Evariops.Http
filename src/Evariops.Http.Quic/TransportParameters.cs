@@ -108,16 +108,19 @@ internal sealed class TransportParameters
     private static QuicException Wrong(string what) => new(QuicError.TransportParameter, $"A parameter of the transport is {what}.");
 
     /// <summary>What the server gives a client from the start, and what it names itself.</summary>
-    /// <param name="firstDestination">How the client first named the server.</param>
+    /// <param name="firstDestination">How the client first named the server, before anything else.</param>
+    /// <param name="retrySource">How the server named itself when it asked the client to begin again, or nothing: it did not.</param>
     /// <param name="source">How the server names itself.</param>
     /// <param name="resetToken">What ends a connection by that name when the server has forgotten it.</param>
     /// <param name="limits">What a client may do.</param>
-    public static byte[] Write(ReadOnlySpan<byte> firstDestination, ReadOnlySpan<byte> source, ReadOnlySpan<byte> resetToken, in QuicLimits limits)
+    public static byte[] Write(ReadOnlySpan<byte> firstDestination, ReadOnlySpan<byte> retrySource, ReadOnlySpan<byte> source, ReadOnlySpan<byte> resetToken, in QuicLimits limits)
     {
         var bytes = new byte[200];
         var writer = new FrameWriter(bytes);
         Add(ref writer, OriginalDestination, firstDestination);
         Add(ref writer, FirstSource, source);
+        if (!retrySource.IsEmpty)
+            Add(ref writer, RetrySource, retrySource);
         Add(ref writer, ResetToken, resetToken);
         Add(ref writer, IdleTimeout, limits.IdleTimeout);
         Add(ref writer, Data, limits.ConnectionWindow);

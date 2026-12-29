@@ -1,34 +1,30 @@
 using System.Buffers;
 using System.Net;
-using System.Net.Quic;
-using System.Net.Security;
-using System.Text;
+using System.Net.Sockets;
 using Evariops.Http.Tests.Http3;
+using Evariops.Http.Tests.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
 using Evariops.Http.WebSockets;
-using Grpc.Core;
-using Grpc.Net.Client;
 using static Evariops.Http.Tests.Http3.Http3Client;
 
 namespace Evariops.Http.Tests.Server;
 
-/// <summary>HTTP/3 over a true QUIC, asked by .NET's own client. They need libmsquic, and are skipped where it is not installed.</summary>
+/// <summary>HTTP/3 over the network, from a socket to a handler and back, asked by the QUIC of OpenSSL.</summary>
 public sealed class Http3Tests : IAsyncDisposable
 {
     private static readonly byte[] s_large = [.. Enumerable.Range(0, 5_000_000).Select(static i => (byte)(i * 31 >> 3))];
 
     private readonly TaskCompletionSource _began = new(TaskCreationOptions.RunContinuationsAsynchronously), _goesOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _failed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TestIdentity _identity = new(TlsProfile.Web);
-    private readonly TlsCertificate _tls;
-    private readonly HttpServer _server;
+    private readonly TestIdentity _strict = new(), _web = new(TlsProfile.Web);
+    private readonly List<OpenSslQuic> _clients = [];
+    private readonly Router _router;
+    private HttpServer _server;
 
     public Http3Tests()
     {
-        _tls = _identity.ToCertificate();
-        var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(new Router()
+        _router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {
                 exchange.Respond("text/plain"u8, "hello"u8);
@@ -80,13 +76,17 @@ public sealed class Http3Tests : IAsyncDisposable
                         socket.Write(kind, message);
                 }
                 while (await socket.WaitAsync());
-            })).Listen(any).ListenHttp3(any, _tls);
+            });
+        _server = new HttpServer(_router);
     }
 
     public async ValueTask DisposeAsync()
     {
+        foreach (OpenSslQuic client in _clients)
+            await client.DisposeAsync();
         await _server.DisposeAsync();
-        _identity.Dispose();
+        _strict.Dispose();
+        _web.Dispose();
     }
 
     /// <summary>What it gets goes back, as it comes; and what a client of gRPC wants behind it.</summary>
@@ -101,103 +101,116 @@ public sealed class Http3Tests : IAsyncDisposable
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
-    /// <summary>Starts the server, where it can.</summary>
-    private string Start()
+    /// <summary>The certificates that can be had here: that of browsers needs .NET 11.</summary>
+    private TlsCertificate[] Certificates => TlsProfile.Web.IsSupported ? [_strict.ToCertificate(), _web.ToCertificate()] : [_strict.ToCertificate()];
+
+    private void Start(HttpServerOptions? options = null)
     {
-        Assert.SkipUnless(HttpServer.IsHttp3Supported, "libmsquic is not installed here.");
+        _server = new HttpServer(_router, options).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Certificates);
         _server.Start();
-        return $"https://127.0.0.1:{_server.Addresses[1].Port}";
     }
 
-    private static HttpClient Client()
+    /// <summary>A client of one profile or the other, that says of itself what it has to.</summary>
+    private async Task<OpenSslQuic> ConnectAsync(bool isStrict = true, IPEndPoint? address = null)
     {
-        var handler = new SocketsHttpHandler();
-        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
-        return new HttpClient(handler) { DefaultRequestVersion = HttpVersion.Version30, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact, Timeout = TimeSpan.FromSeconds(20) };
+        Assert.SkipUnless(isStrict || TlsProfile.Web.IsSupported, "The cryptography below has not all of the profile.");
+        OpenSslQuic client = await OpenSslQuic.ConnectAsync(address ?? _server.Addresses[0], isStrict ? _strict.CertificateFile : _web.CertificateFile, isStrict ? "MLKEM1024" : "X25519MLKEM768");
+        lock (_clients)
+            _clients.Add(client);
+        OpenSslQuic.Stream control = await client.OpenAsync(isBidirectional: false);
+        await control.WriteAsync((byte[])[0, .. Frame(Settings)]);
+        return client;
+    }
+
+    /// <summary>Asks, and gives the whole response.</summary>
+    private static async Task<(int Status, byte[] Body)> AskAsync(OpenSslQuic client, string path, byte[]? body = null)
+    {
+        using OpenSslQuic.Stream stream = await client.OpenAsync();
+        Task<byte[]> answer = stream.ReadAllAsync();
+        try
+        {
+            await stream.WriteAsync(Block(Request(body is null ? "GET" : "POST", path)), ends: body is null);
+            if (body is not null)
+                await stream.WriteAsync(Frame(Data, body), ends: true);
+        }
+        catch (IOException)
+        {
+            // The server wants no more of it, and says why
+        }
+
+        List<(long Type, byte[] Payload)> frames = Read(await answer);
+        return (StatusOf(frames[0].Payload), BodyOf(frames));
+    }
+
+    private static async Task AssertHelloAsync(OpenSslQuic client)
+    {
+        (int status, byte[] body) = await AskAsync(client, "/hello");
+        Assert.Equal((200, "hello"), (status, System.Text.Encoding.ASCII.GetString(body)));
     }
 
     private static void AssertIsLarge(byte[] body) => Assert.True(s_large.AsSpan().SequenceEqual(body));
 
-    /// <summary>A client that does what the test wants, and nothing of its own.</summary>
-    private async Task<QuicConnection> ConnectAsync() => await QuicConnection.ConnectAsync(new QuicClientConnectionOptions
+    // ---- Requests ----------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Requests_are_served_over_one_connection(bool isStrict)
     {
-        RemoteEndPoint = _server.Addresses[1],
-        DefaultCloseErrorCode = 0x100,
-        DefaultStreamErrorCode = 0x10C,
-        MaxInboundUnidirectionalStreams = 3,
-        ClientAuthenticationOptions = new SslClientAuthenticationOptions { ApplicationProtocols = [SslApplicationProtocol.Http3], RemoteCertificateValidationCallback = static (_, _, _, _) => true },
-    }, Cancelled);
-
-    // ---- Requests ------------------------------------------------------------------------------------------------
-
-    [Fact]
-    public async Task A_request_is_served()
-    {
-        string origin = Start();
-        using HttpClient client = Client();
-        for (int i = 0; i < 3; i++)
-        {
-            using HttpResponseMessage response = await client.GetAsync($"{origin}/hello", Cancelled);
-            Assert.Equal((HttpVersion.Version30, HttpStatusCode.OK), (response.Version, response.StatusCode));
-            Assert.Equal("text/plain", response.Content.Headers.ContentType!.MediaType);
-            Assert.Equal(5, response.Content.Headers.ContentLength);
-            Assert.InRange(response.Headers.Date!.Value, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1));
-            Assert.Equal("hello", await response.Content.ReadAsStringAsync(Cancelled));
-        }
-
-        using HttpResponseMessage none = await client.GetAsync($"{origin}/nowhere", Cancelled);
-        Assert.Equal(HttpStatusCode.NotFound, none.StatusCode);
-        using HttpResponseMessage head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, $"{origin}/large") { Version = HttpVersion.Version30, VersionPolicy = HttpVersionPolicy.RequestVersionExact }, Cancelled);
-        Assert.Equal(s_large.Length, head.Content.Headers.ContentLength);
+        Start();
+        OpenSslQuic client = await ConnectAsync(isStrict);
+        for (int i = 0; i < 20; i++)
+            await AssertHelloAsync(client);
+        Assert.Equal(404, (await AskAsync(client, "/nowhere")).Status);
         Assert.Equal(1, _server.ConnectionCount);
     }
 
     [Fact]
     public async Task Large_bodies_go_both_ways()
     {
-        string origin = Start();
-        using HttpClient client = Client();
-        AssertIsLarge(await client.GetByteArrayAsync($"{origin}/large", Cancelled));
-        using HttpResponseMessage response = await client.PostAsync($"{origin}/whole", new ByteArrayContent(s_large), Cancelled);
-        AssertIsLarge(await response.Content.ReadAsByteArrayAsync(Cancelled));
+        Start();
+        OpenSslQuic client = await ConnectAsync();
+        AssertIsLarge((await AskAsync(client, "/large")).Body);
+        AssertIsLarge((await AskAsync(client, "/whole", s_large)).Body);
     }
 
     /// <summary>More than a connection has streams: each that ends makes room for another.</summary>
     [Fact]
     public async Task Many_requests_are_served_at_once()
     {
-        string origin = Start();
-        using HttpClient client = Client();
-        string[] answers = await Task.WhenAll(Enumerable.Range(0, 2000).Select(_ => client.GetStringAsync($"{origin}/hello", Cancelled)));
-        Assert.All(answers, static a => Assert.Equal("hello", a));
-        await Task.WhenAll(Enumerable.Range(0, 40).Select(async _ =>
-        {
-            using HttpClient another = Client();
-            Assert.Equal("hello", await another.GetStringAsync($"{origin}/hello", Cancelled));
-        }));
+        Start();
+        OpenSslQuic client = await ConnectAsync();
+        await Task.WhenAll(Enumerable.Range(0, 2000).Select(_ => AssertHelloAsync(client)));
+        await Task.WhenAll(Enumerable.Range(0, 40).Select(async _ => await AssertHelloAsync(await ConnectAsync())));
+        Assert.Equal(41, _server.ConnectionCount);
     }
 
     [Fact]
     public async Task A_client_whose_body_is_refused_reads_why()
     {
-        string origin = Start();
-        using HttpClient client = Client();
-        using HttpResponseMessage response = await client.PostAsync($"{origin}/ignores", new ByteArrayContent(s_large), Cancelled);
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        Assert.Equal("no thanks", await response.Content.ReadAsStringAsync(Cancelled));
-        Assert.Equal("hello", await client.GetStringAsync($"{origin}/hello", Cancelled)); // over the same connection
+        Start();
+        OpenSslQuic client = await ConnectAsync();
+        (int status, byte[] body) = await AskAsync(client, "/ignores", s_large);
+        Assert.Equal(403, status);
+        Assert.Equal("no thanks"u8.ToArray(), body);
+        await AssertHelloAsync(client);
         Assert.Equal(1, _server.ConnectionCount);
     }
 
     [Fact]
     public async Task A_client_that_wants_no_more_of_a_response_ends_its_request_alone()
     {
-        string origin = Start();
-        using HttpClient client = Client();
-        using (HttpResponseMessage response = await client.GetAsync($"{origin}/endless", HttpCompletionOption.ResponseHeadersRead, Cancelled))
-            await (await response.Content.ReadAsStreamAsync(Cancelled)).ReadExactlyAsync(new byte[100_000], Cancelled);
+        Start();
+        OpenSslQuic client = await ConnectAsync();
+        using (OpenSslQuic.Stream stream = await client.OpenAsync())
+        {
+            await stream.WriteAsync(Get("/endless"), ends: true);
+            for (int count = 0; count < 100_000;)
+                count += await stream.ReadAsync(new byte[10_000]);
+        }
+
         Assert.IsAssignableFrom<IOException>(await _failed.Task.WaitAsync(TimeSpan.FromSeconds(10), Cancelled));
-        Assert.Equal("hello", await client.GetStringAsync($"{origin}/hello", Cancelled));
+        await AssertHelloAsync(client);
         Assert.Equal(1, _server.ConnectionCount);
     }
 
@@ -205,15 +218,12 @@ public sealed class Http3Tests : IAsyncDisposable
     public async Task A_client_that_leaves_ends_its_requests_and_its_connection()
     {
         Start();
-        await using (QuicConnection connection = await ConnectAsync())
-        {
-            await using QuicStream stream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, Cancelled);
-            await stream.WriteAsync(Get("/endless"), completeWrites: true, Cancelled);
-            await stream.ReadExactlyAsync(new byte[100_000], Cancelled);
-            Assert.Equal(1, _server.ConnectionCount);
-            await connection.CloseAsync(0x100, Cancelled);
-        }
-
+        OpenSslQuic client = await ConnectAsync();
+        OpenSslQuic.Stream stream = await client.OpenAsync();
+        await stream.WriteAsync(Get("/endless"), ends: true);
+        Assert.NotEqual(0, await stream.ReadAsync(new byte[10_000]));
+        Assert.Equal(1, _server.ConnectionCount);
+        client.Close(0x100);
         Assert.IsAssignableFrom<IOException>(await _failed.Task.WaitAsync(TimeSpan.FromSeconds(10), Cancelled));
         for (int i = 0; i < 500 && _server.ConnectionCount > 0; i++)
             await Task.Delay(10, Cancelled);
@@ -224,108 +234,184 @@ public sealed class Http3Tests : IAsyncDisposable
     [Fact]
     public async Task Every_version_is_served_on_one_port()
     {
-        Assert.SkipUnless(HttpServer.IsHttp3Supported, "libmsquic is not installed here.");
-        Assert.SkipUnless(_tls.Profile.IsSupported, "The cryptography below has not all of the profile.");
-        var router = new Router().Map(Verb.Get, "/", static exchange =>
-        {
-            exchange.Respond("text/plain"u8, "root"u8);
-            return default;
-        });
         var address = new IPEndPoint(IPAddress.IPv6Any, 0);
-        await using (HttpServer first = new HttpServer(router).Listen(address))
+        await using (HttpServer first = new HttpServer(_router).Listen(address, Certificates))
         {
             first.Start();
             address = new IPEndPoint(IPAddress.IPv6Any, first.Addresses[0].Port); // which is free once it has stopped
         }
 
-        await using HttpServer server = new HttpServer(router).Listen(address, _tls).ListenHttp3(address, _tls);
-        server.Start();
-        using HttpClient client = Client();
-        foreach (string host in (string[])["127.0.0.1", "[::1]"])
+        _server = new HttpServer(_router).Listen(address, Certificates).ListenHttp3(address, Certificates);
+        _server.Start();
+        foreach (IPAddress host in (IPAddress[])[IPAddress.Loopback, IPAddress.IPv6Loopback])
         {
-            foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20, HttpVersion.Version30])
+            var there = new IPEndPoint(host, address.Port);
+            foreach (string protocol in (string[])["http/1.1", "h2"])
             {
-                using HttpResponseMessage response = await client.SendAsync(new HttpRequestMessage(HttpMethod.Get, $"https://{host}:{address.Port}/") { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact }, Cancelled);
-                Assert.Equal((version, "root"), (response.Version, await response.Content.ReadAsStringAsync(Cancelled)));
+                using var client = new HttpClient(OpenSslStream.Handler(there, _strict.CertificateFile, protocol));
+                var request = new HttpRequestMessage(HttpMethod.Get, "http://localhost/hello") { Version = protocol == "h2" ? HttpVersion.Version20 : HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
+                using HttpResponseMessage response = await client.SendAsync(request, Cancelled);
+                Assert.Equal((request.Version, "hello"), (response.Version, await response.Content.ReadAsStringAsync(Cancelled)));
             }
+
+            await AssertHelloAsync(await ConnectAsync(address: there));
         }
     }
 
-    // ---- gRPC ----------------------------------------------------------------------------------------------------
-
+    /// <summary>Both ends speak in turns, and the server says at the end how it went: that is what gRPC is made of.</summary>
     [Fact]
-    public async Task Calls_of_gRPC_go_through()
+    public async Task Both_ends_speak_in_turns()
     {
-        Marshaller<string> text = Marshallers.Create(Encoding.UTF8.GetBytes, Encoding.UTF8.GetString);
-        string origin = Start();
-        using HttpClient client = Client();
-        using GrpcChannel channel = GrpcChannel.ForAddress(origin, new GrpcChannelOptions { HttpClient = client, HttpVersion = HttpVersion.Version30, HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact });
-        var options = new CallOptions(deadline: DateTime.UtcNow.AddSeconds(20), cancellationToken: Cancelled);
-        using (AsyncUnaryCall<string> call = channel.CreateCallInvoker().AsyncUnaryCall(new Method<string, string>(MethodType.Unary, "test.Echo", "One", text, text), null, options, "hello"))
-        {
-            Assert.Equal("hello", await call);
-            Assert.Equal(StatusCode.OK, call.GetStatus().StatusCode);
-        }
-
-        using AsyncDuplexStreamingCall<string, string> both = channel.CreateCallInvoker().AsyncDuplexStreamingCall(new Method<string, string>(MethodType.DuplexStreaming, "test.Echo", "Both", text, text), null, options);
+        Start();
+        OpenSslQuic client = await ConnectAsync();
+        using OpenSslQuic.Stream stream = await client.OpenAsync();
+        await stream.WriteAsync(Block([.. Request("POST", "/test.Echo/Both"), Literal("content-type", "application/grpc"), Literal("te", "trailers")]));
+        var got = new List<byte>();
+        var piece = new byte[1000];
         for (int i = 0; i < 50; i++)
         {
-            await both.RequestStream.WriteAsync($"message {i}", Cancelled);
-            Assert.True(await both.ResponseStream.MoveNext(Cancelled));
-            Assert.Equal($"message {i}", both.ResponseStream.Current);
+            await stream.WriteAsync(Frame(Data, 0, 0, 0, 0, 1, (byte)i));
+            while (BodyOf(Read([.. got])).Length < 6 * (i + 1))
+                got.AddRange(piece[..await stream.ReadAsync(piece)]);
+            Assert.Equal([0, 0, 0, 0, 1, (byte)i], BodyOf(Read([.. got]))[^6..]);
         }
 
-        await both.RequestStream.CompleteAsync();
-        Assert.False(await both.ResponseStream.MoveNext(Cancelled));
-        Assert.Equal(StatusCode.OK, both.GetStatus().StatusCode);
+        await stream.WriteAsync(default, ends: true);
+        got.AddRange(await stream.ReadAllAsync());
+        List<(long Type, byte[] Payload)> frames = Read([.. got]);
+        Assert.Equal([Headers, Headers], frames.Where(static f => f.Type != Data).Select(static f => f.Type));
+        Assert.True(frames[^1].Payload.AsSpan().IndexOf("grpc-status"u8) >= 0);
+    }
+
+    // ---- Who may connect --------------------------------------------------------------------------------------------------
+
+    /// <summary>X25519 alone is no profile, and there is no third one.</summary>
+    [Theory]
+    [InlineData("X25519", "h3")]
+    [InlineData("P-384", "h3")]
+    [InlineData("MLKEM1024", "h2")]
+    public async Task A_client_of_no_profile_is_refused(string groups, string protocol)
+    {
+        Start();
+        await Assert.ThrowsAsync<IOException>(() => OpenSslQuic.ConnectAsync(_server.Addresses[0], _strict.CertificateFile, groups, protocol));
+        await AssertHelloAsync(await ConnectAsync());
+        Assert.Equal(1, _server.ConnectionCount);
+    }
+
+    [Fact]
+    public async Task One_connection_too_many_is_refused()
+    {
+        Start(new HttpServerOptions { MaxConnections = 2 });
+        OpenSslQuic first = await ConnectAsync();
+        await AssertHelloAsync(first);
+        await AssertHelloAsync(await ConnectAsync());
+        OpenSslQuic third = await OpenSslQuic.ConnectAsync(_server.Addresses[0], _strict.CertificateFile);
+        Assert.Equal(0x107, await third.ClosedAsync());
+        await third.DisposeAsync();
+        first.Close(0x100);
+        for (int i = 0; i < 500 && _server.ConnectionCount > 1; i++)
+            await Task.Delay(10, Cancelled);
+        await AssertHelloAsync(await ConnectAsync());
+    }
+
+    /// <summary>All the sockets of an endpoint share its port, and nobody else does: he would have a part of its clients.</summary>
+    [Fact]
+    public async Task A_port_is_of_one_endpoint()
+    {
+        Start();
+        await using HttpServer second = new HttpServer(_router).ListenHttp3(_server.Addresses[0], Certificates);
+        Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(second.Start).SocketErrorCode);
+        Assert.Empty(second.Addresses);
+        await AssertHelloAsync(await ConnectAsync());
+    }
+
+    [Fact]
+    public void An_endpoint_has_one_certificate_for_each_profile()
+    {
+        Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0)));
+        Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), _strict.ToCertificate(), _strict.ToCertificate()));
+        Assert.Throws<ArgumentNullException>(() => _server.ListenHttp3(null!, _strict.ToCertificate()));
+        _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), _strict.ToCertificate(offersHttp2: true), _web.ToCertificate(offersHttp2: false)); // which is not said here
     }
 
     // ---- Stopping --------------------------------------------------------------------------------------------------
+
+    /// <summary>What the server says of the connection, up to where it says that it goes away.</summary>
+    private static async Task GoAwayAsync(OpenSslQuic client)
+    {
+        OpenSslQuic.Stream control = await client.AcceptAsync();
+        var got = new List<byte>();
+        var piece = new byte[1000];
+        while (got.Count == 0 || Read([.. got.Skip(1)]).All(static f => f.Type != GoAway))
+            got.AddRange(piece[..await control.ReadAsync(piece)]);
+    }
 
     /// <summary>To its last byte, however large: the connection does not end on what still leaves.</summary>
     [Fact]
     public async Task A_request_that_runs_is_answered_before_the_server_stops()
     {
-        string origin = Start();
-        using HttpClient client = Client();
-        Task<byte[]> answer = client.GetByteArrayAsync($"{origin}/waits", Cancelled);
+        Start();
+        OpenSslQuic client = await ConnectAsync();
+        Task<(int Status, byte[] Body)> answer = AskAsync(client, "/waits");
         await _began.Task.WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
         Task stopped = _server.StopAsync(Cancelled);
-        await Task.Delay(200, Cancelled);
+        await GoAwayAsync(client);
         Assert.False(stopped.IsCompleted);
+
+        // Nobody else comes in, and is told so at once
+        Assert.Contains("(2)", (await Assert.ThrowsAsync<IOException>(() => OpenSslQuic.ConnectAsync(_server.Addresses[0], _strict.CertificateFile))).Message);
         _goesOn.SetResult();
-        AssertIsLarge(await answer);
+        AssertIsLarge((await answer).Body);
+        client.Close(0x100);
         await stopped.WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
     }
 
     [Fact]
     public async Task A_connection_that_waits_does_not_hold_the_server()
     {
-        string origin = Start();
-        using HttpClient client = Client();
-        Assert.Equal("hello", await client.GetStringAsync($"{origin}/hello", Cancelled));
-        await _server.StopAsync(Cancelled).WaitAsync(TimeSpan.FromSeconds(5), Cancelled);
+        Start();
+        OpenSslQuic client = await ConnectAsync();
+        await AssertHelloAsync(client);
+        IPEndPoint address = _server.Addresses[0];
+        Task stopped = _server.StopAsync(Cancelled);
+        await GoAwayAsync(client);
+        client.Close(0x100);
+        await stopped.WaitAsync(TimeSpan.FromSeconds(5), Cancelled);
         Assert.Equal(0, _server.ConnectionCount);
+        using var socket = new Socket(SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(address); // the port is free
     }
 
-    // ---- WebSockets, which .NET's client does not have over HTTP/3 ----------------------------------------------------
+    /// <summary>What still runs when nobody waits any more is cut, and its client is told.</summary>
+    [Fact]
+    public async Task A_server_that_is_disposed_cuts_what_runs()
+    {
+        Start();
+        OpenSslQuic client = await ConnectAsync();
+        OpenSslQuic.Stream stream = await client.OpenAsync();
+        await stream.WriteAsync(Get("/endless"), ends: true);
+        Assert.NotEqual(0, await stream.ReadAsync(new byte[1000]));
+        await _server.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancelled);
+        Assert.IsAssignableFrom<IOException>(await _failed.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancelled));
+        Assert.Equal(0x102, await client.ClosedAsync());
+    }
+
+    // ---- WebSockets ----------------------------------------------------------------------------------------------------
 
     [Fact]
     public async Task A_WebSocket_is_told_that_the_server_stops()
     {
         Start();
-        await using QuicConnection connection = await ConnectAsync();
-        await using QuicStream control = await connection.OpenOutboundStreamAsync(QuicStreamType.Unidirectional, Cancelled);
-        await control.WriteAsync(new byte[] { 0, 4, 0 }, Cancelled);
-        await using QuicStream stream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, Cancelled);
-        await stream.WriteAsync(Block(Literal(":method", "CONNECT"), Literal(":protocol", "websocket"), Literal(":scheme", "https"), Literal(":authority", "a"), Literal(":path", "/ws"), Literal("sec-websocket-version", "13")), Cancelled);
+        OpenSslQuic client = await ConnectAsync();
+        OpenSslQuic.Stream stream = await client.OpenAsync();
+        await stream.WriteAsync(Block(Literal(":method", "CONNECT"), Literal(":protocol", "websocket"), Literal(":scheme", "https"), Literal(":authority", "a"), Literal(":path", "/ws"), Literal("sec-websocket-version", "13")));
         var got = new List<byte>();
         async Task<byte[]> BodyAsync(int length) // the bodies that came up to now, once there are so many bytes
         {
             var piece = new byte[4096];
             while (BodyOf(Read([.. got])).Length < length)
             {
-                int count = await stream.ReadAsync(piece, Cancelled).AsTask().WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
+                int count = await stream.ReadAsync(piece);
                 Assert.NotEqual(0, count);
                 got.AddRange(piece[..count]);
             }
@@ -335,33 +421,13 @@ public sealed class Http3Tests : IAsyncDisposable
 
         for (int i = 1; i <= 20; i++)
         {
-            await stream.WriteAsync(Frame(Data, 0x81, 0x85, 0, 0, 0, 0, (byte)'h', (byte)'e', (byte)'l', (byte)'l', (byte)'o'), Cancelled);
+            await stream.WriteAsync(Frame(Data, 0x81, 0x85, 0, 0, 0, 0, (byte)'h', (byte)'e', (byte)'l', (byte)'l', (byte)'o'));
             Assert.Equal([0x81, 5, .. "hello"u8], (await BodyAsync(7 * i))[^7..]);
         }
 
         Task stopped = _server.StopAsync(Cancelled);
         Assert.Equal([0x88, 2, 0x03, 0xE9], (await BodyAsync(144))[^4..]);
-        stream.CompleteWrites();
-        await connection.CloseAsync(0x100, Cancelled); // as a client does that was told that the server goes away
+        client.Close(0x100); // as a client does that was told that the server goes away
         await stopped.WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
-    }
-
-    // ---- Where there is no QUIC ------------------------------------------------------------------------------------
-
-    /// <summary>The server says why, and listens to none of its other addresses.</summary>
-    [Fact]
-    public void Without_its_library_the_server_does_not_start()
-    {
-        Assert.SkipWhen(HttpServer.IsHttp3Supported, "libmsquic is installed here.");
-        Assert.Contains("libmsquic", Assert.Throws<PlatformNotSupportedException>(_server.Start).Message);
-        Assert.Empty(_server.Addresses);
-    }
-
-    /// <summary>What does its TLS for now would agree on X25519 with a client: a server that is told to be strict does not do so behind one's back.</summary>
-    [Fact]
-    public void It_is_not_for_a_certificate_of_the_strict_profile()
-    {
-        using var strict = new TestIdentity();
-        Assert.Throws<NotSupportedException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), strict.ToCertificate()));
     }
 }

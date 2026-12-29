@@ -32,7 +32,6 @@ Evariops.Http.HttpServer.HttpServer(Evariops.Http.Router! router, Evariops.Http.
 Evariops.Http.HttpServer.IsOnRings.get -> bool
 Evariops.Http.HttpServer.Listen(System.Net.IPEndPoint! address, params Evariops.Http.Tls.TlsCertificate![]! tls) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.ListenHttp2(System.Net.IPEndPoint! address) -> Evariops.Http.HttpServer!
-Evariops.Http.HttpServer.ListenHttp3(System.Net.IPEndPoint! address, Evariops.Http.Tls.TlsCertificate! tls) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.RunAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Evariops.Http.HttpServer.Start() -> void
 Evariops.Http.HttpServer.StopAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
@@ -96,7 +95,6 @@ abstract Evariops.Http.Hosting.ConnectionWatch.Abort(string! reason) -> void
 static Evariops.Http.Files.StaticFiles.Of(string! directory) -> Evariops.Http.Handler!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, System.Collections.Generic.IReadOnlyList<Evariops.Http.Tls.TlsCertificate!>! tls) -> System.Threading.Tasks.Task!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
-static Evariops.Http.HttpServer.IsHttp3Supported.get -> bool
 static Evariops.Http.Tls.TlsProfile.Strict.get -> Evariops.Http.Tls.TlsProfile!
 static Evariops.Http.Tls.TlsProfile.Web.get -> Evariops.Http.Tls.TlsProfile!
 virtual Evariops.Http.Exchange.AcceptWebSocket(bool compresses = false) -> Evariops.Http.WebSockets.WebSocketLink?
