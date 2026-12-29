@@ -34,9 +34,9 @@ io_uring: allow `io_uring_setup`, `io_uring_enter` and `io_uring_register` in on
 
 ## TLS
 
-TLS 1.3 alone, with one algorithm for each thing. Which ones is a profile, that a certificate goes with:
+TLS 1.3 alone, by two profiles. Each has one algorithm for each thing, and a certificate goes with one:
 
-| | `TlsProfile.Strict`, unless told otherwise | `TlsProfile.Web` |
+| | `TlsProfile.Strict`, that of a certificate unless told otherwise | `TlsProfile.Web` |
 |:--|:--|:--|
 | For | services that you run both ends of | browsers |
 | Key exchange | `MLKEM1024` | `X25519MLKEM768` |
@@ -45,11 +45,16 @@ TLS 1.3 alone, with one algorithm for each thing. Which ones is a profile, that 
 | Needs | .NET 10, OpenSSL 3.5 | .NET 11, OpenSSL 3.5 |
 
 ```csharp
-server.Listen(address, new TlsCertificate("server.crt", "server.key", offersHttp2: true, TlsProfile.Web));
+var strict = new TlsCertificate("strict.crt", "strict.key", offersHttp2: true);
+var web = new TlsCertificate("web.crt", "web.key", offersHttp2: true, TlsProfile.Web);
+server.Listen(address, strict, web);
 ```
 
-**No browser connects to the strict profile.** The web one refuses those from before Chrome 131, Firefox 132 and Safari 26, which have no post-quantum key exchange.
-A client without the profile is refused, and never led to anything weaker. One that comes back within two hours goes on with its session, with a new key and without the
+With both, a client that has the strict profile gets it, and the others get the web one. With one, all have that one or are refused: where nothing but the strict one will do,
+give that certificate alone.
+
+**No browser has the strict profile.** The web one refuses those from before Chrome 131, Firefox 132 and Safari 26, which have no post-quantum key exchange.
+A client that has neither is refused. One that comes back within two hours goes on with its session, with a new key and without the
 certificate, as long as the process is the same. `IsSupported` tells whether a profile can be had here; a server whose profile cannot does not start.
 
 ## HTTP/3

@@ -29,23 +29,24 @@ public static class HttpEngine
         return Serve(transport, router, watch, isHttp2);
     }
 
-    /// <summary>Serves a connection over TLS, until it is over. The client and the server agree on the version of HTTP.</summary>
+    /// <summary>Serves a connection over TLS, until it is over. The client and the server agree on a profile, and on the version of HTTP.</summary>
     /// <param name="transport">The bytes of the connection. The host ends it once this has.</param>
     /// <param name="router">What serves its requests.</param>
     /// <param name="watch">The watch of this connection.</param>
-    /// <param name="tls">The certificate, and what is offered to the client.</param>
-    /// <exception cref="PlatformNotSupportedException">Connections cannot agree on its profile here (<see cref="TlsProfile.IsSupported"/>).</exception>
-    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsCertificate tls)
+    /// <param name="tls">A certificate, or one for each profile: a client that has the strict one gets it.</param>
+    /// <exception cref="ArgumentException">There is none, two are of one profile, or they do not offer the same versions of HTTP.</exception>
+    /// <exception cref="PlatformNotSupportedException">Connections cannot agree on a profile here (<see cref="TlsProfile.IsSupported"/>).</exception>
+    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, IReadOnlyList<TlsCertificate> tls)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(watch);
-        ArgumentNullException.ThrowIfNull(tls);
-        tls.ThrowUnlessSupported();
-        return ServeTls(transport, router, watch, tls);
+        TlsOffer offer = TlsOffer.Of(tls);
+        offer.ThrowUnlessSupported();
+        return ServeTls(transport, router, watch, offer);
     }
 
-    private static async Task ServeTls(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsCertificate certificate)
+    internal static async Task ServeTls(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsOffer offer)
     {
         using var late = new CancellationTokenSource(s_forHandshake);
         TlsPipe? tls;
@@ -53,7 +54,7 @@ public static class HttpEngine
         {
             try
             {
-                tls = await TlsPipe.AcceptAsync(transport, certificate.Identity, certificate.Protocols).ConfigureAwait(false);
+                tls = await TlsPipe.AcceptAsync(transport, offer).ConfigureAwait(false);
             }
             catch (Exception e) when (IsEnd(e))
             {

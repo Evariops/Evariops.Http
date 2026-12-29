@@ -19,12 +19,14 @@ Router router = new Router()
 
 await using HttpServer server = new HttpServer(router)
     .Listen(new IPEndPoint(IPAddress.IPv6Any, 8080))
-    .Listen(new IPEndPoint(IPAddress.IPv6Any, 8443), new TlsCertificate("server.crt", "server.key", offersHttp2: true, TlsProfile.Web));
+    .Listen(new IPEndPoint(IPAddress.IPv6Any, 8443),
+        new TlsCertificate("strict.crt", "strict.key", offersHttp2: true),                // ML-KEM and ML-DSA, for who has them
+        new TlsCertificate("web.crt", "web.key", offersHttp2: true, TlsProfile.Web));     // and for browsers
 await server.RunAsync(); // until Ctrl+C or SIGTERM, then the requests that run are answered
 ```
 
-TLS is post-quantum: that of browsers is `TlsProfile.Web`, on .NET 11, and unless it is told otherwise a server takes nothing but ML-KEM and ML-DSA, which no
-browser has yet.
+TLS is 1.3 alone, in C#, and its key exchange is always post-quantum. A server has one of two profiles, or both: a strict one, whose certificate is post-quantum too and which no
+browser has yet, and one for browsers, on .NET 11.
 
 [docs/scope.md](docs/scope.md) says what the project covers, what it leaves out, and what is still missing.
 

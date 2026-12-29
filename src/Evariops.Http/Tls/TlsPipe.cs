@@ -37,11 +37,11 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     private volatile bool _isBroken;                    // nothing is said any more but that
     private volatile bool _owesUpdate;
 
-    private TlsPipe(IDuplexPipe transport, ServerIdentity identity, byte[][] protocols, long mostRecords)
+    private TlsPipe(IDuplexPipe transport, TlsOffer offer, long mostRecords)
     {
         _transport = transport;
         _mostRecords = mostRecords;
-        _handshake = new ServerHandshake(identity, protocols, this);
+        _handshake = new ServerHandshake(offer, this);
         Input = new Reader(this);
         Output = new Writer(this);
     }
@@ -57,12 +57,11 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 
     /// <summary>Null when the client and the server do not agree, or when the client leaves.</summary>
     /// <param name="transport">The bytes of the connection.</param>
-    /// <param name="identity">Who the server is.</param>
-    /// <param name="protocols">The protocols above that the server speaks, the best first.</param>
+    /// <param name="offer">What the client may agree on.</param>
     /// <param name="mostRecords">The records that the server makes with a key before it takes the next.</param>
-    public static async Task<TlsPipe?> AcceptAsync(IDuplexPipe transport, ServerIdentity identity, byte[][] protocols, long mostRecords = RecordKeys.MostRecords)
+    public static async Task<TlsPipe?> AcceptAsync(IDuplexPipe transport, TlsOffer offer, long mostRecords = RecordKeys.MostRecords)
     {
-        var pipe = new TlsPipe(transport, identity, protocols, mostRecords);
+        var pipe = new TlsPipe(transport, offer, mostRecords);
         bool isAgreed = false;
         try
         {

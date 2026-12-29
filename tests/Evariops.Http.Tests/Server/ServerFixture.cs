@@ -8,7 +8,7 @@ using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Tests.Server;
 
-/// <summary>A server on ports of its own: HTTP/1.1 and HTTP/2 in clear, and both over TLS, by each of its profiles, with certificates made for the run.</summary>
+/// <summary>A server on ports of its own: HTTP/1.1 and HTTP/2 in clear, and both over TLS, by either of its profiles, with certificates made for the run.</summary>
 public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
 {
     private readonly TestIdentity _strict = new(), _web = new(TlsProfile.Web);
@@ -17,10 +17,9 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
 
     public int Http1Port { get; private set; }
     public int Http2Port { get; private set; }
-    public int StrictTlsPort { get; private set; }
 
-    /// <summary>0 where .NET has not all of the profile.</summary>
-    public int WebTlsPort { get; private set; }
+    /// <summary>For the clients of both profiles, or of the strict one alone where .NET has not all of the other.</summary>
+    public int TlsPort { get; private set; }
 
     /// <summary>What a client of the strict profile trusts.</summary>
     public string StrictCertificateFile => _strict.CertificateFile;
@@ -68,13 +67,10 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
         _server = new HttpServer(router, new HttpServerOptions { Transport = transport })
             .Listen(any)
             .ListenHttp2(any)
-            .Listen(any, _strict.ToCertificate());
-        if (TlsProfile.Web.IsSupported)
-            _server.Listen(any, _web.ToCertificate());
+            .Listen(any, TlsProfile.Web.IsSupported ? [_web.ToCertificate(), _strict.ToCertificate()] : [_strict.ToCertificate()]);
         _server.Start();
         Assert.Equal(transport == HttpTransport.Rings, _server.IsOnRings);
-        (Http1Port, Http2Port, StrictTlsPort) = (_server.Addresses[0].Port, _server.Addresses[1].Port, _server.Addresses[2].Port);
-        WebTlsPort = TlsProfile.Web.IsSupported ? _server.Addresses[3].Port : 0;
+        (Http1Port, Http2Port, TlsPort) = (_server.Addresses[0].Port, _server.Addresses[1].Port, _server.Addresses[2].Port);
     }
 
     private static async ValueTask Echo(Exchange exchange)

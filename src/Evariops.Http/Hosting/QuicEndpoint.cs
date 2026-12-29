@@ -125,7 +125,7 @@ internal sealed class QuicServerConnection(QuicConnection connection, Cancellati
         public ValueTask DisposeAsync() => stream.DisposeAsync();
     }
 
-    public override Task ServeAsync(Router router, TlsCertificate? tls, bool isHttp2) => new Http3Connection(this, router, this).RunAsync();
+    public override Task ServeAsync(Router router, TlsOffer? tls, bool isHttp2) => new Http3Connection(this, router, this).RunAsync();
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<IQuicStream?> AcceptAsync()

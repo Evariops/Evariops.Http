@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using Evariops.Http.Tests.Tls;
+using Evariops.Http.Tls;
 
 namespace Evariops.Http.Tests.Server;
 
@@ -35,18 +36,18 @@ public abstract class ServerTests
     /// <summary>Where a client goes, and how. By the web profile, .NET's own does its TLS; by the strict one, that is done for it.</summary>
     private (string Scheme, int Port, Version Version, SocketsHttpHandler Handler) To(Endpoint endpoint)
     {
-        Assert.SkipWhen(endpoint is Endpoint.Http1OverTls or Endpoint.Http2OverTls && _server.WebTlsPort == 0, "The cryptography below has not all of the profile.");
+        Assert.SkipWhen(endpoint is Endpoint.Http1OverTls or Endpoint.Http2OverTls && !TlsProfile.Web.IsSupported, "The cryptography below has not all of the profile.");
         Version version = endpoint is Endpoint.Http1 or Endpoint.Http1OverTls or Endpoint.Http1OverStrictTls ? HttpVersion.Version11 : HttpVersion.Version20;
         SocketsHttpHandler handler = endpoint is Endpoint.Http1OverStrictTls or Endpoint.Http2OverStrictTls
-            ? OpenSslStream.Handler(new IPEndPoint(IPAddress.Loopback, _server.StrictTlsPort), _server.StrictCertificateFile, version.Major == 2 ? "h2" : "http/1.1")
+            ? OpenSslStream.Handler(new IPEndPoint(IPAddress.Loopback, _server.TlsPort), _server.StrictCertificateFile, version.Major == 2 ? "h2" : "http/1.1")
             : new SocketsHttpHandler();
         handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made by the fixture, for this run
         return endpoint switch
         {
             Endpoint.Http1 => ("http", _server.Http1Port, version, handler),
             Endpoint.Http2 => ("http", _server.Http2Port, version, handler),
-            Endpoint.Http1OverTls or Endpoint.Http2OverTls => ("https", _server.WebTlsPort, version, handler),
-            _ => ("http", _server.StrictTlsPort, version, handler),
+            Endpoint.Http1OverTls or Endpoint.Http2OverTls => ("https", _server.TlsPort, version, handler),
+            _ => ("http", _server.TlsPort, version, handler),
         };
     }
 

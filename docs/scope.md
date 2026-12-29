@@ -72,10 +72,11 @@ secrets, and is made to serve QUIC (RFC 9001) as well as TCP. QUIC needs those s
 `TlsPipe` carries it over TCP, then opens and makes the records of the connection.
 The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later: to have them in C# is another project.
 
-A server has one of two profiles, given with its certificate. Each has one of each algorithm: there is nothing for a client to choose between, nothing weaker
-for it to be led to, and it never goes from one profile to the other.
+There are two profiles, each with one of each algorithm. A certificate goes with one, and an endpoint has a certificate for one of them, or one for each. With both, **a client
+that has all of strict gets strict**, whatever it would rather have, and asked for its key if it did not send it; one that has all of web gets web; and one that has
+some of each gets nothing.
 
-| | Strict, unless told otherwise | Web, for who asks for it |
+| | Strict, that of a certificate unless told otherwise | Web |
 |:--|:--|:--|
 | For | services that one runs both ends of | browsers |
 | Key exchange | `MLKEM1024` | `X25519MLKEM768` (RFC 10024) |
@@ -89,7 +90,10 @@ certificate of P-384, for want of post-quantum ones that a browser would trust. 
 
 What follows, in December 2026:
 
-- **No browser connects to strict.** They offer `X25519MLKEM768`. Firefox 162 adds `MLKEM1024` with `security.tls.enable_mlkem1024`, and is refused all the same: it
+- **An endpoint with both is not strict for all**: it is for those that can be. Who lies between a client and the server cannot lead it from strict to web unseen, for the server signs
+  all that was said; but that signature is of P-384, which a quantum computer would forge. Where nothing but strict will do, the server is given that certificate alone, and the
+  client takes nothing else.
+- **No browser gets strict.** They offer `X25519MLKEM768`. Firefox 162 adds `MLKEM1024` with `security.tls.enable_mlkem1024`, and is refused all the same: it
   takes no signature of ML-DSA. No public authority gives such a certificate either; one of one's own does.
 - **Nor does Cloudflare**, to a server behind it: its groups are X25519, P-256, P-384, P-521 and `X25519MLKEM768`. Web is within its reach.
 - **Web refuses the browsers that have X25519 alone**: those before Chrome and Edge 131, Firefox 132 and Safari 26. By what Cloudflare counts, that is over a quarter of

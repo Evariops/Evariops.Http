@@ -2,13 +2,15 @@ using System.Security.Cryptography;
 
 namespace Evariops.Http.Tls;
 
-/// <summary>The certificate of an endpoint, and what its connections agree on with it: TLS 1.3, by the algorithms of a profile, and the protocols above it.</summary>
+/// <summary>
+/// A certificate of an endpoint, and what its connections agree on with it: TLS 1.3, by the algorithms of a profile, and the versions of HTTP above it. An endpoint may have
+/// one for each profile.
+/// </summary>
 public sealed class TlsCertificate
 {
     internal ServerIdentity Identity { get; }
 
-    /// <summary>What clients may choose among, the best first.</summary>
-    internal byte[][] Protocols { get; }
+    internal bool OffersHttp2 { get; }
 
     /// <summary>The files, for what does its TLS itself: the QUIC of .NET.</summary>
     internal string CertificateFile { get; }
@@ -28,17 +30,9 @@ public sealed class TlsCertificate
         CertificateFile = certificate;
         KeyFile = key;
         Identity = new ServerIdentity(certificate, key, profile);
-        Protocols = offersHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()];
+        OffersHttp2 = offersHttp2;
     }
 
     /// <summary>What clients are to have.</summary>
     public TlsProfile Profile => Identity.Profile;
-
-    /// <summary>Whether connections of TCP can agree on it here.</summary>
-    /// <exception cref="PlatformNotSupportedException">They cannot.</exception>
-    internal void ThrowUnlessSupported()
-    {
-        if (!Profile.IsSupported)
-            throw new PlatformNotSupportedException("The cryptography of .NET lacks what this profile of TLS takes: ML-KEM and ML-DSA come with OpenSSL 3.5, and X25519, for browsers, with .NET 11.");
-    }
 }

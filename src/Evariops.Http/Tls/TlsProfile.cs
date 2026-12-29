@@ -3,8 +3,8 @@ using System.Security.Cryptography;
 namespace Evariops.Http.Tls;
 
 /// <summary>
-/// What the TLS of a server is made of, one of each algorithm: a client has them or not, and there is nothing weaker that it could be led to. A server is given a
-/// profile with its certificate (<see cref="TlsCertificate"/>), and no client changes it.
+/// What the TLS of a server is made of, one of each algorithm: a client has them all or not. A server is given a profile with its certificate
+/// (<see cref="TlsCertificate"/>). One that has a certificate for each agrees on the strict one with every client that has it, and on the other with the rest.
 /// </summary>
 public sealed class TlsProfile
 {

@@ -11,11 +11,12 @@ namespace Evariops.Http;
 /// <summary>An HTTP server: it listens, serves each connection with its router, watches over all of them once a second, and stops without cutting a request.</summary>
 public sealed class HttpServer : IAsyncDisposable
 {
-    private sealed class Endpoint(IPEndPoint address, TlsCertificate? tls, bool isHttp2, bool isHttp3)
+    private sealed class Endpoint(IPEndPoint address, TlsOffer? tls, bool isHttp2, TlsCertificate? http3 = null)
     {
         public readonly IPEndPoint Address = address;
-        public readonly TlsCertificate? Tls = tls;
-        public readonly bool IsHttp2 = isHttp2, IsHttp3 = isHttp3;
+        public readonly TlsOffer? Tls = tls;
+        public readonly bool IsHttp2 = isHttp2;
+        public readonly TlsCertificate? Http3 = http3;
     }
 
     private readonly Router _router;
@@ -48,14 +49,22 @@ public sealed class HttpServer : IAsyncDisposable
 
     /// <summary>Adds an endpoint of HTTP/1.1 in clear, or of TLS, over which each client chooses among the versions that this offers.</summary>
     /// <param name="address">Where to listen. Port 0 takes a free one, that <see cref="Addresses"/> tells. IPv6's "any" address takes IPv4 too.</param>
-    /// <param name="tls">The certificate, for TLS, with the profile that clients are to have (<see cref="TlsProfile"/>).</param>
+    /// <param name="tls">
+    /// For TLS, a certificate, whose profile clients are to have (<see cref="TlsProfile"/>); or one for each profile, and then a client that has the strict one gets it, and the
+    /// others the other. None: in clear.
+    /// </param>
     /// <returns>This server.</returns>
-    public HttpServer Listen(IPEndPoint address, TlsCertificate? tls = null) => Add(address, tls, isHttp2: false);
+    /// <exception cref="ArgumentException">Two certificates are of one profile, or they do not offer the same versions of HTTP.</exception>
+    public HttpServer Listen(IPEndPoint address, params TlsCertificate[] tls)
+    {
+        ArgumentNullException.ThrowIfNull(tls);
+        return Add(new Endpoint(address, tls.Length == 0 ? null : TlsOffer.Of(tls), isHttp2: false));
+    }
 
     /// <summary>Adds an endpoint of HTTP/2 in clear, for clients that speak it from their first byte on.</summary>
     /// <param name="address">Where to listen.</param>
     /// <returns>This server.</returns>
-    public HttpServer ListenHttp2(IPEndPoint address) => Add(address, null, isHttp2: true);
+    public HttpServer ListenHttp2(IPEndPoint address) => Add(new Endpoint(address, null, isHttp2: true));
 
     /// <summary>
     /// Adds an endpoint of HTTP/3, over UDP. It needs <see cref="IsHttp3Supported"/>. Browsers come to it once a response over TLS has told them where it is,
@@ -73,7 +82,7 @@ public sealed class HttpServer : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(tls);
         if (tls.Profile == TlsProfile.Strict)
             throw new NotSupportedException("HTTP/3 has the TLS of libmsquic for now, which agrees on more than the strict profile lets: it takes a certificate of the web profile.");
-        return Add(address, tls, isHttp2: false, isHttp3: true);
+        return Add(new Endpoint(address, null, isHttp2: false, http3: tls));
     }
 
     /// <summary>
@@ -82,14 +91,14 @@ public sealed class HttpServer : IAsyncDisposable
     /// </summary>
     public static bool IsHttp3Supported => System.Net.Quic.QuicListener.IsSupported;
 
-    private HttpServer Add(IPEndPoint address, TlsCertificate? tls, bool isHttp2, bool isHttp3 = false)
+    private HttpServer Add(Endpoint endpoint)
     {
-        ArgumentNullException.ThrowIfNull(address);
+        ArgumentNullException.ThrowIfNull(endpoint.Address, "address");
         lock (_hold)
         {
             if (_timer is not null || _stopped is not null)
                 throw new InvalidOperationException("The server has started.");
-            _endpoints.Add(new Endpoint(address, tls, isHttp2, isHttp3));
+            _endpoints.Add(endpoint);
         }
 
         return this;
@@ -117,19 +126,15 @@ public sealed class HttpServer : IAsyncDisposable
             if (_endpoints.Count == 0)
                 throw new InvalidOperationException("The server has nowhere to listen.");
             foreach (Endpoint endpoint in _endpoints)
-            {
-                if (!endpoint.IsHttp3)
-                    endpoint.Tls?.ThrowUnlessSupported();
-            }
-
+                endpoint.Tls?.ThrowUnlessSupported();
             RingTransport? rings = RingsToUse();
             var listeners = new List<ServerListener>();
             try
             {
                 foreach (Endpoint endpoint in _endpoints)
                 {
-                    listeners.Add(endpoint.IsHttp3
-                        ? new QuicEndpoint(endpoint.Address, _options.Backlog, endpoint.Tls!, _stopping.Token)
+                    listeners.Add(endpoint.Http3 is not null
+                        ? new QuicEndpoint(endpoint.Address, _options.Backlog, endpoint.Http3, _stopping.Token)
                         : rings is not null
                         ? new RingListener(rings.Listen(endpoint.Address), _stopping.Token)
                         : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell));
