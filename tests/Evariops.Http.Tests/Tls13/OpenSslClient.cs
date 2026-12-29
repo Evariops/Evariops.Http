@@ -37,7 +37,7 @@ internal sealed class OpenSslClient : IDisposable
     /// <param name="suites">Its suites.</param>
     /// <param name="protocols">The protocols above.</param>
     /// <param name="schemes">How it lets a server sign.</param>
-    public OpenSslClient(string certificateFile, string groups = "MLKEM1024", string suites = "TLS_AES_128_GCM_SHA256", string[]? protocols = null, string? schemes = null)
+    public OpenSslClient(string certificateFile, string groups = "MLKEM1024", string suites = "TLS_AES_256_GCM_SHA384", string[]? protocols = null, string? schemes = null)
     {
         _context = OpenSsl.SSL_CTX_new(TLS_client_method());
         Check(SSL_CTX_ctrl(_context, SetMinimum, 0x0304, null!) == 1);

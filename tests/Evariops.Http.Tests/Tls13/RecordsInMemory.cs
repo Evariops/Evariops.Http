@@ -12,16 +12,16 @@ internal sealed class RecordsInMemory : IHandshakeCarrier, IDisposable
     /// <summary>One way of a connection, under the keys of a level.</summary>
     private sealed class Protection
     {
-        private readonly TlsSuite _suite;
-        private readonly byte[] _key, _iv = new byte[12];
+        private readonly AesGcm _cipher;
+        private readonly byte[] _iv = new byte[12];
         private long _count;
 
-        public Protection(TlsSuite suite, ReadOnlySpan<byte> secret)
+        public Protection(ReadOnlySpan<byte> secret)
         {
-            _suite = suite;
-            _key = new byte[suite == TlsSuite.Aes128GcmSha256 ? 16 : 32];
-            KeySchedule.ExpandLabel(TlsSuites.HashOf(suite), secret, "key"u8, default, _key);
-            KeySchedule.ExpandLabel(TlsSuites.HashOf(suite), secret, "iv"u8, default, _iv);
+            var key = new byte[32];
+            KeySchedule.ExpandLabel(HashAlgorithmName.SHA384, secret, "key"u8, default, key);
+            KeySchedule.ExpandLabel(HashAlgorithmName.SHA384, secret, "iv"u8, default, _iv);
+            _cipher = new AesGcm(key, 16);
         }
 
         private byte[] NextNonce()
@@ -37,34 +37,14 @@ internal sealed class RecordsInMemory : IHandshakeCarrier, IDisposable
         {
             byte[] inner = [.. text, type], sealed_ = new byte[inner.Length], tag = new byte[16];
             byte[] header = [Application, 3, 3, (byte)((inner.Length + 16) >> 8), (byte)(inner.Length + 16)];
-            if (_suite == TlsSuite.ChaCha20Poly1305Sha256)
-            {
-                using var cipher = new ChaCha20Poly1305(_key);
-                cipher.Encrypt(NextNonce(), inner, sealed_, tag, header);
-            }
-            else
-            {
-                using var cipher = new AesGcm(_key, 16);
-                cipher.Encrypt(NextNonce(), inner, sealed_, tag, header);
-            }
-
+            _cipher.Encrypt(NextNonce(), inner, sealed_, tag, header);
             return [.. header, .. sealed_, .. tag];
         }
 
         public (byte Type, byte[] Text) Open(ReadOnlySpan<byte> record)
         {
             var inner = new byte[record.Length - 5 - 16];
-            if (_suite == TlsSuite.ChaCha20Poly1305Sha256)
-            {
-                using var cipher = new ChaCha20Poly1305(_key);
-                cipher.Decrypt(NextNonce(), record[5..^16], record[^16..], inner, record[..5]);
-            }
-            else
-            {
-                using var cipher = new AesGcm(_key, 16);
-                cipher.Decrypt(NextNonce(), record[5..^16], record[^16..], inner, record[..5]);
-            }
-
+            _cipher.Decrypt(NextNonce(), record[5..^16], record[^16..], inner, record[..5]);
             int end = Array.FindLastIndex(inner, static b => b != 0);
             return (inner[end], inner[..end]);
         }
@@ -96,8 +76,8 @@ internal sealed class RecordsInMemory : IHandshakeCarrier, IDisposable
             _toClient.AddRange(_ofServer[(int)level]!.Seal(Handshake, messages[..Math.Min(messages.Length, 16_384)]));
     }
 
-    void IHandshakeCarrier.Enter(TlsLevel level, TlsSuite suite, ReadOnlySpan<byte> clientSecret, ReadOnlySpan<byte> serverSecret) =>
-        (_ofClient[(int)level], _ofServer[(int)level]) = (new Protection(suite, clientSecret), new Protection(suite, serverSecret));
+    void IHandshakeCarrier.Enter(TlsLevel level, ReadOnlySpan<byte> clientSecret, ReadOnlySpan<byte> serverSecret) =>
+        (_ofClient[(int)level], _ofServer[(int)level]) = (new Protection(clientSecret), new Protection(serverSecret));
 
     public void Send(ReadOnlySpan<byte> text) => _toClient.AddRange(_ofServer[(int)TlsLevel.Application]!.Seal(Application, text));
 

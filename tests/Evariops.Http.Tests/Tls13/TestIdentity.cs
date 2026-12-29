@@ -4,7 +4,7 @@ using Evariops.Http.Tls13;
 
 namespace Evariops.Http.Tests.Tls13;
 
-/// <summary>A certificate of ML-DSA that signs itself, made for a run, in files as a server is given them.</summary>
+/// <summary>A certificate of ML-DSA-87 that signs itself, made for a run, in files as a server is given them.</summary>
 internal sealed class TestIdentity : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("evariops-tls-").FullName;
@@ -21,7 +21,7 @@ internal sealed class TestIdentity : IDisposable
 #pragma warning disable SYSLIB5006 // to make such certificates is still experimental, to use them is not
     public TestIdentity(MLDsaAlgorithm? algorithm = null)
     {
-        using var key = MLDsa.GenerateKey(algorithm ?? MLDsaAlgorithm.MLDsa65);
+        using var key = MLDsa.GenerateKey(algorithm ?? MLDsaAlgorithm.MLDsa87);
         var request = new CertificateRequest("CN=localhost", key);
         var names = new SubjectAlternativeNameBuilder();
         names.AddDnsName("localhost");

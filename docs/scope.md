@@ -75,19 +75,22 @@ The algorithms are those of `System.Security.Cryptography`, that .NET has from t
 is so of this TLS. The one that connections use until it takes over, by OpenSSL, still agrees on `X25519MLKEM768`, X25519 or P-384, and takes any
 certificate; that of HTTP/3 is msquic's.
 
+It has one of each algorithm, the CNSA 2.0 profile of the NSA: there is nothing to choose between, and nothing weaker to be led to.
+
 | | Taken | Why |
 |:--|:--|:--|
 | Key exchange | `MLKEM1024` | The one size of ML-KEM by itself that BoringSSL, NSS, Go, OpenSSL, AWS-LC, s2n, rustls and GnuTLS all have: the first three have no other. |
-| Signature | ML-DSA-44, -65, -87 | Who has one has the three. The certificate decides, and the server signs with it. |
-| Records | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | Nothing in them is asymmetric. |
+| Signature | ML-DSA-87 | As strong as that. Its signatures are of 4.6 KB, where those of ML-DSA-44 are of 2.4. |
+| Records | AES-256-GCM | The same. RFC 9846 wants AES-128 as well of who follows no profile; every client has both. |
 
-`MLKEM1024`, ML-DSA-87 and AES-256-GCM together are the CNSA 2.0 of the NSA. What follows from the rule, in December 2026:
+What follows from the rule, in December 2026:
 
 - **No browser connects as it is installed.** They offer `X25519MLKEM768`, which has X25519 in it. Firefox has `MLKEM1024` behind `security.tls.enable_mlkem1024`,
   and Chrome behind its setting for CNSA 2.0, without a key at first: it takes the second round trip of a `HelloRetryRequest`.
-- **No public authority gives a certificate of ML-DSA**, and Chrome does not mean to take such: it waits for Merkle Tree Certificates. An authority of one's
-  own does.
-- **ANSSI and BSI advise the hybrid**, for as long as ML-KEM is young: a flaw found in it alone would be enough here.
+- **Nor does Cloudflare**, to a server behind it: its groups are X25519, P-256, P-384, P-521 and `X25519MLKEM768`.
+- **No public authority gives a certificate of ML-DSA, and no browser or system would trust it.** Merkle Tree Certificates are to come in their place, from early
+  2027 on. An authority of one's own gives them.
+- **ANSSI and BSI advise a hybrid** for the key exchange, for as long as ML-KEM is young: a flaw found in it alone would be enough here. The NSA asks for none.
 
 ## Layout of the repository
 

@@ -4,25 +4,11 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Evariops.Http.Tls13;
 
-/// <summary>How a certificate signs (draft-ietf-tls-mldsa): by ML-DSA (FIPS 204), that a quantum computer would not forge, and by nothing else.</summary>
-internal enum SignatureScheme : ushort
-{
-    None = 0,
-    MlDsa44 = 0x0904,
-    MlDsa65 = 0x0905,
-    MlDsa87 = 0x0906,
-}
-
 /// <summary>Who the server is: its certificate with those that vouch for it, as clients are sent them, and the key that signs for it.</summary>
 internal sealed class ServerIdentity : IDisposable
 {
     private readonly X509Certificate2 _certificate;
     private readonly ConcurrentBag<MLDsa> _keys = []; // the same key, for one connection at a time each
-
-    public SignatureScheme Scheme { get; }
-
-    /// <summary>The bytes of a signature.</summary>
-    public int SignatureLength { get; }
 
     /// <summary>The message that tells the certificates: the same for every connection.</summary>
     public byte[] Message { get; }
@@ -31,7 +17,7 @@ internal sealed class ServerIdentity : IDisposable
     /// <param name="certificateFile">The certificate, then those that vouch for it, in PEM.</param>
     /// <param name="keyFile">Its private key, in PEM.</param>
     /// <exception cref="CryptographicException">They are not, or do not go together.</exception>
-    /// <exception cref="NotSupportedException">The key is not of ML-DSA.</exception>
+    /// <exception cref="NotSupportedException">The key is not of ML-DSA-87.</exception>
     /// <exception cref="PlatformNotSupportedException">The system's cryptography knows neither ML-DSA nor ML-KEM.</exception>
     public ServerIdentity(string certificateFile, string keyFile)
     {
@@ -43,14 +29,8 @@ internal sealed class ServerIdentity : IDisposable
         {
             using (MLDsa? key = PublicKeyOf(chain[0]))
             {
-                Scheme = key?.Algorithm.Name switch
-                {
-                    "ML-DSA-44" => SignatureScheme.MlDsa44,
-                    "ML-DSA-65" => SignatureScheme.MlDsa65,
-                    "ML-DSA-87" => SignatureScheme.MlDsa87,
-                    _ => throw new NotSupportedException("The certificate has a key that a quantum computer would break: only those of ML-DSA are taken."),
-                };
-                SignatureLength = key.Algorithm.SignatureSizeInBytes;
+                if (key?.Algorithm != TlsProfile.Signature)
+                    throw new NotSupportedException("The key of a certificate is of ML-DSA-87, and of nothing else.");
             }
 
             _certificate = X509Certificate2.CreateFromPemFile(certificateFile, keyFile);
@@ -99,7 +79,7 @@ internal sealed class ServerIdentity : IDisposable
     {
         if (!_keys.TryTake(out MLDsa? key))
             key = PrivateKeyOf(_certificate);
-        key.SignData(content, into[..SignatureLength]);
+        key.SignData(content, into[..TlsProfile.SignatureLength]);
         _keys.Add(key);
     }
 

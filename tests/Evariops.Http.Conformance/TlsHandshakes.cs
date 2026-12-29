@@ -19,7 +19,7 @@ public sealed class TlsHandshakes : IDisposable
     public TlsHandshakes()
     {
         Assert.SkipUnless(TestIdentity.IsPossible, "The cryptography below has no ML-DSA nor ML-KEM.");
-        _identity = new TestIdentity(MLDsaAlgorithm.MLDsa87);
+        _identity = new TestIdentity();
     }
 
     public void Dispose() => _identity?.Dispose();
@@ -85,17 +85,17 @@ public sealed class TlsHandshakes : IDisposable
     private sealed class Carrier : IHandshakeCarrier
     {
         public readonly List<(TlsLevel Level, byte[] Messages)> Sent = [];
-        public readonly Dictionary<TlsLevel, (TlsSuite Suite, byte[] Client, byte[] Server)> Secrets = [];
+        public readonly Dictionary<TlsLevel, (byte[] Client, byte[] Server)> Secrets = [];
 
         public void Send(TlsLevel level, ReadOnlySpan<byte> messages) => Sent.Add((level, messages.ToArray()));
 
-        public void Enter(TlsLevel level, TlsSuite suite, ReadOnlySpan<byte> clientSecret, ReadOnlySpan<byte> serverSecret) => Secrets.Add(level, (suite, clientSecret.ToArray(), serverSecret.ToArray()));
+        public void Enter(TlsLevel level, ReadOnlySpan<byte> clientSecret, ReadOnlySpan<byte> serverSecret) => Secrets.Add(level, (clientSecret.ToArray(), serverSecret.ToArray()));
 
         /// <summary>What a client finishes with that heard all this, computed apart from the server.</summary>
         public byte[] Finish(byte[] hello)
         {
-            (TlsSuite suite, byte[] secret, _) = Secrets[TlsLevel.Handshake];
-            HashAlgorithmName hash = suite == TlsSuite.Aes256GcmSha384 ? HashAlgorithmName.SHA384 : HashAlgorithmName.SHA256;
+            (byte[] secret, _) = Secrets[TlsLevel.Handshake];
+            HashAlgorithmName hash = HashAlgorithmName.SHA384;
             byte[] label = "tls13 finished"u8.ToArray();
             byte[] key = HKDF.Expand(hash, secret, secret.Length, [0, (byte)secret.Length, (byte)label.Length, .. label, 0]);
             return Message(20, CryptographicOperations.HmacData(hash, key, CryptographicOperations.HashData(hash, [.. hello, .. Sent.SelectMany(static s => s.Messages)])));
@@ -130,7 +130,7 @@ public sealed class TlsHandshakes : IDisposable
         ["4.2.2: a compression"] = (TlsAlert.IllegalParameter, static h => { h.Compressions = [1]; return h; }),
         ["4.2.2: a compression beside none"] = (TlsAlert.IllegalParameter, static h => { h.Compressions = [0, 1]; return h; }),
         ["4.2.2: no word on compression"] = (TlsAlert.DecodeError, static h => { h.Compressions = []; return h; }),
-        ["4.2.1: no suite in common"] = (TlsAlert.HandshakeFailure, static h => { h.Suites = [0x13, 0x04, 0xC0, 0x2F]; return h; }),
+        ["4.2.1: no suite in common"] = (TlsAlert.HandshakeFailure, static h => { h.Suites = [0x13, 0x01, 0x13, 0x03, 0xC0, 0x30]; return h; }),
         ["4.3: an extension that comes twice"] = (TlsAlert.IllegalParameter, static h => h.Also(Groups, Vector(Short(MlKem1024)))),
         ["4.3: an extension that is cut"] = (TlsAlert.DecodeError, static h => h.With(Schemes, [0, 4, 9, 4])),
         ["4.3: an extension with something behind"] = (TlsAlert.DecodeError, static h => h.With(Schemes, [0, 2, 9, 6, 0])),
@@ -139,7 +139,7 @@ public sealed class TlsHandshakes : IDisposable
         ["4.3.1: TLS 1.2 alone"] = (TlsAlert.ProtocolVersion, static h => h.With(Versions, ShortVector(3, 3))),
         ["4.3.1: versions of an odd length"] = (TlsAlert.DecodeError, static h => h.With(Versions, ShortVector(3, 4, 3))),
         ["4.3.1: an empty list of versions"] = (TlsAlert.DecodeError, static h => h.With(Versions, [0])),
-        ["4.3.3: no signature in common"] = (TlsAlert.HandshakeFailure, static h => h.With(Schemes, Vector(4, 3, 8, 4, 9, 4))),
+        ["4.3.3: no signature in common"] = (TlsAlert.HandshakeFailure, static h => h.With(Schemes, Vector(4, 3, 8, 4, 9, 4, 9, 5))),
         ["4.3.7: no group in common"] = (TlsAlert.HandshakeFailure, static h => h.With(Groups, Vector(0, 0x1D, 0x11, 0xEC, 0x02, 0x01))),
         ["4.3.7: an empty list of groups"] = (TlsAlert.DecodeError, static h => h.With(Groups, Vector())),
         ["4.3.8: two keys of a group"] = (TlsAlert.IllegalParameter, static h => h.With(Shares, Vector([.. Share(MlKem1024, h.Key), .. Share(MlKem1024, h.Key)]))),
@@ -294,7 +294,7 @@ public sealed class TlsHandshakes : IDisposable
     [InlineData("4.2.2: other suites", (int)TlsAlert.IllegalParameter)]
     [InlineData("4.2.2: another session", (int)TlsAlert.IllegalParameter)]
     [InlineData("4.3.8: not the key that was asked", (int)TlsAlert.IllegalParameter)]
-    [InlineData("4.3.8: nor its group", (int)TlsAlert.IllegalParameter)]
+    [InlineData("4.3.8: nor its group", (int)TlsAlert.HandshakeFailure)]
     public void A_second_hello_is_the_first_with_the_key_that_was_asked(string what, int? alert)
     {
         var hello = new Hello { Session = [1, 2, 3] };
@@ -359,17 +359,5 @@ public sealed class TlsHandshakes : IDisposable
         Assert.Equal(Message(8, Vector(0, 16, 0, 5, 0, 3, 2, (byte)'h', (byte)'3', 0, 57, 0, 3, 1, 2, 3)), flight[..22]);
         server.Receive(TlsLevel.Handshake, carrier.Finish(hello));
         Assert.True(server.IsOver);
-    }
-
-    /// <summary>4.2.1: AES with keys of 128 bits, unless the client says by its order that its processor does it slowly.</summary>
-    [Theory]
-    [InlineData(new byte[] { 0x13, 0x02, 0x13, 0x03, 0x13, 0x01 }, 0x1301)]
-    [InlineData(new byte[] { 0x13, 0x02, 0x13, 0x03 }, 0x1302)]
-    [InlineData(new byte[] { 0x0A, 0x0A, 0x13, 0x03, 0x13, 0x01 }, 0x1303)]
-    public void The_suite_is_the_fastest_for_both(byte[] offered, int expected)
-    {
-        (ServerHandshake server, _) = Serve();
-        server.Receive(TlsLevel.Hello, new Hello { Suites = offered }.ToMessage());
-        Assert.Equal(expected, (int)server.Suite);
     }
 }

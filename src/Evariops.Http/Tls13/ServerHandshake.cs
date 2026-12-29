@@ -7,8 +7,8 @@ namespace Evariops.Http.Tls13;
 /// <summary>
 /// The server's side of a handshake of TLS 1.3 (RFC 9846, 2), and of no version before. It takes the messages of the client as they come and gives those of the
 /// server and the secrets: how they travel is the carrier's to know, whether by TCP or, as RFC 9001 wants it, by QUIC. The client is not asked for a
-/// certificate, and there is no session to resume yet: each connection is a full handshake. What is asymmetric in it is post-quantum, and nothing else is
-/// taken: a client without ML-KEM and ML-DSA has nothing in common with this.
+/// certificate, and there is no session to resume yet: each connection is a full handshake. It has one of each algorithm
+/// (<see cref="TlsProfile"/>): a client without them has nothing in common with this.
 /// </summary>
 /// <param name="identity">Who the server is.</param>
 /// <param name="protocols">The protocols above that the server speaks, the best first (RFC 7301).</param>
@@ -29,13 +29,8 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
 
     private readonly PooledBuffer _in = new(), _out = new();
     private KeySchedule? _keys;
-    private KeyGroup _asked;            // of the client, by a second hello
-    private byte[]? _start;             // of its first
+    private byte[]? _start;             // of the first hello, once the client was asked for another
     private readonly byte[] _finished = new byte[KeySchedule.MostHash]; // what the client is to finish with
-
-    public TlsSuite Suite { get; private set; }
-
-    public KeyGroup Group { get; private set; }
 
     /// <summary>The level at which the client is to speak next.</summary>
     public TlsLevel Level { get; private set; }
@@ -93,29 +88,20 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
     {
         var hello = new ClientHello(message[Header..]);
         Check(hello);
-        bool isSecond = _keys is not null;
-        if (isSecond && !hello.Start.SequenceEqual(_start))
+        if (_start is not null && !hello.Start.SequenceEqual(_start))
             throw new TlsException(TlsAlert.IllegalParameter, "The second hello is another client's.");
-        if (!isSecond)
-        {
-            Suite = TlsSuites.Choose(hello.Suites);
-            if (Suite == TlsSuite.None)
-                throw NothingInCommon();
-            _keys = new KeySchedule(TlsSuites.HashOf(Suite));
-        }
-
-        KeySchedule keys = _keys!;
+        if (!ClientHello.Has(hello.Suites, TlsProfile.Suite) || !ClientHello.Has(hello.Groups, TlsProfile.Group) || !ClientHello.Has(hello.Schemes, TlsProfile.Scheme))
+            throw new TlsException(TlsAlert.HandshakeFailure, "The client and the server have nothing in common.");
+        KeySchedule keys = _keys ??= new KeySchedule(TlsProfile.Hash);
         keys.Add(message);
-        if (!TryFindGroup(hello, out ReadOnlySpan<byte> theirs))
+        if (!hello.TryFindShare(TlsProfile.Group, out ReadOnlySpan<byte> theirs))
         {
-            if (isSecond)
+            if (_start is not null)
                 throw new TlsException(TlsAlert.IllegalParameter, "The second hello has not the key that was asked.");
             AskAgain(hello);
             return;
         }
 
-        if (!hello.Offers(identity.Scheme))
-            throw NothingInCommon();
         Protocol = ChooseProtocol(hello);
         ServerName = hello.ServerName.ToArray();
         ClientQuicParameters = hello.QuicParameters.ToArray();
@@ -139,36 +125,6 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
             throw new TlsException(TlsAlert.IllegalParameter, "Over QUIC, there is nobody to look like TLS 1.2 for."); // RFC 9001, 8.4
     }
 
-    private static TlsException NothingInCommon() => new(TlsAlert.HandshakeFailure, "The client and the server have nothing in common.");
-
-    /// <summary>
-    /// The best of the groups that the client has a key for. It is not asked for a better one: that takes as long again as the whole handshake. False: it has a
-    /// key for none, and is to be asked for one.
-    /// </summary>
-    private bool TryFindGroup(in ClientHello hello, out ReadOnlySpan<byte> theirs)
-    {
-        KeyGroup best = KeyGroup.None;
-        foreach (KeyGroup group in KeyExchange.Groups)
-        {
-            if (!hello.Offers(group) || (_asked != KeyGroup.None && group != _asked))
-                continue;
-            if (hello.TryFindShare(group, out theirs))
-            {
-                Group = group;
-                return true;
-            }
-
-            if (best == KeyGroup.None)
-                best = group;
-        }
-
-        theirs = default;
-        if (best == KeyGroup.None)
-            throw _asked == KeyGroup.None ? NothingInCommon() : new TlsException(TlsAlert.IllegalParameter, "The second hello has not the group that was asked.");
-        Group = best;
-        return false;
-    }
-
     private byte[] ChooseProtocol(in ClientHello hello)
     {
         foreach (byte[] ours in protocols)
@@ -187,14 +143,12 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
 
     // ---- What the server says -------------------------------------------------------------------------------
 
+    /// <summary>It can do the key exchange, and did not send the key: browsers begin with another.</summary>
     private void AskAgain(in ClientHello hello)
     {
         _start = hello.Start.ToArray();
-        _asked = Group;
         _keys!.ShortenHello();
-        Span<byte> group = stackalloc byte[2];
-        BinaryPrimitives.WriteUInt16BigEndian(group, (ushort)Group);
-        WriteHello(hello.SessionId, AsksAgain, group);
+        WriteHello(hello.SessionId, AsksAgain, [TlsProfile.Group >> 8, TlsProfile.Group & 0xFF]);
         carrier.Send(TlsLevel.Hello, _out.Written);
         _out.Release();
     }
@@ -202,20 +156,20 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
     private void Answer(in ClientHello hello, ReadOnlySpan<byte> theirs)
     {
         KeySchedule keys = _keys!;
-        Span<byte> random = stackalloc byte[32], share = stackalloc byte[4 + KeyExchange.MostShare], shared = stackalloc byte[KeyExchange.Secret];
+        Span<byte> random = stackalloc byte[32], share = stackalloc byte[4 + TlsProfile.ServerShare], shared = stackalloc byte[TlsProfile.SharedSecret];
         Span<byte> client = stackalloc byte[keys.Length], server = stackalloc byte[keys.Length];
         try
         {
-            int length = KeyExchange.Answer(Group, theirs, share[4..], shared);
-            BinaryPrimitives.WriteUInt16BigEndian(share, (ushort)Group);
-            BinaryPrimitives.WriteUInt16BigEndian(share[2..], (ushort)length);
+            KeyExchange.Answer(theirs, share[4..], shared);
+            BinaryPrimitives.WriteUInt16BigEndian(share, TlsProfile.Group);
+            BinaryPrimitives.WriteUInt16BigEndian(share[2..], TlsProfile.ServerShare);
             RandomNumberGenerator.Fill(random);
-            WriteHello(hello.SessionId, random, share[..(4 + length)]);
+            WriteHello(hello.SessionId, random, share);
             carrier.Send(TlsLevel.Hello, _out.Written);
             _out.Clear();
 
             keys.EnterHandshake(shared, client, server);
-            carrier.Enter(TlsLevel.Handshake, Suite, client, server);
+            carrier.Enter(TlsLevel.Handshake, client, server);
             WriteExtensions();
             _out.Write(identity.Message);
             keys.Add(identity.Message);
@@ -226,7 +180,7 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
             Level = TlsLevel.Handshake;
 
             keys.EnterApplication(client, server);
-            carrier.Enter(TlsLevel.Application, Suite, client, server);
+            carrier.Enter(TlsLevel.Application, client, server);
         }
         finally
         {
@@ -265,7 +219,7 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
         _out.Write(random);
         _out.Write([(byte)session.Length]);
         _out.Write(session);
-        WriteShort((int)Suite);
+        WriteShort(TlsProfile.Suite);
         _out.Write([0]); // it does not compress
         WriteShort(6 + 4 + share.Length);
         WriteShort(SupportedVersions);
@@ -310,10 +264,10 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
         _keys.Said(content[(64 + what.Length)..]);
 
         int at = Begin(HandshakeType.CertificateVerify);
-        WriteShort((int)identity.Scheme);
-        WriteShort(identity.SignatureLength);
-        identity.Sign(content, _out.GetSpan(identity.SignatureLength));
-        _out.Advance(identity.SignatureLength);
+        WriteShort(TlsProfile.Scheme);
+        WriteShort(TlsProfile.SignatureLength);
+        identity.Sign(content, _out.GetSpan(TlsProfile.SignatureLength));
+        _out.Advance(TlsProfile.SignatureLength);
         End(at);
     }
 

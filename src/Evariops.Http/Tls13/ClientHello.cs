@@ -140,11 +140,8 @@ internal readonly ref struct ClientHello
         return host;
     }
 
-    public bool Offers(KeyGroup group) => Has(Groups, (ushort)group);
-
-    public bool Offers(SignatureScheme scheme) => Has(Schemes, (ushort)scheme);
-
-    private static bool Has(ReadOnlySpan<byte> numbers, ushort number)
+    /// <summary>Whether a number is one of these.</summary>
+    public static bool Has(ReadOnlySpan<byte> numbers, ushort number)
     {
         for (; !numbers.IsEmpty; numbers = numbers[2..])
         {
@@ -156,12 +153,12 @@ internal readonly ref struct ClientHello
     }
 
     /// <summary>Its key of a group. One that comes twice is an error.</summary>
-    public bool TryFindShare(KeyGroup group, out ReadOnlySpan<byte> key)
+    public bool TryFindShare(ushort group, out ReadOnlySpan<byte> key)
     {
         key = default;
         for (var shares = new TlsReader(Shares); !shares.IsAtEnd;)
         {
-            var of = (KeyGroup)shares.Short();
+            int of = shares.Short();
             ReadOnlySpan<byte> one = shares.Vector(1);
             if (of != group)
                 continue;

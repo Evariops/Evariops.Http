@@ -20,8 +20,8 @@ internal interface IHandshakeCarrier
     void Send(TlsLevel level, ReadOnlySpan<byte> messages);
 
     /// <summary>
-    /// The secrets of a level, whose keys are the carrier's to make. What the client says at the level of the application is only to be read once the handshake
+    /// The secrets of a level, whose keys are the carrier's to make (<see cref="TlsProfile"/>). What the client says at the level of the application is only to be read once the handshake
     /// is over. They are gone when this returns.
     /// </summary>
-    void Enter(TlsLevel level, TlsSuite suite, ReadOnlySpan<byte> clientSecret, ReadOnlySpan<byte> serverSecret);
+    void Enter(TlsLevel level, ReadOnlySpan<byte> clientSecret, ReadOnlySpan<byte> serverSecret);
 }

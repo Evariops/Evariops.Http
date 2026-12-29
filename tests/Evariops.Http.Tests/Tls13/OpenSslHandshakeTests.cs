@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Evariops.Http.Tls13;
 
@@ -38,28 +39,28 @@ public sealed class OpenSslHandshakeTests : IDisposable
         return server;
     }
 
-    [Theory]
-    [InlineData("TLS_AES_128_GCM_SHA256", (int)TlsSuite.Aes128GcmSha256)]
-    [InlineData("TLS_AES_256_GCM_SHA384", (int)TlsSuite.Aes256GcmSha384)]
-    [InlineData("TLS_CHACHA20_POLY1305_SHA256", (int)TlsSuite.ChaCha20Poly1305Sha256)]
-    public void Every_suite_agrees(string suite, int expected)
+    [Fact]
+    public void A_client_and_the_server_agree()
     {
-        using var client = new OpenSslClient(_identity.CertificateFile, suites: suite);
+        using var client = new OpenSslClient(_identity.CertificateFile);
         using RecordsInMemory server = Agree(_identity, client);
-        Assert.Equal(((TlsSuite)expected, KeyGroup.MlKem1024, 1), (server.Server.Suite, server.Server.Group, server.Hellos));
+        Assert.Equal(1, server.Hellos);
         Assert.Equal("localhost", Encoding.ASCII.GetString(server.Server.ServerName));
     }
 
-    [Theory]
-    [InlineData(44)]
-    [InlineData(65)]
-    [InlineData(87)]
-    public void Every_key_of_a_certificate_signs(int level)
+    /// <summary>ML-DSA has smaller keys, and those of before are no choice: a server that is given one does not start.</summary>
+    [Fact]
+    public void Another_certificate_is_not_taken()
     {
-        using var identity = new TestIdentity(level == 44 ? MLDsaAlgorithm.MLDsa44 : level == 65 ? MLDsaAlgorithm.MLDsa65 : MLDsaAlgorithm.MLDsa87);
-        using var client = new OpenSslClient(identity.CertificateFile, schemes: $"mldsa{level}");
-        using RecordsInMemory server = Agree(identity, client);
-        Assert.Equal(level, identity.Server.Scheme switch { SignatureScheme.MlDsa44 => 44, SignatureScheme.MlDsa65 => 65, _ => 87 });
+        Assert.Throws<NotSupportedException>(static () => new TestIdentity(MLDsaAlgorithm.MLDsa44));
+        Assert.Throws<NotSupportedException>(static () => new TestIdentity(MLDsaAlgorithm.MLDsa65));
+        string directory = Directory.CreateTempSubdirectory("evariops-tls-").FullName, certificate = Path.Combine(directory, "server.crt"), file = Path.Combine(directory, "server.key");
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        using X509Certificate2 signed = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA384).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        File.WriteAllText(certificate, signed.ExportCertificatePem());
+        File.WriteAllText(file, key.ExportPkcs8PrivateKeyPem());
+        Assert.Throws<NotSupportedException>(() => new ServerIdentity(certificate, file));
+        Directory.Delete(directory, recursive: true);
     }
 
     /// <summary>
@@ -67,14 +68,14 @@ public sealed class OpenSslHandshakeTests : IDisposable
     /// they are set to: the last of these is Chrome's list for CNSA 2.0, with its two keys.
     /// </summary>
     [Theory]
-    [InlineData("X25519MLKEM768:MLKEM1024", "TLS_AES_128_GCM_SHA256")]
-    [InlineData("MLKEM768:MLKEM1024", "TLS_CHACHA20_POLY1305_SHA256")]
-    [InlineData("MLKEM1024:*X25519MLKEM768:secp384r1:secp256r1:*X25519", "TLS_AES_256_GCM_SHA384")]
-    public void A_client_is_asked_for_another_key(string groups, string suite)
+    [InlineData("X25519MLKEM768:MLKEM1024")]
+    [InlineData("MLKEM768:MLKEM1024")]
+    [InlineData("MLKEM1024:*X25519MLKEM768:secp384r1:secp256r1:*X25519")]
+    public void A_client_is_asked_for_another_key(string groups)
     {
-        using var client = new OpenSslClient(_identity.CertificateFile, groups, suite);
+        using var client = new OpenSslClient(_identity.CertificateFile, groups);
         using RecordsInMemory server = Agree(_identity, client);
-        Assert.Equal((KeyGroup.MlKem1024, 2), (server.Server.Group, server.Hellos));
+        Assert.Equal(2, server.Hellos);
     }
 
     /// <summary>However its bytes come, and in whatever records.</summary>
@@ -96,15 +97,17 @@ public sealed class OpenSslHandshakeTests : IDisposable
         Assert.Equal((expected, expected), (client.Protocol, Encoding.ASCII.GetString(server.Server.Protocol)));
     }
 
-    /// <summary>What a quantum computer would break is not taken, even from a client that has nothing else: that is most of them.</summary>
+    /// <summary>What a quantum computer would break is not taken, even from a client that has nothing else: that is most of them. Nor is what is only smaller.</summary>
     [Theory]
-    [InlineData("X25519:P-256:P-384", null)]
-    [InlineData("X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024", null)]
-    [InlineData("MLKEM768:MLKEM512", null)] // which is, but by what few have
-    [InlineData("MLKEM1024", "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:ed25519")]
-    public void A_client_that_is_not_post_quantum_is_refused(string groups, string? schemes)
+    [InlineData("X25519:P-256:P-384", null, null)]
+    [InlineData("X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024", null, null)]
+    [InlineData("MLKEM768:MLKEM512", null, null)]
+    [InlineData("MLKEM1024", "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:ed25519", null)]
+    [InlineData("MLKEM1024", "mldsa65:mldsa44", null)]
+    [InlineData("MLKEM1024", null, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")]
+    public void A_client_without_the_profile_is_refused(string groups, string? schemes, string? suites)
     {
-        using var client = new OpenSslClient(_identity.CertificateFile, groups, schemes: schemes);
+        using var client = new OpenSslClient(_identity.CertificateFile, groups, suites ?? "TLS_AES_256_GCM_SHA384", schemes: schemes);
         using var server = new RecordsInMemory(_identity.Server);
         client.Shake();
         Assert.Equal(TlsAlert.HandshakeFailure, Assert.Throws<TlsException>(() => server.Receive(client.Take())).Alert);
