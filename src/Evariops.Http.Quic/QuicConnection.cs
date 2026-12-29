@@ -1,9 +1,9 @@
 using System.Buffers;
-using System.Net;
 using System.Security.Cryptography;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
 using Evariops.Http.Tls;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Quic;
 
@@ -13,11 +13,13 @@ namespace Evariops.Http.Quic;
 /// </summary>
 /// <remarks>
 /// One thread at a time answers. That may be the one that receives, when nothing has to be computed for long; the thread pool does the rest, and all of the handshake, whose
-/// keys and signature would make the other clients of the socket wait.
+/// keys and signature would make the other clients of the port wait.
 /// </remarks>
-internal sealed class QuicConnection(QuicEndpoint endpoint, UdpSocket socket, SocketAddress client, ulong name) : ServerConnection(endpoint.Stopping), IThreadPoolWorkItem
+internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPeer client, ulong name) : ServerConnection(endpoint.Stopping), IThreadPoolWorkItem
 {
     private const int MostWaiting = 64; // datagrams, during the handshake: a client has no more to say
+    private const int MostSendsHere = 2;
+    private const int Most = UdpPort.MostTogether * QuicLink.LeastDatagram; // bytes that leave together
 
     private QuicLink _link = null!;
     private Timer _timer = null!;
@@ -29,6 +31,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpSocket socket, So
 
     // Who answers, and whether there is more to do since
     private int _isBusy, _isWanted;
+    private int _sendsHere; // calls, by the thread that receives since it began to answer
     private long _ringsAt = long.MaxValue;
     private volatile bool _hasRung;
     private bool _hasFailed;
@@ -43,7 +46,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpSocket socket, So
         _timer = new Timer(static c => ((QuicConnection)c!).Ring(), this, Timeout.Infinite, Timeout.Infinite);
     }
 
-    public bool IsOf(SocketAddress from) => client.Equals(from);
+    public bool IsOf(in RingDatagramPath from) => client.Path.HasSameRemote(from);
 
     // ---- What comes -------------------------------------------------------------------------------------------------------
 
@@ -115,8 +118,10 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpSocket socket, So
     /// <summary>The same, for the thread that has received: here and now, unless it is long.</summary>
     public void Answer()
     {
-        if (TryBegin())
-            _ = AnswerAsync(isReceiving: true);
+        if (!TryBegin())
+            return;
+        _sendsHere = 0;
+        _ = AnswerAsync(isReceiving: true);
     }
 
     private bool TryBegin()
@@ -169,31 +174,44 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpSocket socket, So
     /// <summary>Sends all that there is. False: there is more, and the thread that receives has others to look after.</summary>
     private async ValueTask<bool> TrySendAsync(bool isReceiving)
     {
-        const int Datagram = QuicLink.LeastDatagram, Most = UdpSocket.MostTogether * Datagram;
-        byte[] datagrams = ArrayPool<byte>.Shared.Rent(Most);
-        try
+        while (true)
         {
-            while (true)
+            IMemoryOwner<byte> room = port.Rent();
+            int length;
+            bool isAll;
+            try
             {
-                int length = 0, last;
-                do
-                {
-                    last = _link.Write(datagrams.AsSpan(length, Datagram), QuicEndpoint.Now);
-                    length += last;
-                }
-                while (last == Datagram && length < Most);
-                if (length > 0)
-                    await socket.SendAsync(datagrams.AsMemory(0, length), client).ConfigureAwait(false);
-                if (last == 0)
-                    return true;
-                if (isReceiving && length == Most)
-                    return false;
+                isAll = Write(room.Memory.Span, out length);
             }
+            catch
+            {
+                room.Dispose();
+                throw;
+            }
+
+            if (length > 0)
+                await port.SendAsync(room, length, client).ConfigureAwait(false);
+            else
+                room.Dispose();
+            if (isAll)
+                return true;
+            if (isReceiving && (++_sendsHere >= MostSendsHere || length == Most))
+                return false;
         }
-        finally
+    }
+
+    /// <summary>Writes the next datagrams, as many as may leave together. Gives whether there is nothing behind them.</summary>
+    private bool Write(Span<byte> datagrams, out int length)
+    {
+        length = 0;
+        int last;
+        do
         {
-            ArrayPool<byte>.Shared.Return(datagrams);
+            last = _link.Write(datagrams.Slice(length, QuicLink.LeastDatagram), QuicEndpoint.Now);
+            length += last;
         }
+        while (last == QuicLink.LeastDatagram && length < Most);
+        return last == 0;
     }
 
     /// <summary>For the next time that there is something to do though nothing happens. A timer that rings too early is let to: most of what it is for is over by then.</summary>
@@ -252,7 +270,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpSocket socket, So
         }
         finally
         {
-            endpoint.Release();
+            await endpoint.ReleaseAsync().ConfigureAwait(false);
         }
     }
 

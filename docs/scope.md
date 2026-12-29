@@ -121,8 +121,8 @@ library beside the server, which it knows and which does not know it: who has no
 | Packets: their headers, several in a datagram, their numbers; how they are protected, and the keys that change under way; Retry, other versions, connections that were forgotten | there and tested, also with the QUIC of OpenSSL as a client |
 | A connection: its frames, the handshake over them, with both profiles and sessions, its streams and what each end may send, what came and what is told of it, the names of the client, its end | there and tested, without a network nor a clock: datagrams go in and out by calls. HTTP/3 is served over it so |
 | Losses (RFC 9002), how much is on its way at a time (CUBIC, RFC 9438, with the beginning of RFC 9406) and at what pace, and what else takes time: a client that has gone, a handshake that does not end, keys and names that are forgotten | there and tested, over paths that lose, delay and mix up what they carry, in a time that is made up; and with curl and OpenSSL, with datagrams that are lost for good |
-| UDP, by .NET's sockets: several on a port, that the kernel shares the clients among, and up to 54 datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, with the QUIC of OpenSSL, curl and Firefox as clients |
-| UDP by io_uring | to come: `HttpServerOptions.Transport` does not say anything of HTTP/3 yet |
+| UDP, by io_uring where the system has it and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says: several ports at an address, that the kernel shares the clients among, and up to 54 datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, both ways, with the QUIC of OpenSSL, curl and Firefox as clients |
+| Handlers run by the ring that received their request, as for HTTP/1.1 and HTTP/2 | to be measured first: the thread pool runs them |
 
 - **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, that neither profile takes.
   Browsers have `X25519MLKEM768` over QUIC as over TCP.
@@ -130,7 +130,10 @@ library beside the server, which it knows and which does not know it: who has no
   comes too early is dropped, and the client sends it again.
 - **What is written is copied, up to 512 KB of a connection**, for its writer to go on at once. Past that it is lent, and who wrote it waits until the client has it.
 - **There is no way for a client to move to another address** yet, and it is told so. One whose router gives it another port loses its connection, and makes another. It may change its name.
-- **Answers leave from the address that the system chooses**, which .NET's sockets do not let be said: on a host that has several, an endpoint is to listen to the one that clients use.
+- **On a host that has several addresses, a client is answered from the one that it speaks to**, on io_uring. .NET's sockets do not let that be said, and the system chooses: an endpoint
+  is to listen there to each address that clients use, and not to "any".
+- **The thread that receives answers what is short, and leaves the rest to the thread pool**: one client that is sent much does not keep the others of its port waiting, nor on io_uring
+  the connections of its ring.
 - **A client does not hear that the server has restarted**: what would end its connection at once is made by a key of the process that had it. It finds out once nothing answers.
 - **A datagram has 1200 bytes**, which every path takes. Most take more, and to find how much (RFC 8899) is to come; so is to hear from routers that they fill up (ECN).
 - **How much of a path is used is a test**, not a measure: over the simulated ones that lose nothing by themselves, from 1 Mb/s to 1 Gb/s, one response has about nine tenths of it, or more, once

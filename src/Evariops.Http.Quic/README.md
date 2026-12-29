@@ -18,7 +18,11 @@ Handlers are those of the other versions of HTTP, and so are the profiles of TLS
 
 Browsers come to it once a response over TLS has told them where it is, by a field that your handlers add: `alt-svc: h3=":443"`.
 
-On a host that has several addresses, listen to the one that clients use, and not to "any": answers leave from the address that the system chooses.
+UDP is carried by io_uring where the system has it, and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says for TCP. Handlers are run by the
+thread pool either way.
+
+On a host that has several addresses, an endpoint of "any" answers each client from the address that it speaks to on io_uring. .NET's sockets cannot be told so, and
+the system chooses: listen there to the addresses that clients use, one by one.
 
 The kernel gives a socket as much memory as `net.core.rmem_max` and `net.core.wmem_max` say, and the server asks for 4 MB. The defaults of many
 distributions are less, and lose datagrams when many come at once.

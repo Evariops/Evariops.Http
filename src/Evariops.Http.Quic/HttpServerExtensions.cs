@@ -24,6 +24,6 @@ public static class HttpServerExtensions
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(tls);
         TlsOffer offer = TlsOffer.Of(tls, "h3"u8.ToArray());
-        return server.Listen(address, offer, (options, stopping, failed) => new QuicEndpoint(address, offer, options.Backlog, stopping, failed));
+        return server.Listen(address, offer, context => new QuicEndpoint(address, offer, context));
     }
 }

@@ -11,12 +11,12 @@ namespace Evariops.Http;
 /// <summary>An HTTP server: it listens, serves each connection with its router, watches over all of them once a second, and stops without cutting a request.</summary>
 public sealed class HttpServer : IAsyncDisposable
 {
-    private sealed class Endpoint(IPEndPoint address, TlsOffer? tls, bool isHttp2, Func<HttpServerOptions, CancellationToken, Action<Exception>, ServerListener>? listens = null)
+    private sealed class Endpoint(IPEndPoint address, TlsOffer? tls, bool isHttp2, Func<ListenerContext, ServerListener>? listens = null)
     {
         public readonly IPEndPoint Address = address;
         public readonly TlsOffer? Tls = tls;
         public readonly bool IsHttp2 = isHttp2;
-        public readonly Func<HttpServerOptions, CancellationToken, Action<Exception>, ServerListener>? Listens = listens;
+        public readonly Func<ListenerContext, ServerListener>? Listens = listens;
     }
 
     private readonly Router _router;
@@ -69,8 +69,8 @@ public sealed class HttpServer : IAsyncDisposable
     /// <summary>Adds an endpoint that another library listens to: HTTP/3 comes over UDP, that this one does not know.</summary>
     /// <param name="address">Where to listen.</param>
     /// <param name="tls">What its clients may agree on.</param>
-    /// <param name="listens">Begins to listen, once the server starts: with its settings, what is cancelled when it stops, and who is told of what fails.</param>
-    internal HttpServer Listen(IPEndPoint address, TlsOffer tls, Func<HttpServerOptions, CancellationToken, Action<Exception>, ServerListener> listens) =>
+    /// <param name="listens">Begins to listen, once the server starts.</param>
+    internal HttpServer Listen(IPEndPoint address, TlsOffer tls, Func<ListenerContext, ServerListener> listens) =>
         Add(new Endpoint(address, tls, isHttp2: false, listens));
 
     private HttpServer Add(Endpoint endpoint)
@@ -110,13 +110,14 @@ public sealed class HttpServer : IAsyncDisposable
             foreach (Endpoint endpoint in _endpoints)
                 endpoint.Tls?.ThrowUnlessSupported();
             RingTransport? rings = RingsToUse();
+            var context = new ListenerContext(_options, rings, _stopping.Token, Tell);
             var listeners = new List<ServerListener>();
             try
             {
                 foreach (Endpoint endpoint in _endpoints)
                 {
                     listeners.Add(endpoint.Listens is not null
-                        ? endpoint.Listens(_options, _stopping.Token, Tell)
+                        ? endpoint.Listens(context)
                         : rings is not null
                         ? new RingListener(rings.Listen(endpoint.Address), _stopping.Token)
                         : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell));

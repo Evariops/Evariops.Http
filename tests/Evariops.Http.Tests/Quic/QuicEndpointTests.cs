@@ -5,13 +5,41 @@ using Evariops.Http.Hosting;
 using Evariops.Http.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
+using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.Http3.Http3Client;
 
 namespace Evariops.Http.Tests.Quic;
 
-/// <summary>An endpoint of UDP: what it does with datagrams that are nobody's, whom it knows and for how long, and what leaves by its sockets.</summary>
-public sealed class QuicEndpointTests : IAsyncDisposable
+public sealed class QuicEndpointOnRingsTests() : QuicEndpointTests(HttpTransport.Rings)
 {
+    /// <summary>On a machine that has several addresses, a client hears from the one that it speaks to: any other is a stranger's to it.</summary>
+    [Theory]
+    [InlineData("0.0.0.0", "127.0.0.1")]
+    [InlineData("0.0.0.0", "127.0.0.2")]
+    [InlineData("::", "127.0.0.3")]
+    public async Task A_client_is_answered_from_where_it_asks(string bound, string asked)
+    {
+        QuicEndpoint endpoint = Listen(address: IPAddress.Parse(bound));
+        var there = new IPEndPoint(IPAddress.Parse(asked), endpoint.Address.Port);
+        using var relay = new UdpRelay(there);
+        await using OpenSslQuic client = await ConnectAsync(relay.Address);
+        var body = new byte[300_000];
+        Assert.Equal(body, await AskAsync(client, body));
+        Assert.Equal(there, Assert.Single(relay.Heard).Key);
+
+        // And who has no connection
+        await Stranger.SendToAsync(Hello(1, version: 2), there, Cancelled);
+        SocketReceiveFromResult came = await Stranger.ReceiveFromAsync(new byte[2000], new IPEndPoint(IPAddress.Any, 0), Cancelled);
+        Assert.Equal(there, came.RemoteEndPoint);
+    }
+}
+
+public sealed class QuicEndpointOnSocketsTests() : QuicEndpointTests(HttpTransport.Sockets);
+
+/// <summary>An endpoint of UDP: what it does with datagrams that are nobody's, and whom it knows and for how long.</summary>
+public abstract class QuicEndpointTests : IAsyncDisposable
+{
+    private readonly RingTransport? _rings;
     private readonly TestIdentity _identity = new();
     private readonly CancellationTokenSource _stopping = new();
     private readonly List<Exception> _failures = [];
@@ -30,11 +58,20 @@ public sealed class QuicEndpointTests : IAsyncDisposable
     private readonly TaskCompletionSource<int> _knownAtTheEnd = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private QuicEndpoint? _endpoint;
 
-    private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
-
-    private QuicEndpoint Listen(int backlog = 512)
+    protected QuicEndpointTests(HttpTransport transport)
     {
-        _endpoint = new QuicEndpoint(new IPEndPoint(IPAddress.Loopback, 0), new TlsOffer([_identity.Server], ["h3"u8.ToArray()]), backlog, _stopping.Token, _failures.Add);
+        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        _rings = transport == HttpTransport.Rings ? new RingTransport(new RingTransportOptions { Failed = _failures.Add }) : null;
+    }
+
+    protected Socket Stranger => _stranger;
+
+    protected static CancellationToken Cancelled => TestContext.Current.CancellationToken;
+
+    private protected QuicEndpoint Listen(int backlog = 512, IPAddress? address = null)
+    {
+        var context = new ListenerContext(new HttpServerOptions { Backlog = backlog }, _rings, _stopping.Token, _failures.Add);
+        _endpoint = new QuicEndpoint(new IPEndPoint(address ?? IPAddress.Loopback, 0), new TlsOffer([_identity.Server], ["h3"u8.ToArray()]), context);
         _ = ServeAsync(_endpoint);
         _stranger.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         return _endpoint;
@@ -63,14 +100,14 @@ public sealed class QuicEndpointTests : IAsyncDisposable
         Assert.Empty(_failures);
     }
 
-    private async Task<OpenSslQuic> ConnectAsync(IPEndPoint? address = null)
+    private protected async Task<OpenSslQuic> ConnectAsync(IPEndPoint? address = null)
     {
         OpenSslQuic client = await OpenSslQuic.ConnectAsync(address ?? _endpoint!.Address, _identity.CertificateFile);
         await (await client.OpenAsync(isBidirectional: false)).WriteAsync((byte[])[0, .. Frame(Settings)]);
         return client;
     }
 
-    private static async Task<byte[]> AskAsync(OpenSslQuic client, byte[]? body = null)
+    private protected static async Task<byte[]> AskAsync(OpenSslQuic client, byte[]? body = null)
     {
         using OpenSslQuic.Stream stream = await client.OpenAsync();
         await stream.WriteAsync((byte[])[.. Block(Request(body is null ? "GET" : "POST")), .. body is null ? [] : Frame(Data, body)], ends: true);
@@ -94,7 +131,7 @@ public sealed class QuicEndpointTests : IAsyncDisposable
     }
 
     /// <summary>A packet that would begin a connection, and holds nothing that can be read.</summary>
-    private static byte[] Hello(byte name, uint version = 1, byte[]? token = null, int length = 1200, int nameLength = 8)
+    protected static byte[] Hello(byte name, uint version = 1, byte[]? token = null, int length = 1200, int nameLength = 8)
     {
         token ??= [];
         byte[] names = [(byte)nameLength, .. ((byte[])[name, 2, 3, 4, 5, 6, 7, 8]).AsSpan(0, nameLength), 4, 9, 9, 9, 9];
@@ -131,6 +168,31 @@ public sealed class QuicEndpointTests : IAsyncDisposable
         packet[1] = 9;
         Assert.NotEqual(first[^16..], (await AnswerAsync(packet))![^16..]);
         Assert.Null(await AnswerAsync(packet[..21], 200));
+    }
+
+    /// <summary>What a client sends by one call may come by one as well, side by side: each datagram is taken for itself, and the last may be shorter.</summary>
+    [Theory]
+    [InlineData(100, 100)]
+    [InlineData(100, 60)]
+    public async Task Datagrams_that_come_together_are_several(int size, int last)
+    {
+        const int Count = 20, Udp = 17, UdpSegment = 103;
+        Listen();
+        var sent = new byte[(Count - 1) * size + last];
+        for (int i = 0; i < Count; i++)
+            (sent[i * size], sent[i * size + 1]) = (0x40, (byte)i); // each for a connection that is not known, which it is told
+        _stranger.SetRawSocketOption(Udp, UdpSegment, BitConverter.GetBytes(size));
+        await _stranger.SendToAsync(sent, _endpoint!.Address, Cancelled);
+        var tokens = new HashSet<string>();
+        for (int i = 0; i < Count; i++)
+        {
+            var answer = new byte[2000];
+            int length = await _stranger.ReceiveAsync(answer, Cancelled);
+            Assert.InRange(length, 21, size - 1);
+            tokens.Add(Convert.ToHexString(answer.AsSpan(length - 16, 16)));
+        }
+
+        Assert.Equal(Count, tokens.Count);
     }
 
     [Fact]
@@ -216,7 +278,8 @@ public sealed class QuicEndpointTests : IAsyncDisposable
     [Fact]
     public void What_shows_a_client_is_of_its_address_and_of_now()
     {
-        SocketAddress here = new IPEndPoint(IPAddress.Loopback, 1000).Serialize(), there = new IPEndPoint(IPAddress.Loopback, 1001).Serialize(), far = new IPEndPoint(IPAddress.IPv6Loopback, 1000).Serialize();
+        byte[] here = Serialize(IPAddress.Loopback, 1000), there = Serialize(IPAddress.Loopback, 1001), far = Serialize(IPAddress.IPv6Loopback, 1000);
+        static byte[] Serialize(IPAddress address, int port) => new RingDatagramPath(new IPEndPoint(address, port).Serialize()).Remote.ToArray();
         EndpointSecrets secrets = new(), others = new();
         byte[] name = [1, 2, 3, 4, 5, 6, 7, 8, 9], token = new byte[EndpointSecrets.TokenLength(name)];
         secrets.WriteToken(token, name, here, now: 1_000_000);
@@ -275,6 +338,21 @@ public sealed class QuicEndpointTests : IAsyncDisposable
         await Assert.ThrowsAnyAsync<IOException>(() => answer);
     }
 
+    /// <summary>An address is one endpoint's until that is disposed, and free from then on.</summary>
+    [Fact]
+    public async Task An_endpoint_that_is_disposed_leaves_its_address()
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            var context = new ListenerContext(new HttpServerOptions(), _rings, _stopping.Token, _failures.Add);
+            var offer = new TlsOffer([_identity.Server], ["h3"u8.ToArray()]);
+            var first = new QuicEndpoint(new IPEndPoint(IPAddress.Loopback, 0), offer, context);
+            Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(() => new QuicEndpoint(first.Address, offer, context)).SocketErrorCode);
+            await first.DisposeAsync();
+            await new QuicEndpoint(first.Address, offer, context).DisposeAsync();
+        }
+    }
+
     // ---- What goes through ------------------------------------------------------------------------------------------------
 
     /// <summary>One datagram in twenty is lost for good, both ways, between two that have nothing in common but the RFC.</summary>
@@ -288,68 +366,5 @@ public sealed class QuicEndpointTests : IAsyncDisposable
         new Random(1).NextBytes(body);
         Assert.Equal(body, await AskAsync(client, body));
         Assert.InRange(relay.Carried, 850, 10_000);
-    }
-
-    /// <summary>Many datagrams leave by one call where the kernel cuts them, and one by one elsewhere: they are the same.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Datagrams_leave_together_or_not(bool isTogether)
-    {
-        UdpSocket[] sockets = UdpSocket.Open(new IPEndPoint(IPAddress.Loopback, 0), 1);
-        using UdpSocket socket = sockets[0];
-        Assert.True(socket.SendsTogether); // the kernel does so over the loopback
-        socket.SendsTogether = isTogether;
-        _stranger.ReceiveBufferSize = 1024 * 1024;
-        _stranger.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        SocketAddress to = _stranger.LocalEndPoint!.Serialize();
-        var sent = new byte[UdpSocket.MostTogether * QuicLink.LeastDatagram];
-        new Random(1).NextBytes(sent);
-        foreach (int length in (int[])[1, 1200, 1201, 6000, 6500, sent.Length])
-        {
-            await socket.SendAsync(sent.AsMemory(0, length), to);
-            var came = new byte[2000];
-            for (int at = 0; at < length; at += 1200)
-            {
-                int count = await _stranger.ReceiveAsync(came, Cancelled);
-                Assert.Equal(sent.AsSpan(at, Math.Min(1200, length - at)), came.AsSpan(0, count));
-            }
-        }
-
-        Assert.Equal(isTogether, socket.SendsTogether);
-    }
-
-    /// <summary>The sockets of a port share its clients, whoever they are.</summary>
-    [Fact]
-    public async Task A_port_has_several_sockets()
-    {
-        UdpSocket[] sockets = UdpSocket.Open(new IPEndPoint(IPAddress.Loopback, 0), 4);
-        Assert.Single(sockets.Select(static s => s.Address.Port).Distinct());
-        Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(() => UdpSocket.Open(sockets[0].Address, 4)).SocketErrorCode);
-        var came = new int[sockets.Length];
-        Task[] receiving = [.. sockets.Select((socket, i) => Task.Run(async () =>
-        {
-            var from = new SocketAddress(AddressFamily.InterNetwork);
-            try
-            {
-                while (await socket.ReceiveAsync(new byte[100], from) > 0)
-                    Interlocked.Increment(ref came[i]);
-            }
-            catch (Exception e) when (e is SocketException or ObjectDisposedException)
-            {
-            }
-        }))];
-        for (int i = 0; i < 100; i++)
-        {
-            using var client = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            await client.SendToAsync(new byte[1], sockets[0].Address, Cancelled);
-        }
-
-        for (int i = 0; i < 1000 && came.Sum() < 100; i++)
-            await Task.Delay(1, Cancelled);
-        Assert.All(came, static c => Assert.InRange(c, 5, 60));
-        foreach (UdpSocket socket in sockets)
-            socket.Dispose();
-        await Task.WhenAll(receiving);
     }
 }

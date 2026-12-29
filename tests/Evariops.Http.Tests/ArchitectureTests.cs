@@ -27,12 +27,12 @@ public sealed class ArchitectureTests
                 .Select(row => metadata.GetString(metadata.GetModuleReference(MetadataTokens.ModuleReferenceHandle(row)).Name)).Order(StringComparer.Ordinal));
     }
 
-    /// <summary>QUIC is beside the server, which does without it: it is .NET, that server, and nothing native.</summary>
+    /// <summary>QUIC is beside the server, which does without it: it is .NET, that server and its rings, and nothing native.</summary>
     [Fact]
     public void QUIC_needs_the_server_and_not_the_other_way_round()
     {
         Assembly quic = typeof(Evariops.Http.Quic.PacketKeys).Assembly;
-        Assert.All(quic.GetReferencedAssemblies(), static a => Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.Http", a.Name));
+        Assert.All(quic.GetReferencedAssemblies(), static a => Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.Http" or "Evariops.IO.Rings.Transport", a.Name));
         Assert.DoesNotContain(s_engine.GetReferencedAssemblies(), a => a.Name == quic.GetName().Name);
         using var file = new PEReader(File.OpenRead(quic.Location));
         Assert.Equal(0, file.GetMetadataReader().GetTableRowCount(TableIndex.ModuleRef));

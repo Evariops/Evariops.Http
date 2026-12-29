@@ -1,0 +1,29 @@
+using System.Buffers;
+using Evariops.IO.Rings.Transport;
+
+namespace Evariops.Http.Quic;
+
+/// <summary>The ports of an endpoint, by io_uring: each ring has one, and what comes there is taken by its thread.</summary>
+internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
+{
+    private sealed class Port(RingDatagramPort port) : UdpPort
+    {
+        public override IMemoryOwner<byte> Rent() => port.Rent();
+
+        public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to)
+        {
+            port.Send((RingDatagrams)room, length, QuicLink.LeastDatagram, to.Path);
+            return default;
+        }
+    }
+
+    public void Receive(RingDatagramPort port, Span<byte> datagrams, int size, in RingDatagramPath from)
+    {
+        var ours = (Port)(port.State ??= new Port(port));
+        for (; datagrams.Length > size; datagrams = datagrams[size..])
+            endpoint.Take(ours, datagrams[..size], from);
+        endpoint.Take(ours, datagrams, from);
+    }
+
+    public void EndReceive(RingDatagramPort port) => QuicEndpoint.Answer((Port)port.State!);
+}

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -9,6 +10,7 @@ using System.Threading.Channels;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
 using Evariops.Http.Tls;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Quic;
 
@@ -19,35 +21,38 @@ internal sealed class QuicEndpoint : ServerListener
     private static readonly QuicLimits s_limits = new(ConnectionWindow: 1024 * 1024, StreamWindow: 512 * 1024, OneWayStreamWindow: 64 * 1024, Http3Connection.MostRequests,
         Http3Connection.MostOthers, IdleTimeout: 135_000); // more than an engine waits for a request
 
-    private const int MostTouched = 32;     // datagrams that are taken before anything is answered
     private const int MostCrowded = 16;     // times the backlog: the handshakes under way when no other begins
     private const int LeastDestination = 8; // bytes of the name that a client gives the server at first (RFC 9000, 7.2)
 
-    private readonly UdpSocket[] _sockets;
+    private readonly IAsyncDisposable _ports;
     private readonly TlsOffer _offer;
-    private readonly int _backlog;
+    private readonly int _backlog; // the handshakes under way from which on a client has to show that it is at its address before anything is done for it
     private readonly Action<Exception> _failed;
     private readonly EndpointSecrets _secrets = new();
     private readonly ConcurrentDictionary<ulong, QuicConnection> _connections = new();
     private readonly Channel<ServerConnection> _accepted = Channel.CreateUnbounded<ServerConnection>();
-    private volatile bool _isUnbound, _isClosed;
+    private volatile bool _isUnbound;
     private int _handshakes;  // under way
     private int _served = 1;  // connections, and the endpoint itself as long as the server wants it
 
     /// <param name="address">Where to listen.</param>
     /// <param name="offer">What clients may agree on.</param>
-    /// <param name="backlog">The handshakes under way from which on a client has to show that it is at its address before anything is done for it.</param>
-    /// <param name="stopping">Cancelled when the server stops.</param>
-    /// <param name="failed">Told of what is no client's doing.</param>
+    /// <param name="server">For whom.</param>
     /// <exception cref="SocketException">The address cannot be listened to.</exception>
-    public QuicEndpoint(IPEndPoint address, TlsOffer offer, int backlog, CancellationToken stopping, Action<Exception> failed)
+    public QuicEndpoint(IPEndPoint address, TlsOffer offer, ListenerContext server)
     {
         const int MostSockets = 16;
-        (_offer, _backlog, Stopping, _failed) = (offer, backlog, stopping, failed);
-        _sockets = UdpSocket.Open(address, Math.Clamp(Environment.ProcessorCount / 2, 1, MostSockets));
-        Address = _sockets[0].Address;
-        foreach (UdpSocket socket in _sockets)
-            _ = Task.Run(() => ReceiveAsync(socket), CancellationToken.None);
+        (_offer, _backlog, Stopping, _failed) = (offer, server.Options.Backlog, server.Stopping, server.Failed);
+        if (server.Rings is not null)
+        {
+            IRingDatagramEndpoint ports = server.Rings.Bind(address, new UdpRings(this)); // from there on, datagrams come
+            (_ports, Address) = (ports, ports.Address);
+        }
+        else
+        {
+            var ports = new UdpSockets(address, Math.Clamp(Environment.ProcessorCount / 2, 1, MostSockets), this);
+            (_ports, Address) = (ports, ports.Address);
+        }
     }
 
     public override IPEndPoint Address { get; }
@@ -62,41 +67,26 @@ internal sealed class QuicEndpoint : ServerListener
 
     // ---- What comes ---------------------------------------------------------------------------------------------------
 
-    /// <summary>Takes what comes by a socket. What it brings about is sent once nothing more waits there: several datagrams have one answer.</summary>
-    private async Task ReceiveAsync(UdpSocket socket)
+    /// <summary>Takes a datagram, for the connection that it is of. What it brings about is sent once <see cref="Answer"/> is called.</summary>
+    /// <param name="port">Where it came. One thread at a time takes what comes to one.</param>
+    /// <param name="datagram">Its bytes, which are written over.</param>
+    /// <param name="from">Who sent it.</param>
+    public void Take(UdpPort port, Span<byte> datagram, in RingDatagramPath from)
     {
-        byte[] datagram = GC.AllocateUninitializedArray<byte>(UdpSocket.MostBytes, pinned: true);
-        var from = new SocketAddress(socket.Family);
-        var touched = new List<QuicConnection>(MostTouched);
-        while (!_isClosed)
-        {
-            try
-            {
-                ValueTask<int> receiving = socket.ReceiveAsync(datagram, from);
-                if (!receiving.IsCompleted || touched.Count >= MostTouched)
-                {
-                    foreach (QuicConnection one in touched)
-                        one.Answer();
-                    touched.Clear();
-                }
+        if (Find(port, datagram, from) is { } connection && !(port.Touched.Count > 0 && port.Touched[^1] == connection))
+            port.Touched.Add(connection);
+    }
 
-                int length = await receiving.ConfigureAwait(false);
-                if (Take(socket, datagram.AsSpan(0, length), from) is { } connection && !(touched.Count > 0 && touched[^1] == connection))
-                    touched.Add(connection);
-            }
-            catch (Exception e) when (e is SocketException or ObjectDisposedException)
-            {
-                // It is closed, which the loop sees; or it says that another datagram did not go through, which is no news here
-            }
-            catch (Exception e)
-            {
-                _failed(e);
-            }
-        }
+    /// <summary>Nothing more waits at a port, or so much came that it is time to answer: several datagrams have one answer.</summary>
+    public static void Answer(UdpPort port)
+    {
+        foreach (QuicConnection one in port.Touched)
+            one.Answer();
+        port.Touched.Clear();
     }
 
     /// <summary>Gives the connection that the datagram is of, if it is to answer.</summary>
-    private QuicConnection? Take(UdpSocket socket, Span<byte> datagram, SocketAddress from)
+    private QuicConnection? Find(UdpPort port, Span<byte> datagram, in RingDatagramPath from)
     {
         if (!PacketHeader.TryRead(datagram, EndpointSecrets.NameLength, out PacketHeader header))
             return null;
@@ -105,11 +95,11 @@ internal sealed class QuicEndpoint : ServerListener
         {
             if (header.Kind != PacketKind.Initial)
             {
-                AnswerStranger(socket, header, datagram.Length, from);
+                AnswerStranger(port, header, datagram.Length, from);
                 return null;
             }
 
-            if (datagram.Length < QuicLink.LeastDatagram || header.Destination.Length < LeastDestination || Begin(socket, header, from, now) is not { } begun)
+            if (datagram.Length < QuicLink.LeastDatagram || header.Destination.Length < LeastDestination || Begin(port, header, from, now) is not { } begun)
                 return null;
             connection = begun;
         }
@@ -122,22 +112,22 @@ internal sealed class QuicEndpoint : ServerListener
         name.Length == EndpointSecrets.NameLength && _connections.TryGetValue(BinaryPrimitives.ReadUInt64LittleEndian(name), out QuicConnection? connection) ? connection : null;
 
     /// <summary>The connection that a first packet is of: it may be the second of them, for a hello takes several. Null when it gets none.</summary>
-    private QuicConnection? Begin(UdpSocket socket, in PacketHeader header, SocketAddress from, long now)
+    private QuicConnection? Begin(UdpPort port, in PacketHeader header, in RingDatagramPath from, long now)
     {
-        ulong name = _secrets.NameOf(header.Destination, from);
+        ulong name = _secrets.NameOf(header.Destination, from.Remote);
         if (_connections.TryGetValue(name, out QuicConnection? connection))
             return connection;
         if (_isUnbound)
         {
-            var refusal = new byte[QuicLink.LeastDatagram];
-            _ = socket.SendAsync(refusal.AsMemory(0, OtherPackets.WriteRefusal(refusal, header)), from);
+            IMemoryOwner<byte> refusal = port.Rent();
+            _ = port.SendAsync(refusal, OtherPackets.WriteRefusal(refusal.Memory.Span, header), new UdpPeer(from));
             return null;
         }
 
         int handshakes = Volatile.Read(ref _handshakes);
-        if (!_secrets.TryReadToken(header.Token, from, now, out ReadOnlySpan<byte> beforeRetry) && handshakes >= _backlog)
+        if (!_secrets.TryReadToken(header.Token, from.Remote, now, out ReadOnlySpan<byte> beforeRetry) && handshakes >= _backlog)
         {
-            SendRetry(socket, header, from, now);
+            SendRetry(port, header, from, now);
             return null;
         }
 
@@ -146,10 +136,10 @@ internal sealed class QuicEndpoint : ServerListener
         Span<byte> own = stackalloc byte[EndpointSecrets.NameLength], resetToken = stackalloc byte[OtherPackets.ResetTokenLength];
         BinaryPrimitives.WriteUInt64LittleEndian(own, name);
         _secrets.WriteResetToken(resetToken, own);
-        connection = new QuicConnection(this, socket, Copy(from), name);
+        connection = new QuicConnection(this, port, new UdpPeer(from), name);
         connection.Begin(new QuicLink(_offer, header, own, resetToken, s_limits, beforeRetry, now, connection.Schedule));
         Interlocked.Increment(ref _handshakes);
-        QuicConnection there = _connections.GetOrAdd(name, connection); // another socket may have had the same, if the client's address was another's meanwhile
+        QuicConnection there = _connections.GetOrAdd(name, connection); // another port may have had the same, if the client's address was another's meanwhile
         if (there != connection)
         {
             connection.Forget();
@@ -159,27 +149,21 @@ internal sealed class QuicEndpoint : ServerListener
         return connection;
     }
 
-    private static SocketAddress Copy(SocketAddress address)
-    {
-        var copy = new SocketAddress(address.Family, address.Size);
-        address.Buffer.Span[..address.Size].CopyTo(copy.Buffer.Span);
-        return copy;
-    }
-
     // Those that have no connection are answered by one datagram, that is shorter than theirs, and nothing is kept of them
 
-    private void SendRetry(UdpSocket socket, in PacketHeader header, SocketAddress from, long now)
+    private void SendRetry(UdpPort port, in PacketHeader header, in RingDatagramPath from, long now)
     {
         Span<byte> name = stackalloc byte[EndpointSecrets.NameLength], token = stackalloc byte[EndpointSecrets.TokenLength(header.Destination)];
         RandomNumberGenerator.Fill(name);
-        _secrets.WriteToken(token, header.Destination, from, now);
-        var retry = new byte[QuicLink.LeastDatagram];
-        _ = socket.SendAsync(retry.AsMemory(0, OtherPackets.WriteRetry(retry, header, name, token)), from);
+        _secrets.WriteToken(token, header.Destination, from.Remote, now);
+        IMemoryOwner<byte> retry = port.Rent();
+        _ = port.SendAsync(retry, OtherPackets.WriteRetry(retry.Memory.Span, header, name, token), new UdpPeer(from));
     }
 
-    private void AnswerStranger(UdpSocket socket, in PacketHeader header, int length, SocketAddress from)
+    private void AnswerStranger(UdpPort port, in PacketHeader header, int length, in RingDatagramPath from)
     {
-        var answer = new byte[QuicLink.LeastDatagram];
+        IMemoryOwner<byte> room = port.Rent();
+        Span<byte> answer = room.Memory.Span[..QuicLink.LeastDatagram];
         int answered = 0;
         if (header.Kind == PacketKind.OtherVersion && length >= QuicLink.LeastDatagram)
         {
@@ -193,7 +177,9 @@ internal sealed class QuicEndpoint : ServerListener
         }
 
         if (answered > 0)
-            _ = socket.SendAsync(answer.AsMemory(0, answered), from);
+            _ = port.SendAsync(room, answered, new UdpPeer(from));
+        else
+            room.Dispose();
     }
 
     // ---- The connections ------------------------------------------------------------------------------------------------
@@ -208,14 +194,15 @@ internal sealed class QuicEndpoint : ServerListener
             connection.Refuse(); // the server has begun to stop
     }
 
-    /// <summary>The server has done with a connection that it was given. Once it has with all of them, and with the endpoint, nothing more is sent nor heard.</summary>
-    public void Release()
+    /// <summary>
+    /// The server has done with a connection that it was given. Once it has with all of them, and with the endpoint, nothing more is sent nor heard: the address is free when this
+    /// is over.
+    /// </summary>
+    public async ValueTask ReleaseAsync()
     {
         if (Interlocked.Decrement(ref _served) != 0)
             return;
-        _isClosed = true;
-        foreach (UdpSocket socket in _sockets)
-            socket.Dispose();
+        await _ports.DisposeAsync().ConfigureAwait(false);
         foreach (QuicConnection connection in _connections.Values)
             connection.Forget();
     }
@@ -247,14 +234,14 @@ internal sealed class QuicEndpoint : ServerListener
         return default;
     }
 
-    /// <summary>The sockets stay as long as a connection is served by them.</summary>
+    /// <summary>The ports stay as long as a connection is served by them.</summary>
     public override async ValueTask DisposeAsync()
     {
         await UnbindAsync().ConfigureAwait(false);
         while (_accepted.Reader.TryRead(out ServerConnection? connection))
             connection.Refuse(); // nobody waits for it: the server did not start
         if (Interlocked.Exchange(ref _isDisposed, 1) == 0)
-            Release();
+            await ReleaseAsync().ConfigureAwait(false);
     }
 
     private int _isDisposed;

@@ -6,13 +6,19 @@ using Evariops.Http.Tests.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
 using Evariops.Http.WebSockets;
+using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.Http3.Http3Client;
 
 namespace Evariops.Http.Tests.Server;
 
-/// <summary>HTTP/3 over the network, from a socket to a handler and back, asked by the QUIC of OpenSSL.</summary>
-public sealed class Http3Tests : IAsyncDisposable
+public sealed class Http3OnRingsTests() : Http3Tests(HttpTransport.Rings);
+
+public sealed class Http3OnSocketsTests() : Http3Tests(HttpTransport.Sockets);
+
+/// <summary>HTTP/3 over the network, from a port to a handler and back, asked by the QUIC of OpenSSL.</summary>
+public abstract class Http3Tests : IAsyncDisposable
 {
+    private readonly HttpTransport _transport;
     private static readonly byte[] s_large = [.. Enumerable.Range(0, 5_000_000).Select(static i => (byte)(i * 31 >> 3))];
 
     private readonly TaskCompletionSource _began = new(TaskCreationOptions.RunContinuationsAsynchronously), _goesOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -22,8 +28,10 @@ public sealed class Http3Tests : IAsyncDisposable
     private readonly Router _router;
     private HttpServer _server;
 
-    public Http3Tests()
+    protected Http3Tests(HttpTransport transport)
     {
+        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        _transport = transport;
         _router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {
@@ -77,7 +85,7 @@ public sealed class Http3Tests : IAsyncDisposable
                 }
                 while (await socket.WaitAsync());
             });
-        _server = new HttpServer(_router);
+        _server = NewServer();
     }
 
     public async ValueTask DisposeAsync()
@@ -104,10 +112,13 @@ public sealed class Http3Tests : IAsyncDisposable
     /// <summary>The certificates that can be had here: that of browsers needs .NET 11.</summary>
     private TlsCertificate[] Certificates => TlsProfile.Web.IsSupported ? [_strict.ToCertificate(), _web.ToCertificate()] : [_strict.ToCertificate()];
 
-    private void Start(HttpServerOptions? options = null)
+    private HttpServer NewServer(int mostConnections = int.MaxValue) => new(_router, new HttpServerOptions { Transport = _transport, MaxConnections = mostConnections });
+
+    private void Start(int mostConnections = int.MaxValue)
     {
-        _server = new HttpServer(_router, options).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Certificates);
+        _server = NewServer(mostConnections).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Certificates);
         _server.Start();
+        Assert.Equal(_transport == HttpTransport.Rings, _server.IsOnRings);
     }
 
     /// <summary>A client of one profile or the other, that says of itself what it has to.</summary>
@@ -235,13 +246,13 @@ public sealed class Http3Tests : IAsyncDisposable
     public async Task Every_version_is_served_on_one_port()
     {
         var address = new IPEndPoint(IPAddress.IPv6Any, 0);
-        await using (HttpServer first = new HttpServer(_router).Listen(address, Certificates))
+        await using (HttpServer first = NewServer().Listen(address, Certificates))
         {
             first.Start();
             address = new IPEndPoint(IPAddress.IPv6Any, first.Addresses[0].Port); // which is free once it has stopped
         }
 
-        _server = new HttpServer(_router).Listen(address, Certificates).ListenHttp3(address, Certificates);
+        _server = NewServer().Listen(address, Certificates).ListenHttp3(address, Certificates);
         _server.Start();
         foreach (IPAddress host in (IPAddress[])[IPAddress.Loopback, IPAddress.IPv6Loopback])
         {
@@ -301,7 +312,7 @@ public sealed class Http3Tests : IAsyncDisposable
     [Fact]
     public async Task One_connection_too_many_is_refused()
     {
-        Start(new HttpServerOptions { MaxConnections = 2 });
+        Start(mostConnections: 2);
         OpenSslQuic first = await ConnectAsync();
         await AssertHelloAsync(first);
         await AssertHelloAsync(await ConnectAsync());
@@ -314,12 +325,12 @@ public sealed class Http3Tests : IAsyncDisposable
         await AssertHelloAsync(await ConnectAsync());
     }
 
-    /// <summary>All the sockets of an endpoint share its port, and nobody else does: he would have a part of its clients.</summary>
+    /// <summary>All the ports of an endpoint share its address, and nobody else does: he would have a part of its clients.</summary>
     [Fact]
     public async Task A_port_is_of_one_endpoint()
     {
         Start();
-        await using HttpServer second = new HttpServer(_router).ListenHttp3(_server.Addresses[0], Certificates);
+        await using HttpServer second = NewServer().ListenHttp3(_server.Addresses[0], Certificates);
         Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(second.Start).SocketErrorCode);
         Assert.Empty(second.Addresses);
         await AssertHelloAsync(await ConnectAsync());

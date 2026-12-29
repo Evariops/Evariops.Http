@@ -3,13 +3,13 @@ namespace Evariops.Http;
 /// <summary>What a server may be told beside its endpoints.</summary>
 public sealed class HttpServerOptions
 {
-    /// <summary>What carries the connections: io_uring where the system has it, unless it is told otherwise.</summary>
+    /// <summary>What carries the connections, and the datagrams of HTTP/3: io_uring where the system has it, unless it is told otherwise.</summary>
     public HttpTransport Transport { get; init; }
 
     /// <summary>
     /// Whether handlers may block their thread, on a lock, a <c>Task.Result</c> or a synchronous call. False, the default: on io_uring, they are run by the
     /// ring that received their request, and one that blocks keeps every other connection of that ring waiting. True: by the thread pool, which is
-    /// slower. Over .NET's sockets, they always are.
+    /// slower. Over .NET's sockets, and over HTTP/3, they always are.
     /// </summary>
     public bool HandlersMayBlock { get; init; }
 

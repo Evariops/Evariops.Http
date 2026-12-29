@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 
@@ -26,6 +27,9 @@ internal sealed class UdpRelay : IDisposable
 
     public int Carried;
 
+    /// <summary>Where the server's datagrams have come from.</summary>
+    public ConcurrentDictionary<EndPoint, int> Heard { get; } = new();
+
     /// <summary>From now on, the client seems to be elsewhere.</summary>
     public void Move()
     {
@@ -50,6 +54,8 @@ internal sealed class UdpRelay : IDisposable
                 SocketReceiveFromResult came = await socket.ReceiveFromAsync(datagram, SocketFlags.None, new IPEndPoint(IPAddress.Any, 0));
                 if (fromClient)
                     _client = came.RemoteEndPoint;
+                else
+                    Heard.AddOrUpdate(came.RemoteEndPoint, 1, static (_, n) => n + 1);
                 Interlocked.Increment(ref Carried);
                 bool isLost;
                 lock (_random)

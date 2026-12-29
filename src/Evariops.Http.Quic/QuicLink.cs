@@ -142,8 +142,15 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <summary>Whether the client and the server agreed: the streams may be served.</summary>
     public bool IsAgreed => _isAgreed;
 
-    /// <summary>Whether it is over, for either end.</summary>
-    public bool IsOver => _state != State.Open;
+    /// <summary>Whether it is over, and the client knows, or is not there to hear so. Whoever carries it sends all that <see cref="Write"/> gives before it asks.</summary>
+    public bool IsOver
+    {
+        get
+        {
+            lock (Hold)
+                return _state == State.Drained || (_state == State.Closing && !_tellsEnd);
+        }
+    }
 
     /// <summary>Whether nothing is to be known of it any more: no packet of it comes, or only some that are of no use. Whoever carries it forgets it.</summary>
     public bool IsGone => _isGone;

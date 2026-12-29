@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Net;
 using System.Security.Cryptography;
 
 namespace Evariops.Http.Quic;
@@ -22,7 +21,9 @@ internal sealed class EndpointSecrets
     /// The name of a connection, from the one that its client gave it with its first packet: the same for each datagram that has that one, for a client may send several before
     /// it hears of ours. Nobody else can tell it beforehand.
     /// </summary>
-    public ulong NameOf(ReadOnlySpan<byte> firstDestination, SocketAddress client)
+    /// <param name="firstDestination">How the client names the server at first.</param>
+    /// <param name="client">Its address, as the system has it.</param>
+    public ulong NameOf(ReadOnlySpan<byte> firstDestination, ReadOnlySpan<byte> client)
     {
         Span<byte> hash = stackalloc byte[HMACSHA256.HashSizeInBytes];
         Hash(OfName, 0, client, firstDestination, hash);
@@ -36,7 +37,7 @@ internal sealed class EndpointSecrets
     public static int TokenLength(ReadOnlySpan<byte> firstDestination) => sizeof(long) + Tag + firstDestination.Length;
 
     /// <summary>What a client brings back that was asked to begin again: when that was, and how it named the server at first.</summary>
-    public void WriteToken(Span<byte> to, ReadOnlySpan<byte> firstDestination, SocketAddress client, long now)
+    public void WriteToken(Span<byte> to, ReadOnlySpan<byte> firstDestination, ReadOnlySpan<byte> client, long now)
     {
         Span<byte> hash = stackalloc byte[HMACSHA256.HashSizeInBytes];
         Hash(OfToken, now, client, firstDestination, hash);
@@ -46,7 +47,7 @@ internal sealed class EndpointSecrets
     }
 
     /// <summary>Whether the client was given that, at the address where it is now, and lately. One from elsewhere is as good as none (RFC 9000, 8.1.3).</summary>
-    public bool TryReadToken(ReadOnlySpan<byte> token, SocketAddress client, long now, out ReadOnlySpan<byte> firstDestination)
+    public bool TryReadToken(ReadOnlySpan<byte> token, ReadOnlySpan<byte> client, long now, out ReadOnlySpan<byte> firstDestination)
     {
         const long Lasts = 10_000_000; // microseconds: it comes back at once
         firstDestination = default;
@@ -62,10 +63,10 @@ internal sealed class EndpointSecrets
         return true;
     }
 
-    private void Hash(byte what, long time, SocketAddress client, ReadOnlySpan<byte> destination, Span<byte> into)
+    private void Hash(byte what, long time, ReadOnlySpan<byte> client, ReadOnlySpan<byte> destination, Span<byte> into)
     {
         Span<byte> all = stackalloc byte[1 + sizeof(long) + 1 + MostAddress + PacketHeader.MostId];
-        ReadOnlySpan<byte> address = client.Buffer.Span[..Math.Min(client.Size, MostAddress)];
+        ReadOnlySpan<byte> address = client[..Math.Min(client.Length, MostAddress)];
         all[0] = what;
         BinaryPrimitives.WriteInt64LittleEndian(all[1..], time);
         all[1 + sizeof(long)] = (byte)address.Length;

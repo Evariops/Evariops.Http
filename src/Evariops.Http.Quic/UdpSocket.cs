@@ -1,30 +1,51 @@
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Quic;
 
-/// <summary>
-/// A socket of UDP on the port of an endpoint, by .NET. There are several on one port: the kernel shares the clients among them, and what comes from one address always goes to
-/// the same.
-/// </summary>
-internal sealed class UdpSocket : IDisposable
+/// <summary>The ports of an endpoint, by .NET: each is a socket, that a task receives from.</summary>
+internal sealed class UdpSockets : IAsyncDisposable
 {
-    /// <summary>The datagrams that may leave by one call: the kernel, or the network card, cuts them apart. As many as an IP packet could hold.</summary>
-    public const int MostTogether = 54;
+    private readonly UdpSocket[] _sockets;
+    private readonly Task[] _receiving;
 
-    /// <summary>The bytes of the largest datagram that there is.</summary>
-    public const int MostBytes = 65_535;
+    /// <exception cref="SocketException">The address cannot be listened to: another process, or another endpoint, does.</exception>
+    public UdpSockets(IPEndPoint address, int count, QuicEndpoint endpoint)
+    {
+        _sockets = UdpSocket.Open(address, count);
+        Address = _sockets[0].Address;
+        _receiving = [.. _sockets.Select(socket => Task.Run(() => socket.ReceiveAllAsync(endpoint)))];
+    }
+
+    public IPEndPoint Address { get; }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (UdpSocket socket in _sockets)
+            socket.Dispose();
+        await Task.WhenAll(_receiving).ConfigureAwait(false);
+    }
+}
+
+/// <summary>A socket of UDP, by .NET. An answer leaves from the address that the system chooses, on a machine that has several.</summary>
+internal sealed class UdpSocket : UdpPort, IDisposable
+{
+    private const int MostBytes = 65_535; // of the largest datagram that there is
+    private const int MostTouched = 32;   // connections that something came for, before any answers
+    private const int MostKept = 64;      // rooms that wait to be written to, once a rush is over
 
     private const int BufferSize = 4 * 1024 * 1024; // of the kernel, which gives no more than it is told to (net.core.rmem_max)
 
     private readonly Socket _socket;
-    private volatile bool _sendsTogether;
+    private readonly ConcurrentQueue<Room> _rooms = new();
+    private volatile bool _sendsTogether, _isClosed;
 
     private UdpSocket(Socket socket) => _socket = socket;
 
     public IPEndPoint Address => (IPEndPoint)_socket.LocalEndPoint!;
-
-    public AddressFamily Family => _socket.AddressFamily;
 
     /// <summary>Whether several datagrams leave by one call. Not where the network card, and the kernel for it, would not cut them.</summary>
     public bool SendsTogether
@@ -92,15 +113,65 @@ internal sealed class UdpSocket : IDisposable
         }
     }
 
-    /// <summary>The next datagram, and who sent it.</summary>
-    /// <exception cref="ObjectDisposedException">The socket is closed; or a <see cref="SocketException"/> says so.</exception>
-    public ValueTask<int> ReceiveAsync(Memory<byte> into, SocketAddress from) => _socket.ReceiveFromAsync(into, SocketFlags.None, from);
+    // ---- What comes ---------------------------------------------------------------------------------------------------
 
-    /// <summary>
-    /// Sends datagrams that lie one behind the other, all of <see cref="QuicLink.LeastDatagram"/> bytes but the last, which may have less. One that does not leave is lost, as
-    /// it may be on its way.
-    /// </summary>
-    public ValueTask SendAsync(ReadOnlyMemory<byte> datagrams, SocketAddress to)
+    /// <summary>Gives the endpoint what comes, until the socket is closed. What it brings about is sent once nothing more waits here: several datagrams have one answer.</summary>
+    public async Task ReceiveAllAsync(QuicEndpoint endpoint)
+    {
+        byte[] datagram = GC.AllocateUninitializedArray<byte>(MostBytes, pinned: true);
+        var from = new SocketAddress(_socket.AddressFamily);
+        while (!_isClosed)
+        {
+            try
+            {
+                ValueTask<int> receiving = _socket.ReceiveFromAsync(datagram, SocketFlags.None, from);
+                if (!receiving.IsCompleted || Touched.Count >= MostTouched)
+                    QuicEndpoint.Answer(this);
+                int length = await receiving.ConfigureAwait(false);
+                endpoint.Take(this, datagram.AsSpan(0, length), new RingDatagramPath(from));
+            }
+            catch (Exception e) when (e is SocketException or ObjectDisposedException)
+            {
+                // It is closed, which the loop sees; or it says that another datagram did not go through, which is no news here
+            }
+            catch (Exception e)
+            {
+                endpoint.Tell(e);
+            }
+        }
+    }
+
+    // ---- What leaves --------------------------------------------------------------------------------------------------
+
+    private sealed class Room(UdpSocket socket) : IMemoryOwner<byte>
+    {
+        public Memory<byte> Memory { get; } = GC.AllocateUninitializedArray<byte>(MostTogether * QuicLink.LeastDatagram, pinned: true);
+
+        public void Dispose()
+        {
+            if (socket._rooms.Count < MostKept)
+                socket._rooms.Enqueue(this);
+        }
+    }
+
+    public override IMemoryOwner<byte> Rent() => _rooms.TryDequeue(out Room? room) ? room : new Room(this);
+
+    public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to)
+    {
+        ValueTask sending = SendAsync(room.Memory[..length], to.Address);
+        if (!sending.IsCompletedSuccessfully)
+            return WaitAsync(sending, room);
+        room.Dispose();
+        return default;
+    }
+
+    private static async ValueTask WaitAsync(ValueTask sending, IMemoryOwner<byte> room)
+    {
+        await sending.ConfigureAwait(false);
+        room.Dispose();
+    }
+
+    private ValueTask SendAsync(ReadOnlyMemory<byte> datagrams, SocketAddress to)
     {
         if (datagrams.Length <= QuicLink.LeastDatagram || _sendsTogether)
         {
@@ -158,5 +229,9 @@ internal sealed class UdpSocket : IDisposable
         }
     }
 
-    public void Dispose() => _socket.Dispose();
+    public void Dispose()
+    {
+        _isClosed = true;
+        _socket.Dispose();
+    }
 }

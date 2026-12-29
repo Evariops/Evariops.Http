@@ -243,6 +243,18 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
             await Assert.ThrowsAnyAsync<IOException>(async () => await stream.WriteAsync(new byte[1], true));
     }
 
+    /// <summary>10.2: one that the server ends is over once its client is told, and not before: whoever carries it closes the port then.</summary>
+    [Fact]
+    public async Task A_connection_is_over_once_its_client_is_told()
+    {
+        QuicClient client = Client().Connect();
+        await client.Link.CloseAsync(0x100);
+        Assert.False(client.Link.IsOver);
+        client.Hear();
+        Assert.Equal([(Application, FrameType.CloseByApplication, 0x100L)], client.Ends);
+        Assert.True(client.Link.IsOver);
+    }
+
     /// <summary>12.4: only the frames of the handshake are in its packets.</summary>
     [Theory]
     [InlineData(new byte[] { FrameType.MaxData, 1 })]
