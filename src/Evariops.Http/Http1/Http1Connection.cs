@@ -373,7 +373,12 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
 
         if (version.Length == 8 && version.StartsWith("HTTP/"u8) && char.IsAsciiDigit((char)version[5]) && version[6] == '.' && char.IsAsciiDigit((char)version[7]))
+        {
+            if (version[5] == '1')
+                return; // a later one of HTTP/1: served as the last that is known (RFC 9110, 2.5)
             RequestException.Throw(505, "This version of HTTP is not served.");
+        }
+
         RequestException.Throw(400, "The request line is not valid.");
     }
 

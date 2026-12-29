@@ -1,0 +1,224 @@
+using System.Buffers.Binary;
+using System.Text;
+using Evariops.Http.WebSockets;
+
+namespace Evariops.Http.Conformance;
+
+/// <summary>WebSockets as RFC 6455 wants them: the handshake, the frames, their cuts, their text, and their end.</summary>
+public sealed class WebSocketFrames
+{
+    private const int Continuation = 0, Text = 1, Binary = 2, Close = 8, Ping = 9, Pong = 10;
+
+    private static readonly Router s_router = new Router().Map(Verb.Get, "/ws", static async exchange =>
+    {
+        using WebSocketLink? socket = exchange.AcceptWebSocket();
+        if (socket is null)
+        {
+            if (!exchange.HasStarted)
+                exchange.Respond(400);
+            return;
+        }
+
+        do
+        {
+            while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
+                socket.Write(kind, message);
+        }
+        while (await socket.WaitAsync());
+    });
+
+    private static string Upgrade(string without = "", string with = "") =>
+        string.Concat(new[]
+        {
+            "GET /ws HTTP/1.1\r\n", "Host: a\r\n", "Upgrade: websocket\r\n", "Connection: keep-alive, Upgrade\r\n", "Sec-WebSocket-Version: 13\r\n", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+        }.Where(l => without.Length == 0 || !l.StartsWith(without, StringComparison.Ordinal))) + with + "\r\n";
+
+    private static byte[] Frame(int code, byte[] payload, bool isLast = true, bool isMasked = true, int reserved = 0)
+    {
+        byte[] mask = [0x37, 0xFA, 0x21, 0x3D];
+        byte first = (byte)((isLast ? 0x80 : 0) | reserved | code), masked = (byte)(isMasked ? 0x80 : 0);
+        var length = new byte[8];
+        BinaryPrimitives.WriteInt64BigEndian(length, payload.Length);
+        byte[] header = payload.Length < 126 ? [first, (byte)(masked | payload.Length)]
+            : payload.Length <= ushort.MaxValue ? [first, (byte)(masked | 126), .. length[6..]]
+            : [first, (byte)(masked | 127), .. length];
+        return isMasked ? [.. header, .. mask, .. payload.Select((b, i) => (byte)(b ^ mask[i % 4]))] : [.. header, .. payload];
+    }
+
+    private static byte[] Frame(int code, string text, bool isLast = true) => Frame(code, Encoding.UTF8.GetBytes(text), isLast);
+
+    private static List<(int Code, byte[] Payload)> Read(byte[] bytes)
+    {
+        var frames = new List<(int, byte[])>();
+        for (int at = 0; at < bytes.Length;)
+        {
+            Assert.Equal(0x80, bytes[at] & 0xF0); // whole, and nothing reserved
+            Assert.Equal(0, bytes[at + 1] & 0x80); // 5.1: a server masks nothing
+            int length = bytes[at + 1], header = 2;
+            if (length == 126)
+                (length, header) = (BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(at + 2)), 4);
+            else if (length == 127)
+                (length, header) = ((int)BinaryPrimitives.ReadInt64BigEndian(bytes.AsSpan(at + 2)), 10);
+            frames.Add((bytes[at] & 0xF, bytes[(at + header)..(at + header + length)]));
+            at += header + length;
+        }
+
+        return frames;
+    }
+
+    private static async Task<(EngineConnection Connection, List<(int Code, byte[] Payload)> Frames)> SendAsync(params byte[][] frames)
+    {
+        var connection = new EngineConnection(s_router);
+        await connection.SendAsync(Upgrade());
+        connection.TakeAnswer();
+        var got = new List<byte>();
+        foreach (byte[] frame in frames)
+        {
+            if (connection.Served.IsCompleted)
+                break;
+            await connection.SendAsync(frame);
+            got.AddRange(connection.TakeAnswer());
+        }
+
+        return (connection, Read([.. got]));
+    }
+
+    // ---- The handshake (4.2) -----------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_handshake_of_the_RFC()
+    {
+        string answer = await EngineConnection.AnswerAsync(s_router, Upgrade());
+        Assert.StartsWith("HTTP/1.1 101 Switching Protocols\r\n", answer);
+        Assert.Contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n", answer);
+        Assert.Contains("Upgrade: websocket\r\n", answer);
+        Assert.Contains("Connection: Upgrade\r\n", answer);
+    }
+
+    [Theory]
+    [InlineData("Upgrade", "")]
+    [InlineData("Upgrade", "Upgrade: h2c\r\n")]
+    [InlineData("Connection", "")]
+    [InlineData("Connection", "Connection: keep-alive\r\n")]
+    [InlineData("Sec-WebSocket-Key", "")]
+    [InlineData("Sec-WebSocket-Key", "Sec-WebSocket-Key: short\r\n")]
+    [InlineData("Sec-WebSocket-Version", "", 426)]
+    [InlineData("Sec-WebSocket-Version", "Sec-WebSocket-Version: 8\r\n", 426)]
+    public async Task What_is_no_handshake_is_refused(string without, string with, int status = 400) =>
+        Assert.StartsWith($"HTTP/1.1 {status} ", await EngineConnection.AnswerAsync(s_router, Upgrade(without, with)));
+
+    // ---- Messages (5) ------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(125)]
+    [InlineData(126)]
+    [InlineData(127)]
+    [InlineData(4_096)]
+    [InlineData(4_097)]
+    [InlineData(65_535)]
+    [InlineData(65_536)]
+    [InlineData(1_000_000)]
+    public async Task A_message_comes_back_whatever_its_length(int length)
+    {
+        var message = new byte[length];
+        new Random(length).NextBytes(message);
+        (int code, byte[] payload) = Assert.Single((await SendAsync(Frame(Binary, message))).Frames);
+        Assert.Equal(Binary, code);
+        Assert.True(message.AsSpan().SequenceEqual(payload));
+    }
+
+    [Fact]
+    public async Task Messages_that_come_together_come_back_in_order() =>
+        Assert.Equal(["0", "1", "2", "3"], (await SendAsync([.. Enumerable.Range(0, 4).SelectMany(static i => Frame(Text, $"{i}"))])).Frames.Select(static f => Encoding.UTF8.GetString(f.Payload)));
+
+    /// <summary>5.4: one message, and what is told of the connection in between.</summary>
+    [Fact]
+    public async Task A_message_in_pieces_comes_back_whole()
+    {
+        (EngineConnection connection, List<(int Code, byte[] Payload)> got) = await SendAsync(
+            Frame(Text, "a\u00e9", isLast: false), Frame(Ping, "still there?"), Frame(Continuation, "", isLast: false), Frame(Continuation, "b"), Frame(Text, "next"));
+        Assert.Equal([(Pong, "still there?"), (Text, "a\u00e9b"), (Text, "next")], got.Select(static f => (f.Code, Encoding.UTF8.GetString(f.Payload))));
+        Assert.False(connection.Served.IsCompleted);
+    }
+
+    /// <summary>5.6: a symbol may be cut between two frames.</summary>
+    [Fact]
+    public async Task A_symbol_in_two_pieces_is_one()
+    {
+        byte[] text = Encoding.UTF8.GetBytes("\u20ac\U0001F600");
+        for (int cut = 0; cut <= text.Length; cut++)
+        {
+            (int code, byte[] payload) = Assert.Single((await SendAsync(Frame(Text, text[..cut], isLast: false), Frame(Continuation, text[cut..]))).Frames);
+            Assert.Equal(Text, code);
+            Assert.Equal(text, payload);
+        }
+    }
+
+    [Fact]
+    public async Task Frames_are_the_same_wherever_they_are_cut()
+    {
+        byte[] sent = [.. Frame(Text, "one"), .. Frame(Ping, "p"), .. Frame(Binary, new byte[200]), .. Frame(Text, "tw", isLast: false), .. Frame(Continuation, "o")];
+        for (int cut = 1; cut < sent.Length; cut++)
+        {
+            List<(int Code, byte[] Payload)> got = (await SendAsync(sent[..cut], sent[cut..])).Frames;
+            Assert.Equal([(Text, 3), (Pong, 1), (Binary, 200), (Text, 3)], got.Select(static f => (f.Code, f.Payload.Length)));
+        }
+    }
+
+    // ---- What is wrong (5, 7.4.1 and 8.1) ----------------------------------------------------------------------
+
+    public static TheoryData<string, int, byte[][]> Wrong => new()
+    {
+        { "5.1: no mask", 1002, [Frame(Text, [1], isMasked: false)] },
+        { "5.2: a reserved bit", 1002, [Frame(Text, [], reserved: 0x40)] },
+        { "5.2: the last reserved bit", 1002, [Frame(Text, [], reserved: 0x10)] },
+        { "5.2: an unknown message", 1002, [Frame(3, [])] },
+        { "5.2: an unknown control", 1002, [Frame(11, [])] },
+        { "5.2: a length below 0", 1002, [[0x82, 0xFF, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]] },
+        { "5.4: the rest of nothing", 1002, [Frame(Continuation, [])] },
+        { "5.4: a message among the pieces of another", 1002, [Frame(Text, "a", isLast: false), Frame(Text, "b")] },
+        { "5.5: a control of more than 125 bytes", 1002, [Frame(Ping, new byte[126])] },
+        { "5.5: a control in pieces", 1002, [Frame(Ping, "a", isLast: false)] },
+        { "5.6: text that is none", 1007, [Frame(Text, [0xC0, 0xAF])] },
+        { "5.6: half of a surrogate", 1007, [Frame(Text, [0xED, 0xA0, 0x80])] },
+        { "5.6: a symbol that is cut at the end", 1007, [Frame(Text, [0xE2, 0x82], isLast: false), Frame(Continuation, [])] },
+        { "7.1.5: a close of one byte", 1002, [Frame(Close, [3])] },
+        { "7.1.6: a reason that is no text", 1007, [Frame(Close, [0x03, 0xE8, 0xFF])] },
+        { "7.4.1: 1005 is never sent", 1002, [Frame(Close, [0x03, 0xED])] },
+        { "7.4.1: 1006 is never sent", 1002, [Frame(Close, [0x03, 0xEE])] },
+        { "7.4.2: 999", 1002, [Frame(Close, [0x03, 0xE7])] },
+        { "7.4.2: 2000", 1002, [Frame(Close, [0x07, 0xD0])] },
+        { "7.4.2: 5000", 1002, [Frame(Close, [0x13, 0x88])] },
+        { "10.4: a message larger than is held", 1009, [Frame(Binary, new byte[1_048_577])] },
+        { "10.4: the same in pieces", 1009, [Frame(Binary, new byte[600_000], isLast: false), Frame(Continuation, new byte[600_000])] },
+    };
+
+    [Theory]
+    [MemberData(nameof(Wrong))]
+    public async Task What_is_wrong_ends_the_connection(string what, int code, byte[][] frames)
+    {
+        (EngineConnection connection, List<(int Code, byte[] Payload)> got) = await SendAsync([.. frames, Frame(Text, "ignored")]);
+        (int last, byte[] payload) = Assert.Single(got);
+        Assert.True((Close, code) == (last, BinaryPrimitives.ReadUInt16BigEndian(payload)), $"{what}: {last}, {Convert.ToHexString(payload)}");
+        Assert.True(connection.Served.IsCompleted);
+    }
+
+    /// <summary>5.5.1 and 7.4: the server answers with the code that it was given, and then says nothing more.</summary>
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(1001)]
+    [InlineData(1011)]
+    [InlineData(3000)]
+    [InlineData(4999)]
+    [InlineData(-1, 1000)] // none
+    public async Task A_client_that_closes_is_answered(int code, int answered = 0)
+    {
+        byte[] payload = code < 0 ? [] : [(byte)(code >> 8), (byte)code, .. "bye"u8];
+        (EngineConnection connection, List<(int Code, byte[] Payload)> got) = await SendAsync([.. Frame(Text, "last"), .. Frame(Close, payload), .. Frame(Text, "ignored")]);
+        Assert.Equal([Text, Close], got.Select(static f => f.Code));
+        Assert.Equal(answered == 0 ? code : answered, BinaryPrimitives.ReadUInt16BigEndian(got[1].Payload));
+        Assert.True(connection.Served.IsCompleted);
+    }
+}

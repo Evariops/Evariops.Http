@@ -1,0 +1,282 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Text;
+using Evariops.Http.Tests.Http2;
+using static Evariops.Http.Tests.Http2.FrameClient;
+
+namespace Evariops.Http.Conformance;
+
+/// <summary>What RFC 9113 wants of the frames of a client: each wrong one ends the connection or its stream, with the error that the RFC names.</summary>
+public sealed class Http2Frames
+{
+    private const byte Priority = 2, PushPromise = 5, Continuation = 9;
+    private const byte Ack = 1, Padded = 8, HasPriority = 0x20;
+    private const int Protocol = 1, FlowControl = 3, StreamClosed = 5, FrameSize = 6, Refused = 7, Compression = 9, Calm = 11;
+
+    private static readonly Router s_router = new Router()
+        .Map(Verb.Get, "/", static exchange =>
+        {
+            exchange.Respond("text/plain"u8, "root"u8);
+            return default;
+        })
+        .Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task))
+        .Map(Verb.Get, "/large", static exchange =>
+        {
+            exchange.Respond("text/plain"u8, new byte[100_000]);
+            return default;
+        })
+        .Map(Verb.Post, "/", static async exchange =>
+        {
+            ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(1_000_000);
+            exchange.RespondNumber(body.Length);
+        });
+
+    // ---- The client --------------------------------------------------------------------------------------------
+
+    private static byte[] Begins(int stream, byte flags, params byte[][] fields) => Frame(Headers, flags, stream, [.. fields.SelectMany(static f => f)]);
+
+    private static byte[][] Request(string method = "GET", string path = "/") =>
+        [Literal(":method", method), Literal(":scheme", "http"), Literal(":path", path), Literal(":authority", "a")];
+
+    /// <summary>A request that has a body, which is to come.</summary>
+    private static byte[] Post(int stream) => Begins(stream, EndHeaders, Request("POST"));
+
+    private static byte[] Number(uint value)
+    {
+        var bytes = new byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes, value);
+        return bytes;
+    }
+
+    private static byte[] Setting(ushort id, uint value) => [(byte)(id >> 8), (byte)id, .. Number(value)];
+
+    private static async Task<(EngineConnection Connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> Frames)> SendAsync(params byte[][] frames)
+    {
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync(Preface);
+        connection.TakeAnswer();
+        await connection.SendAsync([.. frames.SelectMany(static f => f)]);
+        return (connection, Read(connection.TakeAnswer()));
+    }
+
+    private static int ErrorOf(byte[] payload) => BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(payload.Length - 4));
+
+    // ---- Errors of the connection ------------------------------------------------------------------------------
+
+    public static TheoryData<string, int, byte[][]> WrongForTheConnection => new()
+    {
+        { "4.2: a frame larger than is allowed", FrameSize, [Frame(Data, 0, 1, new byte[16_385])] },
+        { "4.3: headers that cannot be decoded", Compression, [Begins(1, EndHeaders | EndStream, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF])] },
+        { "5.1: DATA on a stream that never was", Protocol, [Frame(Data, EndStream, 1, [])] },
+        { "5.1: RST_STREAM on a stream that never was", Protocol, [Frame(RstStream, 0, 1, Number(8))] },
+        { "5.1: WINDOW_UPDATE on a stream that never was", Protocol, [Frame(WindowUpdate, 0, 1, Number(1))] },
+        { "5.1: CONTINUATION of nothing", Protocol, [Frame(Continuation, EndHeaders, 1, [])] },
+        { "5.1: HEADERS on a stream that ended", StreamClosed, [Get(1, "/"), Get(1, "/")] },
+        { "5.1.1: a stream of an even number", Protocol, [Get(2, "/")] },
+        { "5.1.1: a stream lower than the last", Protocol, [Get(5, "/"), Get(3, "/")] },
+        { "6.1: DATA on no stream", Protocol, [Frame(Data, 0, 0, [1])] },
+        { "6.1: padding as long as its frame", Protocol, [Post(1), Frame(Data, Padded, 1, [3, 0, 0])] },
+        { "6.2: HEADERS on no stream", Protocol, [Get(0, "/")] },
+        { "6.2: padding as long as its frame", Protocol, [Frame(Headers, Padded | EndHeaders, 1, [5, 0, 0])] },
+        { "6.2: another frame among the headers", Protocol, [Begins(1, EndStream, Request()), Frame(Ping, 0, 0, new byte[8])] },
+        { "6.2: headers of another stream among them", Protocol, [Begins(1, EndStream, Request()), Frame(Continuation, EndHeaders, 3, [])] },
+        { "5.5: an unknown frame among the headers", Protocol, [Begins(1, EndStream, Request()), Frame(0x42, 0, 1, [])] },
+        { "6.3: PRIORITY on no stream", Protocol, [Frame(Priority, 0, 0, new byte[5])] },
+        { "6.4: RST_STREAM on no stream", Protocol, [Frame(RstStream, 0, 0, Number(8))] },
+        { "6.4: RST_STREAM of another size", FrameSize, [Post(1), Frame(RstStream, 0, 1, new byte[3])] },
+        { "6.5: SETTINGS on a stream", Protocol, [Frame(Settings, 0, 1, [])] },
+        { "6.5: SETTINGS of another size", FrameSize, [Frame(Settings, 0, 0, new byte[5])] },
+        { "6.5: an acknowledgment that says something", FrameSize, [Frame(Settings, Ack, 0, Setting(3, 1))] },
+        { "6.5.2: ENABLE_PUSH of 2", Protocol, [Frame(Settings, 0, 0, Setting(2, 2))] },
+        { "6.5.2: INITIAL_WINDOW_SIZE too large", FlowControl, [Frame(Settings, 0, 0, Setting(4, 0x80000000))] },
+        { "6.5.2: MAX_FRAME_SIZE too small", Protocol, [Frame(Settings, 0, 0, Setting(5, 16_383))] },
+        { "6.5.2: MAX_FRAME_SIZE too large", Protocol, [Frame(Settings, 0, 0, Setting(5, 0x1000000))] },
+        { "6.6: a client does not push", Protocol, [Frame(PushPromise, EndHeaders, 1, Number(2))] },
+        { "6.7: PING on a stream", Protocol, [Frame(Ping, 0, 1, new byte[8])] },
+        { "6.7: PING of another size", FrameSize, [Frame(Ping, 0, 0, new byte[7])] },
+        { "6.8: GOAWAY on a stream", Protocol, [Frame(GoAway, 0, 1, new byte[8])] },
+        { "6.9: WINDOW_UPDATE of nothing", Protocol, [Frame(WindowUpdate, 0, 0, Number(0))] },
+        { "6.9: WINDOW_UPDATE of another size", FrameSize, [Frame(WindowUpdate, 0, 0, new byte[3])] },
+        { "6.9.1: a window too large", FlowControl, [Frame(WindowUpdate, 0, 0, Number(int.MaxValue))] },
+        { "6.9.2: a stream's window too large by a setting", FlowControl, [Get(1, "/waits"), Frame(WindowUpdate, 0, 1, Number(int.MaxValue - 65_535)), Frame(Settings, 0, 0, Setting(4, 65_536))] },
+        { "10.5.1: headers without end", Calm, [Begins(1, EndStream, Request()), .. Enumerable.Repeat(Frame(Continuation, 0, 1, new byte[16_384]), 5)] },
+        { "10.5: thousands of resets", Calm, [.. Enumerable.Range(0, 2_000).SelectMany(static i => new[] { Get(2 * i + 1, "/waits"), Frame(RstStream, 0, 2 * i + 1, Number(8)) })] },
+        { "10.5: thousands of pings", Calm, [.. Enumerable.Repeat(Frame(Ping, 0, 0, new byte[8]), 11_000)] },
+    };
+
+    [Theory]
+    [MemberData(nameof(WrongForTheConnection))]
+    public async Task A_wrong_frame_ends_the_connection(string what, int error, byte[][] frames)
+    {
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(frames);
+        (byte _, byte _, int stream, byte[] payload) = Assert.Single(got, static f => f.Type == GoAway);
+        Assert.True((0, error) == (stream, ErrorOf(payload)), $"{what}: {ErrorOf(payload)}");
+        Assert.True(connection.Served.IsCompleted);
+    }
+
+    // ---- Errors of a stream ------------------------------------------------------------------------------------
+
+    public static TheoryData<string, int, byte[][]> WrongForTheStream => new()
+    {
+        { "5.1: DATA after the end of the stream", StreamClosed, [Get(1, "/waits"), Frame(Data, 0, 1, [1])] },
+        { "6.3: PRIORITY of another size", FrameSize, [Get(1, "/waits"), Frame(Priority, 0, 1, new byte[4])] },
+        { "6.9: a stream's WINDOW_UPDATE of nothing", Protocol, [Get(1, "/waits"), Frame(WindowUpdate, 0, 1, Number(0))] },
+        { "6.9.1: a stream's window too large", FlowControl, [Get(1, "/waits"), Frame(WindowUpdate, 0, 1, Number(int.MaxValue))] },
+        { "8.1: a second head that does not end the stream", Protocol, [Post(1), Begins(1, EndHeaders, Literal("x", "a"))] },
+        { "8.1: a pseudo-header among trailers", Protocol, [Post(1), Begins(1, EndHeaders | EndStream, Literal(":path", "/"))] },
+        { "8.1.1: more body than was told", Protocol, [Begins(1, EndHeaders, [.. Request("POST"), Literal("content-length", "1")]), Frame(Data, EndStream, 1, [1, 2])] },
+        { "8.1.1: less body than was told", Protocol, [Begins(1, EndHeaders, [.. Request("POST"), Literal("content-length", "3")]), Frame(Data, EndStream, 1, [1, 2])] },
+        { "8.1.1: a body that was told and is not there", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request("POST"), Literal("content-length", "3")])] },
+        { "8.2.1: a name in upper case", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("X", "a")])] },
+        { "8.2.1: a name with a space", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("x y", "a")])] },
+        { "8.2.1: an empty name", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("", "a")])] },
+        { "8.2.1: a value of two lines", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("x", "a\r\nb")])] },
+        { "8.2.1: a value with a NUL", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("x", "a\0b")])] },
+        { "8.2.2: connection", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("connection", "close")])] },
+        { "8.2.2: transfer-encoding", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("transfer-encoding", "chunked")])] },
+        { "8.2.2: te of anything but trailers", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal("te", "gzip")])] },
+        { "8.3: an unknown pseudo-header", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal(":other", "a")])] },
+        { "8.3: a pseudo-header of responses", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal(":status", "200")])] },
+        { "8.3: a pseudo-header after a field", Protocol, [Begins(1, EndHeaders | EndStream, Literal(":method", "GET"), Literal(":scheme", "http"), Literal("x", "a"), Literal(":path", "/"))] },
+        { "8.3.1: no method", Protocol, [Begins(1, EndHeaders | EndStream, Request()[1..])] },
+        { "8.3.1: no scheme", Protocol, [Begins(1, EndHeaders | EndStream, Literal(":method", "GET"), Literal(":path", "/"))] },
+        { "8.3.1: no path", Protocol, [Begins(1, EndHeaders | EndStream, Request()[..2])] },
+        { "8.3.1: an empty path", Protocol, [Begins(1, EndHeaders | EndStream, Request(path: ""))] },
+        { "8.3.1: a path that is none", Protocol, [Begins(1, EndHeaders | EndStream, Request(path: "a"))] },
+        { "8.3.1: two methods", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal(":method", "GET")])] },
+        { "8.3.1: two paths", Protocol, [Begins(1, EndHeaders | EndStream, [.. Request(), Literal(":path", "/")])] },
+        { "8.3.1: an authority with a user", Protocol, [Begins(1, EndHeaders | EndStream, Literal(":method", "GET"), Literal(":scheme", "http"), Literal(":path", "/"), Literal(":authority", "u@a"))] },
+    };
+
+    /// <summary>The others go on: the next request is answered.</summary>
+    [Theory]
+    [MemberData(nameof(WrongForTheStream))]
+    public async Task A_wrong_stream_ends_alone(string what, int error, byte[][] frames)
+    {
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(frames);
+        (byte _, byte _, int stream, byte[] payload) = Assert.Single(got, static f => f.Type == RstStream);
+        Assert.True((1, error) == (stream, ErrorOf(payload)), $"{what}: {ErrorOf(payload)}");
+        Assert.DoesNotContain(got, static f => f.Type is GoAway or Headers);
+        await connection.SendAsync(Get(3, "/"));
+        Assert.Contains(Read(connection.TakeAnswer()), static f => f is { Type: Data, Stream: 3 } && f.Payload.AsSpan().SequenceEqual("root"u8));
+    }
+
+    // ---- What is right -----------------------------------------------------------------------------------------
+
+    public static TheoryData<string, byte[][]> Right => new()
+    {
+        { "4.1: flags that mean nothing", [Frame(Headers, EndStream | EndHeaders | 0xC2, 1, [.. Request().SelectMany(static f => f)])] },
+        { "5.5: a frame of an unknown type", [Frame(0x42, 0xFF, 0, new byte[100]), Get(1, "/")] },
+        { "6.2: padding", [Frame(Headers, EndStream | EndHeaders | Padded, 1, [2, .. Request().SelectMany(static f => f), 0, 0])] },
+        { "6.2: a priority", [Frame(Headers, EndStream | EndHeaders | HasPriority, 1, [0, 0, 0, 0, 15, .. Request().SelectMany(static f => f)])] },
+        { "6.3: a priority of a stream to come", [Frame(Priority, 0, 1, [0, 0, 0, 0, 15]), Get(1, "/")] },
+        { "6.10: headers in three frames", [Begins(1, EndStream, Request()[..1]), Frame(Continuation, 0, 1, Request()[1]), Frame(Continuation, EndHeaders, 1, [.. Request()[2], .. Request()[3]])] },
+        { "6.5.2: a setting that is not known", [Frame(Settings, 0, 0, Setting(0x99, 7)), Get(1, "/")] },
+        { "8.2.2: te of trailers", [Begins(1, EndStream | EndHeaders, [.. Request(), Literal("te", "trailers")])] },
+        { "8.3.1: no authority", [Begins(1, EndStream | EndHeaders, Request()[..3])] },
+    };
+
+    [Theory]
+    [MemberData(nameof(Right))]
+    public async Task What_is_right_is_served(string what, byte[][] frames)
+    {
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(frames);
+        Assert.True(got.Exists(static f => f is { Type: Data, Stream: 1, Flags: EndStream } && f.Payload.AsSpan().SequenceEqual("root"u8)), what);
+        Assert.False(connection.Served.IsCompleted);
+    }
+
+    /// <summary>3.4.</summary>
+    [Theory]
+    [InlineData("GET / HTTP/1.1\r\nHost: a\r\n\r\n")]
+    [InlineData("PRI * HTTP/2.0\r\n\r\nSM\r\n\rX")]
+    public async Task What_does_not_begin_as_HTTP2_is_not_served(string start)
+    {
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync(start);
+        Assert.True(connection.Served.IsCompleted);
+        var late = new EngineConnection(s_router, isHttp2: true);
+        await late.SendAsync([.. Preface.AsSpan(0, 24), .. Get(1, "/")]); // no settings
+        Assert.Equal(Protocol, ErrorOf(Assert.Single(Read(late.TakeAnswer()), static f => f.Type == GoAway).Payload));
+    }
+
+    /// <summary>3.4, 6.5.3 and 6.7.</summary>
+    [Fact]
+    public async Task Settings_and_pings_are_acknowledged()
+    {
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync(Preface);
+        List<(byte Type, byte Flags, int Stream, byte[] Payload)> got = Read(connection.TakeAnswer());
+        Assert.Equal((Settings, (byte)0), (got[0].Type, got[0].Flags)); // the server's own, first of all
+        Assert.Contains(got, static f => f is { Type: Settings, Flags: Ack, Payload.Length: 0 });
+        await connection.SendAsync(Frame(Ping, 0, 0, [1, 2, 3, 4, 5, 6, 7, 8]));
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8], Assert.Single(Read(connection.TakeAnswer()), static f => f is { Type: Ping, Flags: Ack }).Payload);
+        await connection.SendAsync(Frame(Ping, Ack, 0, new byte[8]));
+        Assert.Empty(connection.TakeAnswer());
+    }
+
+    /// <summary>5.1.2: as many as the server said, which its settings tell.</summary>
+    [Fact]
+    public async Task One_stream_too_many_is_refused_and_may_be_asked_again()
+    {
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync([.. Enumerable.Range(0, 257).Select(static i => Get(2 * i + 1, "/waits"))]);
+        Assert.Equal((513, Refused), (Assert.Single(got).Stream, ErrorOf(got[0].Payload)));
+        Assert.False(connection.Served.IsCompleted);
+    }
+
+    /// <summary>6.9: no more than the client takes, of the stream and of the connection; then as it opens them, and as its settings change them (6.9.2).</summary>
+    [Fact]
+    public async Task A_response_follows_the_windows_of_its_client()
+    {
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(Frame(Settings, 0, 0, Setting(4, 10)), Get(1, "/large"));
+        Assert.Equal(10, Sum(got));
+        await connection.SendAsync(Frame(WindowUpdate, 0, 1, Number(5)));
+        Assert.Equal(5, Sum(Read(connection.TakeAnswer())));
+        await connection.SendAsync(Frame(Settings, 0, 0, Setting(4, 0))); // -15 now
+        await connection.SendAsync(Frame(WindowUpdate, 0, 1, Number(15)));
+        Assert.Equal(5, Sum(Read(connection.TakeAnswer()))); // 15 were given, 10 taken back
+        await connection.SendAsync(Frame(WindowUpdate, 0, 1, Number(1_000_000)));
+        got = Read(connection.TakeAnswer());
+        Assert.Equal(65_535 - 20, Sum(got)); // that of the connection
+        Assert.All(got.Where(static f => f.Type == Data), static f => Assert.True(f.Payload.Length <= 16_384));
+        await connection.SendAsync(Frame(WindowUpdate, 0, 0, Number(1_000_000)));
+        got = Read(connection.TakeAnswer());
+        Assert.Equal(100_000 - 65_535, Sum(got));
+        Assert.Equal(EndStream, got[^1].Flags);
+
+        static int Sum(List<(byte Type, byte Flags, int Stream, byte[] Payload)> frames) => frames.Where(static f => f.Type == Data).Sum(static f => f.Payload.Length);
+    }
+
+    /// <summary>6.9.1: the server gives back what it reads, and what it does not allow is an error.</summary>
+    [Fact]
+    public async Task A_body_is_received_within_the_windows_of_the_server()
+    {
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync([.. Preface, .. Post(1)]);
+        byte[] piece = Frame(Data, 0, 1, new byte[16_000]);
+        long given = 0;
+        for (int i = 0; i < 60; i++)
+            await connection.SendAsync(piece);
+        List<(byte Type, byte Flags, int Stream, byte[] Payload)> got = Read(connection.TakeAnswer());
+        given = got.Where(static f => f is { Type: WindowUpdate, Stream: 1 }).Sum(static f => (long)BinaryPrimitives.ReadInt32BigEndian(f.Payload));
+        Assert.True(given > 0);
+        await connection.SendAsync(Frame(Data, EndStream, 1, []));
+        Assert.Contains(Read(connection.TakeAnswer()), static f => f.Type == Data && f.Payload.AsSpan().SequenceEqual("960000"u8));
+
+        (EngineConnection _, got) = await SendAsync([Get(1, "/waits"), Begins(3, EndHeaders, Request("GET", "/waits")), .. Enumerable.Repeat(Frame(Data, 0, 3, new byte[16_384]), 60)]); // nobody reads them
+        Assert.Contains(got, static f => f.Type is RstStream or GoAway && ErrorOf(f.Payload) == FlowControl);
+    }
+
+    [Fact]
+    public async Task Frames_are_the_same_wherever_they_are_cut()
+    {
+        byte[] sent = [.. Preface, .. Post(1), .. Frame(Data, 0, 1, "abc"u8.ToArray()), .. Frame(Data, EndStream | Padded, 1, [1, .. "de"u8, 0]), .. Get(3, "/")];
+        for (int cut = 1; cut < sent.Length; cut++)
+        {
+            var connection = new EngineConnection(s_router, isHttp2: true);
+            await connection.SendAsync(sent[..cut]);
+            await connection.SendAsync(sent[cut..]);
+            string[] bodies = [.. Read(connection.TakeAnswer()).Where(static f => f.Type == Data).OrderBy(static f => f.Stream).Select(static f => Encoding.ASCII.GetString(f.Payload))];
+            Assert.Equal(["5", "root"], bodies);
+        }
+    }
+}

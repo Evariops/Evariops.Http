@@ -49,8 +49,12 @@ public sealed class Router
 
         if (path.Contains((byte)'%') && TryServeUnescaped(exchange, path))
             return default;
-        if (isPathKnown)
+        if (exchange.Verb == Verb.Other)
+            exchange.Respond(501); // known neither here nor anywhere in this server
+        else if (isPathKnown)
             RefuseVerb(exchange, path);
+        else if (exchange.Verb == Verb.Options && path.SequenceEqual("*"u8))
+            exchange.Respond(204); // of the server as a whole, which answers
         else
             exchange.Respond(404);
         return default;
