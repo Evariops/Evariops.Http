@@ -43,36 +43,12 @@ internal sealed class HpackDecoder
         for (int i = 0; i < s_static.Length; i++)
         {
             byte[] name = Encoding.ASCII.GetBytes(fields[i * 2]), value = Encoding.ASCII.GetBytes(fields[i * 2 + 1]);
-            s_static[i] = new Entry { At = bytes.Count, NameLength = (ushort)name.Length, ValueLength = (ushort)value.Length, Kind = KindOf(name), IsValueValid = true };
+            s_static[i] = new Entry { At = bytes.Count, NameLength = (ushort)name.Length, ValueLength = (ushort)value.Length, Kind = FieldKinds.Of(name), IsValueValid = true };
             bytes.AddRange(name);
             bytes.AddRange(value);
         }
 
         s_staticBytes = [.. bytes];
-    }
-
-    public static FieldKind KindOf(ReadOnlySpan<byte> name)
-    {
-        if (name.IsEmpty)
-            return FieldKind.NotValid;
-        if (name[0] == ':')
-        {
-            return name.SequenceEqual(":method"u8) ? FieldKind.Method : name.SequenceEqual(":path"u8) ? FieldKind.Path
-                : name.SequenceEqual(":scheme"u8) ? FieldKind.Scheme : name.SequenceEqual(":authority"u8) ? FieldKind.Authority : FieldKind.UnknownPseudo;
-        }
-
-        if (!Grammar.IsLowercaseToken(name))
-            return FieldKind.NotValid;
-        return name.Length switch
-        {
-            2 when name.SequenceEqual("te"u8) => FieldKind.Te,
-            7 when name.SequenceEqual("upgrade"u8) => FieldKind.OfConnection,
-            10 when name.SequenceEqual("connection"u8) || name.SequenceEqual("keep-alive"u8) => FieldKind.OfConnection,
-            14 when name.SequenceEqual("content-length"u8) => FieldKind.ContentLength,
-            16 when name.SequenceEqual("proxy-connection"u8) => FieldKind.OfConnection,
-            17 when name.SequenceEqual("transfer-encoding"u8) => FieldKind.OfConnection,
-            _ => FieldKind.Other,
-        };
     }
 
     /// <summary>Reads a whole block, and gives each of its fields to <paramref name="fields"/>.</summary>
@@ -176,7 +152,7 @@ internal sealed class HpackDecoder
         else
         {
             nameLength = ReadString(block, ref i, head, at);
-            kind = KindOf(head.Bytes.AsSpan(at, nameLength));
+            kind = FieldKinds.Of(head.Bytes.AsSpan(at, nameLength));
         }
 
         int valueLength = ReadString(block, ref i, head, at + nameLength);

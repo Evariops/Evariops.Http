@@ -87,6 +87,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         catch (Exception e) when (e is not RequestException && _stage == Stage.Nothing)
                         {
                             _keepsAlive = false;
+                            _fields?.Release(); // they were of the response that did not come
                             Respond(500);
                         }
                     }
@@ -150,7 +151,11 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private async ValueTask End()
     {
         if (_stage == Stage.Nothing)
+        {
+            _fields?.Release();
             Respond(404);
+        }
+
         if (_stage == Stage.StartedInChunks && Verb != Verb.Head)
             Write("0\r\n\r\n"u8);
         else if (_stage == Stage.Started && _toWrite > 0 && Verb != Verb.Head)
@@ -575,7 +580,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     // ---- The response ---------------------------------------------------------------------------------------
 
-    public override void AddHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    private protected override void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
         PooledBuffer fields = _fields ??= new PooledBuffer();
         fields.Write(name);
@@ -586,6 +591,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
+        Check(contentType, !body.IsEmpty);
         bool inOne = body.Length <= 16 * 1024 && Verb != Verb.Head;
         Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0) + (inOne ? body.Length : 0));
         int at = WriteHead(span, contentType, body.Length);
@@ -694,6 +700,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     public override void Start(ReadOnlySpan<byte> contentType, long length)
     {
+        Check(contentType, hasBody: false);
+        if (HasNoBody)
+            length = 0;
         Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0));
         output.Advance(WriteHead(span, contentType, length));
         _toWrite = length;
@@ -759,10 +768,10 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask Refuse(int status)
     {
-        if (_stage is not Stage.Nothing and not Stage.Whole)
-            return; // the response had begun: only the end of the connection says that it is not whole
         _keepsAlive = false;
         watch.ClientStillSends = true;
+        if (_stage == Stage.Upgraded || (_stage != Stage.Nothing && Head is not null))
+            return; // this request has its response, or the beginning of it: another would be taken for that of the next
         Head ??= Head.Rent();
         _fields?.Release();
         if (Verb == Verb.Head)
@@ -786,7 +795,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
         if (!TryGetHeader("sec-websocket-version"u8, out ReadOnlySpan<byte> version) || !version.SequenceEqual("13"u8))
         {
-            AddHeader("sec-websocket-version"u8, "13"u8);
+            WriteField("sec-websocket-version"u8, "13"u8);
+            WriteField("upgrade"u8, "websocket"u8);
+            WriteField("connection"u8, "upgrade"u8);
             Respond(426);
             return null;
         }

@@ -46,28 +46,15 @@ server slower than it was is not taken.
 - **The end of a request**: a handler is not told that its client has left.
 - **HTTP/2 as applications expect it**: `:authority` is not given to handlers, and the pieces of a `cookie` are not joined.
 - **Paths**: percent signs and dot segments are not normalized before routing.
-- **WebSockets**: no subprotocol, no ping of the server's own, no close message when the server stops.
+- **WebSockets**: no subprotocol, no ping of the server's own: a peer that vanished without a word is never noticed.
+- **Slow bodies over HTTP/2**: a client that sends nothing at all is cut after 60 seconds, one that sends a byte now and then is not, as it is over
+  HTTP/1.1.
 - **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate.
 
 ## What a release waits for
 
 - **Evariops.IO.Rings and Evariops.IO.Rings.Transport on nuget.org.** Until then they are built from a clone of Evariops.IO beside this repository, or
   from where `RingsSource` says (`Directory.Build.props`), and neither a package nor a CI of this repository alone is possible.
-
-## To confirm with a test, then to fix
-
-Found by reading the code. None has been reproduced yet.
-
-| Where | What |
-|:--|:--|
-| HTTP/1.1, the delay of a body | It is forgotten as soon as the handler waits for the first time: a client that never sends its body would be kept. From the second read on it stays set while the handler works: one that takes more than 5 seconds would be cut |
-| HTTP/2, the delay of an idle connection | It is chosen when a read begins: after a response that waited, the connection would have none, and would not see that the server stops |
-| HTTP/1.1, a body with invalid chunks that its handler did not read | The client would get two responses to one request |
-| Fields of the response | Their values are not checked: a CR LF from an application would split the response |
-| Statuses 204 and 304 | A body, or `Transfer-Encoding`, is not refused |
-| 405 | It has no `Allow`, which RFC 9110 requires |
-| HTTP/2, a response head of more than 16 KiB | It would leave as one frame, larger than the client allows |
-| HTTP/1.1, reason phrases | Most statuses (201, 301, 302, 401, 403, 429, 503...) say `Unknown` |
 
 ## Layout of the repository
 

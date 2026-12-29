@@ -779,8 +779,23 @@ internal sealed class Http2Connection
         int size = _encoder.Write(span[FrameHeader..], status, contentType, length);
         others.CopyTo(span[(FrameHeader + size)..]);
         size += others.Length;
+        if (size > MostFrame)
+        {
+            WriteLongHeaders(id, span.Slice(FrameHeader, size).ToArray(), isLast);
+            return;
+        }
+
         WriteHeader(span, size, Headers, isLast ? EndHeaders | EndStream : EndHeaders, id);
         _out.Advance(FrameHeader + size);
+    }
+
+    /// <summary>More than a frame holds: the rest follows at once, and nothing comes in between (RFC 9113, 6.10).</summary>
+    private void WriteLongHeaders(int id, ReadOnlySpan<byte> block, bool isLast)
+    {
+        WriteFrame(Headers, isLast ? EndStream : 0, id, block[..MostFrame]);
+        for (block = block[MostFrame..]; block.Length > MostFrame; block = block[MostFrame..])
+            WriteFrame(Continuation, 0, id, block[..MostFrame]);
+        WriteFrame(Continuation, EndHeaders, id, block);
     }
 
     public void WriteData(Http2Stream stream, ReadOnlySpan<byte> data, bool isLast)

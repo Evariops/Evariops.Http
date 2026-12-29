@@ -75,6 +75,19 @@ public abstract class ServerTests
         Assert.Equal(HttpStatusCode.NotFound, outside.StatusCode);
     }
 
+    /// <summary>40,000 bytes: more than a frame of HTTP/2.</summary>
+    [Theory]
+    [InlineData(Endpoint.Http1)]
+    [InlineData(Endpoint.Http2)]
+    [InlineData(Endpoint.Http2OverTls)]
+    public async Task Every_version_gives_many_fields(Endpoint endpoint)
+    {
+        using HttpResponseMessage response = await GetAsync(endpoint, "/fields");
+        for (int i = 0; i < 50; i++)
+            Assert.Equal(new string((char)('a' + i % 26), 800), Assert.Single(response.Headers.GetValues($"x-{i}")));
+        Assert.Equal("hello", await response.Content.ReadAsStringAsync(Cancelled));
+    }
+
     [Theory]
     [InlineData("br")]
     [InlineData("gzip")]

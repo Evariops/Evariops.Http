@@ -49,8 +49,40 @@ public sealed class Router
 
         if (path.Contains((byte)'%') && TryServeUnescaped(exchange, path))
             return default;
-        exchange.Respond(isPathKnown ? 405 : 404);
+        if (isPathKnown)
+            RefuseVerb(exchange, path);
+        else
+            exchange.Respond(404);
         return default;
+    }
+
+    /// <summary>The path is known, and not by this method: the client is told those it has (RFC 9110, 15.5.6).</summary>
+    private void RefuseVerb(Exchange exchange, ReadOnlySpan<byte> path)
+    {
+        var allowed = new List<Verb>();
+        foreach (Route route in _places[PlaceOf(FirstSegment(path))])
+        {
+            if (!IsOf(route, path))
+                continue;
+            Add(route.Verb);
+            if (route.Verb == Verb.Get)
+                Add(Verb.Head);
+        }
+
+        exchange.AddHeader("allow"u8, System.Text.Encoding.ASCII.GetBytes(string.Join(", ", allowed.Select(static v => v.ToString().ToUpperInvariant()))));
+        exchange.Respond(405);
+
+        void Add(Verb verb)
+        {
+            if (!allowed.Contains(verb))
+                allowed.Add(verb);
+        }
+    }
+
+    private static bool IsOf(Route route, ReadOnlySpan<byte> path)
+    {
+        ReadOnlySpan<byte> known = route.Path;
+        return known[^1] == '/' && known.Length > 1 ? path.StartsWith(known) : path.SequenceEqual(known);
     }
 
     /// <summary>A path with escapes names no route here but as it is written: refused like one that is not known.</summary>

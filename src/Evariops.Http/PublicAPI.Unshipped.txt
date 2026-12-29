@@ -1,5 +1,6 @@
 #nullable enable
 Evariops.Http.Exchange
+Evariops.Http.Exchange.AddHeader(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.GetHeader(int index, out System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.HeaderCount.get -> int
 Evariops.Http.Exchange.Path.get -> System.ReadOnlySpan<byte>
@@ -76,7 +77,6 @@ Evariops.Http.WebSockets.WebSocketLink.Dispose() -> void
 Evariops.Http.WebSockets.WebSocketLink.TryRead(out Evariops.Http.WebSockets.MessageKind kind, out System.ReadOnlySpan<byte> message) -> bool
 Evariops.Http.WebSockets.WebSocketLink.WaitAsync() -> System.Threading.Tasks.ValueTask<bool>
 Evariops.Http.WebSockets.WebSocketLink.Write(Evariops.Http.WebSockets.MessageKind kind, System.ReadOnlySpan<byte> message) -> void
-abstract Evariops.Http.Exchange.AddHeader(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
 abstract Evariops.Http.Exchange.ContentLength.get -> long?
 abstract Evariops.Http.Exchange.HasStarted.get -> bool
 abstract Evariops.Http.Exchange.ReadAsync() -> System.Threading.Tasks.ValueTask<System.Buffers.ReadOnlySequence<byte>>

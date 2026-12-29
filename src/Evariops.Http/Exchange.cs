@@ -119,8 +119,39 @@ public abstract class Exchange
     /// <summary>The status of the response, 200 unless it is told another.</summary>
     public int Status { get; set; } = 200;
 
-    /// <summary>One more field, named in lower case.</summary>
-    public abstract void AddHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value);
+    /// <summary>One more field.</summary>
+    /// <param name="name">Its name, in lower case. Not one of those that frame the response, which are the server's: <c>content-length</c>, <c>transfer-encoding</c>, <c>connection</c>...</param>
+    /// <param name="value">Its value, on one line.</param>
+    /// <exception cref="ArgumentException">HTTP has no such field: written as it is, it could end the response, and begin another.</exception>
+    public void AddHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    {
+        if (FieldKinds.Of(name) != FieldKind.Other || !Grammar.IsValue(value))
+            throw new ArgumentException("This is no field that a response may have.");
+        WriteField(name, value);
+    }
+
+    /// <summary>One more field, that is known to be right.</summary>
+    private protected abstract void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value);
+
+    /// <summary>Whether a response of this status has no body, whatever it is asked for (RFC 9110, 6.4.1).</summary>
+    private protected bool HasNoBody => Status is 204 or 205 or 304;
+
+    /// <summary>What a handler says of its response, before a byte of it is written.</summary>
+    private protected void Check(ReadOnlySpan<byte> contentType, bool hasBody)
+    {
+        if (Status != 200)
+            CheckStatus(hasBody);
+        if (!Grammar.IsValue(contentType))
+            throw new ArgumentException("This is no type of a response.");
+    }
+
+    private void CheckStatus(bool hasBody)
+    {
+        if (Status is < 200 or > 999)
+            throw new InvalidOperationException($"{Status} is no status that a response ends with.");
+        if (hasBody && HasNoBody)
+            throw new InvalidOperationException($"A response of status {Status} has no body.");
+    }
 
     /// <summary>The whole response.</summary>
     public abstract void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body);

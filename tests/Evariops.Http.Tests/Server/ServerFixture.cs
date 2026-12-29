@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Evariops.Http.Files;
 using Evariops.Http.Tls;
 using Evariops.Http.WebSockets;
@@ -45,6 +46,13 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
             .Map(Verb.Get, "/compressed", static exchange =>
             {
                 exchange.RespondCompressed("text/html"u8, Page);
+                return default;
+            })
+            .Map(Verb.Get, "/fields", static exchange =>
+            {
+                for (int i = 0; i < 50; i++)
+                    exchange.AddHeader(Encoding.ASCII.GetBytes($"x-{i}"), Encoding.ASCII.GetBytes(new string((char)('a' + i % 26), 800)));
+                exchange.Respond("text/plain"u8, "hello"u8);
                 return default;
             })
             .Map(Verb.Get, "/files/", StaticFiles.Of(files))

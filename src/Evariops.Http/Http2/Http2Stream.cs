@@ -299,7 +299,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
     // ---- The response ---------------------------------------------------------------------------------------
 
-    public override void AddHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    private protected override void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
         PooledBuffer fields = _fields ??= new PooledBuffer();
         fields.Advance(HpackEncoder.WriteField(fields.GetSpan(name.Length + value.Length + 16), name, value));
@@ -320,6 +320,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         {
             if (IsAborted)
                 return;
+            Check(contentType, !body.IsEmpty);
             bool hasBody = !body.IsEmpty && Verb != Verb.Head;
             WriteHead(contentType, body.Length, !hasBody);
             if (!hasBody)
@@ -343,6 +344,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         {
             if (IsAborted)
                 return;
+            Check(contentType, !body.IsEmpty);
             bool hasBody = !body.IsEmpty && Verb != Verb.Head;
             WriteHead(contentType, body.Length, !hasBody);
             if (!hasBody)
@@ -361,6 +363,9 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
     public override void Start(ReadOnlySpan<byte> contentType, long length)
     {
+        Check(contentType, hasBody: false);
+        if (HasNoBody)
+            length = 0;
         bool taken = connection.Enter();
         try
         {
