@@ -8,7 +8,7 @@ namespace Evariops.Http.Conformance;
 /// <summary>What the messages of TLS are written with.</summary>
 internal static class TlsWire
 {
-    public const int ServerName = 0, Groups = 10, Schemes = 13, Protocols = 16, Padding = 21, PreSharedKey = 41, EarlyData = 42, Versions = 43, PskModes = 45, Shares = 51, Quic = 57;
+    public const int ServerName = 0, Groups = 10, Schemes = 13, Protocols = 16, Padding = 21, PreSharedKey = 41, EarlyData = 42, Versions = 43, PskModes = 45, Shares = 51, QuicParameters = 57;
 
     public static byte[] Short(int value) => [(byte)(value >> 8), (byte)value];
 

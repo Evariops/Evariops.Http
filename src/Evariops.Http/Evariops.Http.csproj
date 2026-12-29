@@ -33,6 +33,7 @@
   </Target>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Evariops.Http.Quic" />
     <InternalsVisibleTo Include="Evariops.Http.Tests" />
     <InternalsVisibleTo Include="Evariops.Http.Conformance" />
     <InternalsVisibleTo Include="Evariops.Http.Resilience" />

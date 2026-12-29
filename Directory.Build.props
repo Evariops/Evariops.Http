@@ -14,7 +14,7 @@
     <LangVersion>14</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <!-- OpenSSL and the kernel are called directly (P/Invoke). -->
+    <!-- The kernel is called directly (P/Invoke), and OpenSSL by the tests. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Deterministic>true</Deterministic>
     <AnalysisLevel>latest</AnalysisLevel>

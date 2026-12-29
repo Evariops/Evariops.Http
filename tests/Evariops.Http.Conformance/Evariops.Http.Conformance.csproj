@@ -10,6 +10,7 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <ProjectReference Include="../../src/Evariops.Http/Evariops.Http.csproj" />
+    <ProjectReference Include="../../src/Evariops.Http.Quic/Evariops.Http.Quic.csproj" />
     <None Include="../xunit.runner.json" Link="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <Using Include="Xunit" />
     <Using Include="Evariops.Http.Tests" />

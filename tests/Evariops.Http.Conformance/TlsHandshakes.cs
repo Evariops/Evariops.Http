@@ -134,7 +134,7 @@ public abstract class TlsHandshakes : IDisposable
         ["7301, 3.2: no protocol in common"] = (TlsAlert.NoApplicationProtocol, static h => h.Also(Protocols, Vector(ShortVector((byte)'x')))),
         ["7301, 3.1: a protocol without a name"] = (TlsAlert.DecodeError, static h => h.Also(Protocols, Vector(0, 2, (byte)'h', (byte)'2'))),
         ["7301, 3.1: no protocol in the list"] = (TlsAlert.DecodeError, static h => h.Also(Protocols, Vector())),
-        ["9001, 8.2: words of QUIC over TCP"] = (TlsAlert.UnsupportedExtension, static h => h.Also(Quic, 1)),
+        ["9001, 8.2: words of QUIC over TCP"] = (TlsAlert.UnsupportedExtension, static h => h.Also(QuicParameters, 1)),
     };
 
     /// <summary>A hello whose key ends with these bytes.</summary>
@@ -168,7 +168,7 @@ public abstract class TlsHandshakes : IDisposable
         if (what[2] != '1')
             hello.Also(Protocols, Vector(ShortVector("h3"u8.ToArray())));
         if (what[2] != '2')
-            hello.Also(Quic, 1);
+            hello.Also(QuicParameters, 1);
         if (what[2] == '4')
             hello.Session = new byte[32];
         (ServerHandshake server, _) = Serve(overQuic: true, "h3");
@@ -333,7 +333,7 @@ public abstract class TlsHandshakes : IDisposable
     [Fact]
     public void Over_QUIC_the_transport_is_told_both_ways()
     {
-        byte[] hello = new Hello(_isStrict).Also(Protocols, Vector(ShortVector("h3"u8.ToArray()))).Also(Quic, 4, 5, 6).ToMessage();
+        byte[] hello = new Hello(_isStrict).Also(Protocols, Vector(ShortVector("h3"u8.ToArray()))).Also(QuicParameters, 4, 5, 6).ToMessage();
         (ServerHandshake server, Carrier carrier) = Serve(overQuic: true, "h3");
         server.Receive(TlsLevel.Hello, hello);
         Assert.Equal([4, 5, 6], server.ClientQuicParameters);

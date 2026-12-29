@@ -61,7 +61,7 @@ server slower than it was is not taken.
 
 | What | For | How it goes |
 |:--|:--|:--|
-| libmsquic, by System.Net.Quic | HTTP/3 | A QUIC of our own over Evariops.IO.Rings, behind `IQuicConnection`: all that the engine asks of one. System.Net.Quic is there until then |
+| libmsquic, by System.Net.Quic | HTTP/3 | A QUIC of our own, below. System.Net.Quic is there until then |
 | OpenSSL 3.5, by `System.Security.Cryptography` | the algorithms of TLS | Those in C#, which is another project |
 | libc (`statx`) | the cache of files | nothing: it is Linux itself |
 
@@ -109,13 +109,30 @@ What follows, in December 2026:
 **HTTP/3 is the exception**: until QUIC is ours, its TLS is that of msquic, which agrees on X25519 alone and on P-256 too. It takes a certificate of web, and a
 server refuses to give it one of strict.
 
+## The QUIC in C#
+
+`Evariops.Http.Quic` is to carry HTTP/3 in the place of libmsquic: version 1 (RFC 9000, 9001 and 9002), the server's side alone, with the TLS above and its two profiles. It is a
+library beside the server, which it knows and which does not know it: who has no use for HTTP/3 does not take it. `ListenHttp3` will be its own to give.
+
+| Part | State |
+|:--|:--|
+| Packets: their headers, several in a datagram, their numbers; how they are protected, and the keys that change under way; Retry, other versions, connections that were forgotten | there and tested, also with the QUIC of OpenSSL as a client; nothing uses them yet |
+| Frames, streams, flow control, the handshake over them, the names of a connection | to come |
+| Losses and congestion (RFC 9002) | to come |
+| UDP, by .NET's sockets, then by io_uring | to come |
+
+- **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, that neither profile takes.
+  Browsers have `X25519MLKEM768` over QUIC as over TCP.
+- **A packet that was made up costs an exception**: the AES-GCM of .NET has no other way to say that one does not open. A packet for a connection that there is not costs nothing.
+
 ## Layout of the repository
 
 | Path | Contents |
 |:--|:--|
 | `src/Evariops.Http` | the server, one folder for each namespace |
+| `src/Evariops.Http.Quic` | QUIC, on the way |
 | `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. Those of HTTP/3 are skipped without libmsquic |
-| `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455 and 9846, case by case and section by section, over connections in memory |
+| `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000 and 9001, case by case and section by section, over connections in memory |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |
 

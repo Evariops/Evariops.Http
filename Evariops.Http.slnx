@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Evariops.Http/Evariops.Http.csproj" />
+    <Project Path="src/Evariops.Http.Quic/Evariops.Http.Quic.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Evariops.Http.Conformance/Evariops.Http.Conformance.csproj" />

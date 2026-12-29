@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Not packable until HttpServer listens by it: System.Net.Quic carries HTTP/3 until then (docs/scope.md) -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <!-- Its TLS, its buffers and its HTTP/3: that library knows nothing of this one -->
+  <ItemGroup>
+    <ProjectReference Include="../Evariops.Http/Evariops.Http.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Evariops.Http.Tests" />
+    <InternalsVisibleTo Include="Evariops.Http.Conformance" />
+  </ItemGroup>
+
+</Project>
