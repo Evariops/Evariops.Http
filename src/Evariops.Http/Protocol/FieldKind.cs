@@ -1,6 +1,6 @@
 namespace Evariops.Http.Protocol;
 
-/// <summary>What HTTP/2 has to know of a field by its name, and what a handler may not say itself.</summary>
+/// <summary>What HTTP/2 and HTTP/3 have to know of a field by its name, and what a handler may not say itself.</summary>
 internal enum FieldKind : byte
 {
     Other,
@@ -11,9 +11,9 @@ internal enum FieldKind : byte
     Protocol, // of what a CONNECT opens (RFC 8441)
     UnknownPseudo,
     ContentLength,
-    Cookie, // which HTTP/2 may cut into several
+    Cookie, // which they may cut into several
     Te,
-    OfConnection, // those that HTTP/2 has no place for
+    OfConnection, // those that they have no place for
     NotValid,
 }
 

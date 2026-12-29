@@ -1,0 +1,322 @@
+using System.Buffers;
+using System.IO.Pipelines;
+using System.Text;
+using System.Threading.Channels;
+using Evariops.Http.Hosting;
+using Evariops.Http.Http3;
+
+namespace Evariops.Http.Tests.Http3;
+
+/// <summary>A connection of HTTP/3 served by the engine over a QUIC that is made of pipes in memory, and the client at its other end.</summary>
+internal sealed class QuicInMemory : IQuicConnection
+{
+    private sealed class Watch(QuicInMemory connection, CancellationToken stopping) : ConnectionWatch(stopping)
+    {
+        protected internal override void Abort(string reason) => connection.CloseAsync(-1);
+    }
+
+    private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(10);
+
+    private readonly Channel<IQuicStream?> _begun = Channel.CreateUnbounded<IQuicStream?>();
+    private readonly TaskCompletionSource<QuicInMemoryStream> _control = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<long> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly List<QuicInMemoryStream> _streams = [];
+    private readonly CancellationTokenSource _stopping = new();
+    private readonly Watch _watch;
+    private long _requests, _others;
+
+    public QuicInMemory(Router router)
+    {
+        _watch = new Watch(this, _stopping.Token);
+        Served = new Http3Connection(this, router, _watch).RunAsync();
+    }
+
+    public Task Served { get; }
+
+    /// <summary>The error that the server closed the connection with.</summary>
+    public Task<long> Closed => _closed.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
+
+    public bool IsClosed => _closed.Task.IsCompleted;
+
+    /// <summary>What the server says of the connection.</summary>
+    public Task<QuicInMemoryStream> Control => _control.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
+
+    public void Stop() => _stopping.Cancel();
+
+    /// <summary>So many seconds pass.</summary>
+    public void Wait(int seconds)
+    {
+        for (int i = 0; i < seconds; i++)
+            _watch.Look();
+    }
+
+    // ---- The client --------------------------------------------------------------------------------------------
+
+    /// <summary>A stream of the client. It takes <paramref name="window"/> bytes that it does not read, and no more.</summary>
+    public QuicInMemoryStream Open(bool isRequest = true, int window = 1 << 20)
+    {
+        QuicInMemoryStream stream;
+        lock (_streams)
+        {
+            stream = new QuicInMemoryStream(isRequest ? 4 * _requests++ : 4 * _others++ + 2, isRequest, window);
+            _streams.Add(stream);
+        }
+
+        _begun.Writer.TryWrite(stream);
+        return stream;
+    }
+
+    /// <summary>A stream that says what it is, and goes on.</summary>
+    public async Task<QuicInMemoryStream> OpenOtherAsync(params byte[] bytes)
+    {
+        QuicInMemoryStream stream = Open(isRequest: false);
+        await stream.SendAsync(bytes);
+        return stream;
+    }
+
+    /// <summary>A request that is whole.</summary>
+    public async Task<QuicInMemoryStream> AskAsync(params byte[][] frames)
+    {
+        QuicInMemoryStream stream = Open();
+        await stream.SendAsync([.. frames.SelectMany(static f => f)], ends: true);
+        return stream;
+    }
+
+    /// <summary>The client ends the connection.</summary>
+    public void Leave() => End(new IOException("The client left."));
+
+    private void End(IOException reason)
+    {
+        _begun.Writer.TryComplete();
+        lock (_streams)
+            _streams.ForEach(s => s.Cut(reason));
+    }
+
+    // ---- What the engine sees ----------------------------------------------------------------------------------
+
+    async ValueTask<IQuicStream?> IQuicConnection.AcceptAsync() => await _begun.Reader.WaitToReadAsync() && _begun.Reader.TryRead(out IQuicStream? stream) ? stream : null;
+
+    ValueTask<IQuicStream> IQuicConnection.OpenAsync()
+    {
+        var control = new QuicInMemoryStream(3, isRequest: false, window: 1 << 20);
+        _control.TrySetResult(control);
+        return new(control);
+    }
+
+    public ValueTask CloseAsync(long error)
+    {
+        _closed.TrySetResult(error);
+        End(new IOException("The server closed the connection."));
+        return default;
+    }
+}
+
+/// <summary>A stream of both ends. What the client does is public, and what the server does is by the interface.</summary>
+internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : IQuicStream
+{
+    private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(10);
+
+    private readonly Pipe _sent = new(new PipeOptions(useSynchronizationContext: false));
+    private readonly Pipe _answered = new(new PipeOptions(pauseWriterThreshold: window, resumeWriterThreshold: Math.Max(1, window / 2), useSynchronizationContext: false));
+    private readonly TaskCompletionSource<long> _readRefused = new(TaskCreationOptions.RunContinuationsAsynchronously), _answerCut = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _isEnded;
+    private long _sentBytes, _takenBytes;
+    private volatile bool _isAwaited; // by the server
+
+    public long Id => id;
+
+    bool IQuicStream.IsBidirectional => isRequest;
+
+    bool IQuicStream.IsEnded => _isEnded;
+
+    // ---- The client --------------------------------------------------------------------------------------------
+
+    /// <summary>The error that the server refused the rest of the request with.</summary>
+    public Task<long> ReadRefused => _readRefused.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
+
+    public bool IsReadRefused => _readRefused.Task.IsCompleted;
+
+    /// <summary>The error that the server cut its response with.</summary>
+    public Task<long> AnswerCut => _answerCut.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
+
+    /// <summary>The server has done with the stream.</summary>
+    public Task Over => _over.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
+
+    public async Task SendAsync(byte[] bytes, bool ends = false)
+    {
+        if (IsReadRefused)
+            return; // the server wants no more
+        _sentBytes += bytes.Length;
+        _sent.Writer.Write(bytes);
+        if (ends)
+            await _sent.Writer.CompleteAsync(); // which comes with the bytes
+        else
+            await _sent.Writer.FlushAsync();
+    }
+
+    /// <summary>Over once the server has read all that was sent, and waits for more.</summary>
+    public async Task TakenAsync()
+    {
+        for (int i = 0; i < 5000 && !(Volatile.Read(ref _takenBytes) == _sentBytes && _isAwaited); i++) // which is false when it takes any
+            await Task.Delay(1, TestContext.Current.CancellationToken);
+        Assert.True(_isAwaited);
+    }
+
+    /// <summary>What it was sending is given up.</summary>
+    public void Reset() => _sent.Writer.Complete(new IOException("The client reset the stream."));
+
+    /// <summary>It reads no more.</summary>
+    public void StopReading() => _answered.Reader.Complete();
+
+    /// <summary>All that the server sends, until it ends its side.</summary>
+    public async Task<byte[]> ReadAllAsync()
+    {
+        var all = new List<byte>();
+        while (await TakeAsync() is { Length: > 0 } piece)
+            all.AddRange(piece);
+        return [.. all];
+    }
+
+    /// <summary>What the server has sent since, once there is something; nothing, once it has ended its side.</summary>
+    public async Task<byte[]> TakeAsync()
+    {
+        ReadResult read = await _answered.Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(s_patience, TestContext.Current.CancellationToken);
+        byte[] bytes = read.Buffer.ToArray();
+        _answered.Reader.AdvanceTo(read.Buffer.End);
+        return bytes;
+    }
+
+    /// <summary>The frames of the whole response.</summary>
+    public async Task<List<(long Type, byte[] Payload)>> AnswerAsync() => Http3Client.Read(await ReadAllAsync());
+
+    // ---- The server --------------------------------------------------------------------------------------------
+
+    async ValueTask<int> IQuicStream.ReadAsync(Memory<byte> into)
+    {
+        if (_readRefused.Task.IsCompleted)
+            throw new IOException("The server does not read any more.");
+        ValueTask<ReadResult> reading = _sent.Reader.ReadAsync();
+        _isAwaited = !reading.IsCompleted;
+        ReadResult read = await reading;
+        _isAwaited = false;
+        if (read.IsCanceled)
+            throw new IOException("The server does not read any more.");
+        ReadOnlySequence<byte> taken = read.Buffer.Slice(0, Math.Min(into.Length, read.Buffer.Length));
+        taken.CopyTo(into.Span);
+        _isEnded = read.IsCompleted && taken.Length == read.Buffer.Length;
+        int count = (int)taken.Length;
+        Volatile.Write(ref _takenBytes, _takenBytes + count);
+        _sent.Reader.AdvanceTo(taken.End);
+        return count;
+    }
+
+    async ValueTask IQuicStream.WriteAsync(ReadOnlyMemory<byte> bytes, bool isLast)
+    {
+        if (_answerCut.Task.IsCompleted)
+            throw new IOException("The server does not write any more.");
+        await Task.Yield(); // nothing that the engine waits for goes on inside of its call
+        FlushResult flushed = await _answered.Writer.WriteAsync(bytes);
+        if (flushed.IsCompleted || flushed.IsCanceled)
+            throw new IOException("The client does not read any more.");
+        if (isLast)
+            await _answered.Writer.CompleteAsync();
+    }
+
+    void IQuicStream.AbortRead(long error)
+    {
+        if (!_readRefused.TrySetResult(error))
+            return;
+        _sent.Reader.CancelPendingRead();
+        _sent.Writer.CancelPendingFlush(); // the client goes on, and sends no more
+    }
+
+    void IQuicStream.AbortWrite(long error)
+    {
+        if (_answerCut.TrySetResult(error))
+            Cut(_answered, new IOException($"The server cut its response: {error:x}."));
+    }
+
+    ValueTask IAsyncDisposable.DisposeAsync()
+    {
+        _over.TrySetResult();
+        return default;
+    }
+
+    /// <summary>The connection is over, and the stream with it.</summary>
+    public void Cut(IOException reason)
+    {
+        _readRefused.TrySetResult(-1);
+        _answerCut.TrySetResult(-1);
+        _sent.Reader.CancelPendingRead();
+        _sent.Writer.CancelPendingFlush();
+        Cut(_answered, reason);
+    }
+
+    private static void Cut(Pipe pipe, IOException reason)
+    {
+        pipe.Writer.CancelPendingFlush();
+        pipe.Writer.Complete(reason);
+    }
+}
+
+/// <summary>The bytes of a client of HTTP/3, as few as a test needs.</summary>
+internal static class Http3Client
+{
+    public const long Data = 0, Headers = 1, CancelPush = 3, Settings = 4, PushPromise = 5, GoAway = 7, MaxPushId = 0xD;
+
+    public static byte[] Number(long value)
+    {
+        var bytes = new byte[8];
+        return bytes[..Varint.Write(bytes, value)];
+    }
+
+    public static byte[] Frame(long type, params byte[] payload) => [.. Number(type), .. Number(payload.Length), .. payload];
+
+    /// <summary>A field that names nothing of a table.</summary>
+    public static byte[] Literal(string name, string value) => [.. Length(0x20, 7, name.Length), .. Encoding.Latin1.GetBytes(name), .. Length(0, 0x7F, value.Length), .. Encoding.Latin1.GetBytes(value)];
+
+    private static byte[] Length(int first, int mask, int value)
+    {
+        if (value < mask)
+            return [(byte)(first | value)];
+        var bytes = new List<byte> { (byte)(first | mask) };
+        for (value -= mask; value >= 0x80; value >>= 7)
+            bytes.Add((byte)(value | 0x80));
+        bytes.Add((byte)value);
+        return [.. bytes];
+    }
+
+    public static byte[] Block(params byte[][] fields) => Frame(Headers, [0, 0, .. fields.SelectMany(static f => f)]);
+
+    public static byte[][] Request(string method = "GET", string path = "/") =>
+        [Literal(":method", method), Literal(":scheme", "https"), Literal(":authority", "a"), Literal(":path", path)];
+
+    public static byte[] Get(string path = "/") => Block(Request("GET", path));
+
+    public static List<(long Type, byte[] Payload)> Read(byte[] bytes)
+    {
+        var frames = new List<(long, byte[])>();
+        for (int at = 0; at < bytes.Length;)
+        {
+            Assert.True(Varint.TryRead(bytes.AsSpan(at), out long type, out int first) && Varint.TryRead(bytes.AsSpan(at + first), out _, out _));
+            Varint.TryRead(bytes.AsSpan(at + first), out long length, out int second);
+            at += first + second;
+            frames.Add((type, bytes[at..(at + (int)length)]));
+            at += (int)length;
+        }
+
+        return frames;
+    }
+
+    /// <summary>The status that a block of headers begins with, as this server writes it.</summary>
+    public static int StatusOf(byte[] block) => block[2] switch
+    {
+        0xFF => block[3] switch { 0 => 100, 1 => 204, 2 => 206, 3 => 302, 4 => 400, 5 => 403, 6 => 421, 7 => 425, 8 => 500, _ => -1 },
+        >= 0xC0 => (block[2] & 0x3F) switch { 25 => 200, 26 => 304, 27 => 404, 28 => 503, _ => -1 },
+        _ => int.Parse(Encoding.ASCII.GetString(block, 5, 3)),
+    };
+
+    /// <summary>The body of a response, of all its frames.</summary>
+    public static byte[] BodyOf(IEnumerable<(long Type, byte[] Payload)> frames) => [.. frames.Where(static f => f.Type == Data).SelectMany(static f => f.Payload)];
+}

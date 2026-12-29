@@ -1,11 +1,11 @@
 using System.Threading.Tasks.Sources;
 
-namespace Evariops.Http.Http2;
+namespace Evariops.Http.Protocol;
 
 /// <summary>Something that one piece of code waits for at a time, and goes on where it is told.</summary>
-internal sealed class Signal : IValueTaskSource
+internal sealed class Signal(bool goesOnElsewhere = false) : IValueTaskSource
 {
-    private ManualResetValueTaskSourceCore<bool> _core;
+    private ManualResetValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = goesOnElsewhere };
 
     public bool IsAwaited { get; private set; }
 
@@ -16,7 +16,7 @@ internal sealed class Signal : IValueTaskSource
         return new ValueTask(this, _core.Version);
     }
 
-    /// <summary>Whoever waits goes on, before this returns.</summary>
+    /// <summary>Whoever waits goes on, before this returns unless it does so elsewhere.</summary>
     public void Set(Exception? error = null)
     {
         if (!IsAwaited)

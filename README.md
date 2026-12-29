@@ -1,6 +1,6 @@
 # Evariops.Http
 
-A small and very fast HTTP server for .NET: HTTP/1.1, HTTP/2, WebSockets and TLS, with static files and compression.
+A small and very fast HTTP server for .NET: HTTP/1.1, HTTP/2, HTTP/3, WebSockets and TLS, with static files and compression.
 
 > **Status: alpha.** Nothing is released yet, and the API will change.
 
@@ -35,6 +35,8 @@ dotnet build Evariops.Http.slnx -c Release
 dotnet test --solution Evariops.Http.slnx -c Release
 dotnet run --project samples/WebServer -c Release -- /srv/www
 ```
+
+HTTP/3 needs libmsquic, from the packages of Microsoft for your distribution. Its tests over a true QUIC are skipped without it; those of its engine are not.
 
 ## License
 

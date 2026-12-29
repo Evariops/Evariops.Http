@@ -1,5 +1,6 @@
 using System.Text;
 using Evariops.Http.Protocol;
+using static Evariops.Http.Protocol.FieldCoding;
 
 namespace Evariops.Http.Http2;
 
@@ -93,19 +94,6 @@ internal sealed class HpackDecoder
         }
     }
 
-    private static int ReadRest(ReadOnlySpan<byte> block, ref int i, int value)
-    {
-        for (int shift = 0; ; shift += 7)
-        {
-            if (i >= block.Length || shift > 21)
-                throw new HeaderBlockException("An integer is cut, or too large.");
-            int b = block[i++];
-            value += (b & 0x7F) << shift;
-            if ((b & 0x80) == 0)
-                return value;
-        }
-    }
-
     private ref readonly Entry Find(int index, out byte[] bytes)
     {
         if (index <= 0)
@@ -163,30 +151,6 @@ internal sealed class HpackDecoder
             return;
         head.Used = at + nameLength + valueLength;
         fields.Add(kind, at, nameLength, at + nameLength, valueLength, isValid);
-    }
-
-    /// <summary>A string, written to the head at <paramref name="at"/>, which is not moved forward.</summary>
-    private static int ReadString(ReadOnlySpan<byte> block, ref int i, Head head, int at)
-    {
-        if (i >= block.Length)
-            throw new HeaderBlockException("A string is missing.");
-        bool isHuffman = (block[i] & 0x80) != 0;
-        int length = block[i++] & 0x7F;
-        if (length == 0x7F)
-            length = ReadRest(block, ref i, 0x7F);
-        if (length > block.Length - i)
-            throw new HeaderBlockException("A string is cut.");
-        ReadOnlySpan<byte> text = block.Slice(i, length);
-        i += length;
-        if (!isHuffman)
-        {
-            head.Ensure(at + length);
-            text.CopyTo(head.Bytes.AsSpan(at));
-            return length;
-        }
-
-        head.Ensure(at + length * 8 / 5 + 1); // the shortest code has 5 bits
-        return Huffman.Decode(text, head.Bytes.AsSpan(at));
     }
 
     private void Add(ReadOnlySpan<byte> field, int nameLength, FieldKind kind, bool isValid)

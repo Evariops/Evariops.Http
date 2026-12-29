@@ -22,23 +22,22 @@ public abstract class ConnectionWatch
         /// <summary>A body, which has to come at some speed.</summary>
         Body,
 
-        /// <summary>A client that reads its responses.</summary>
+        /// <summary>A client that reads its responses, or that goes on with what it streams.</summary>
         Room,
+
+        /// <summary>The end of a body that nobody reads.</summary>
+        Rest,
 
         /// <summary>A message, which may never come: only the server that stops ends that.</summary>
         Message,
     }
 
-    private const int ForRequest = 130, ForHead = 30, ForBody = 5, ForRoom = 60;
-    private const int LeastBytesPerSecond = 240;
+    private const int ForRequest = 130;
 
-    private readonly PipeReader _received;
+    private readonly PipeReader? _received;
     private readonly CancellationToken _stopping;
-    private For _for;
-    private int _seconds;
-    private int _bodySeconds; // spent waiting for the body of this request
-    private long _bodyBytes;  // that came meanwhile
-    private For _answer;      // of WaitsFor, and for how many seconds it has been the same
+    private Patience _patience;
+    private For _answer; // of WaitsFor, and for how many seconds it has been the same
     private int _answerSeconds;
     private bool _hasToldStop;
 
@@ -46,11 +45,14 @@ public abstract class ConnectionWatch
     /// <param name="received">What the client sends, as it comes from the network. A read that waits there is cancelled when the server stops.</param>
     /// <param name="stopping">Cancelled when the server stops: the connection ends after the request that it serves.</param>
     protected ConnectionWatch(PipeReader received, CancellationToken stopping)
+        : this(stopping)
     {
         ArgumentNullException.ThrowIfNull(received);
         _received = received;
-        _stopping = stopping;
     }
+
+    /// <summary>Watches a connection that is not of one row of bytes: what serves it says how it is told that it is to end (<see cref="Ends"/>).</summary>
+    private protected ConnectionWatch(CancellationToken stopping) => _stopping = stopping;
 
     /// <summary>Cuts the connection, without a word to the client.</summary>
     /// <param name="reason">Why, for the logs of the host.</param>
@@ -62,6 +64,9 @@ public abstract class ConnectionWatch
     /// </summary>
     internal Func<For>? WaitsFor { get; set; }
 
+    /// <summary>Has the connection end, for the server stops or nothing was asked for long. Unless it is told, the read that waits is cancelled.</summary>
+    internal Action? Ends { get; set; }
+
     /// <summary>Whether the server stops: a connection ends after the request that it serves.</summary>
     internal bool IsStopping => _stopping.IsCancellationRequested;
 
@@ -71,31 +76,26 @@ public abstract class ConnectionWatch
     /// </summary>
     internal bool ClientStillSends { get; set; }
 
-    internal void Waits(For what)
-    {
-        if (what == For.Head && _for == what)
-            return; // the time goes on
-        _for = what;
-        _seconds = 0;
-    }
+    internal void Waits(For what) => _patience.Waits(what);
 
-    /// <summary>
-    /// The body of another request is waited for. Its speed is that of all the time that is spent waiting for it (<see cref="For.Body"/>): one that comes
-    /// byte after byte is too slow, and what the handler does between two pieces does not count.
-    /// </summary>
-    internal void BodyBegins()
-    {
-        _bodySeconds = 0;
-        _bodyBytes = 0;
-    }
+    /// <summary>The body of another request is waited for.</summary>
+    internal void BodyBegins() => _patience.BodyBegins();
 
-    internal void Received(long bytes) => _bodyBytes += bytes;
+    internal void Received(long bytes) => _patience.Received(bytes);
+
+    private void End()
+    {
+        if (Ends is { } ends)
+            ends();
+        else
+            _received!.CancelPendingRead();
+    }
 
     /// <summary>Cuts the connection if its client is late. The host calls this once a second, from the time it made this until the connection ends.</summary>
     public void Look()
     {
-        For what = _for;
-        int seconds = ++_seconds;
+        For what = _patience.What;
+        int seconds = _patience.Pass();
         if (WaitsFor is { } asked)
         {
             For answer = asked();
@@ -109,20 +109,13 @@ public abstract class ConnectionWatch
         if (IsStopping && (what is For.Request or For.Message || (WaitsFor is not null && !_hasToldStop)))
         {
             _hasToldStop = true;
-            _received.CancelPendingRead();
+            End();
             return;
         }
 
-        switch (what)
-        {
-            case For.Request when seconds > ForRequest:
-                _received.CancelPendingRead(); // nothing is under way: it ends as it does when the server stops
-                break;
-            case For.Head when seconds > ForHead:
-            case For.Room when seconds > ForRoom:
-            case For.Body when ++_bodySeconds > ForBody && _bodyBytes < (long)_bodySeconds * LeastBytesPerSecond:
-                Abort("The client is too slow.");
-                break;
-        }
+        if (what == For.Request && seconds > ForRequest)
+            End(); // nothing is under way: it ends as it does when the server stops
+        else if (_patience.IsLate(what, seconds))
+            Abort("The client is too slow.");
     }
 }

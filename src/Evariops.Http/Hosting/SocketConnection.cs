@@ -9,7 +9,7 @@ namespace Evariops.Http.Hosting;
 /// bound, past which the client waits, or the engine does. A request is served by the thread that received it, and its response is sent by the
 /// thread that wrote it.
 /// </summary>
-internal sealed class SocketConnection : ServerConnection, IDuplexPipe
+internal sealed class SocketConnection : ByteConnection, IDuplexPipe
 {
     private const int MostReceived = 256 * 1024; // and not read yet
     private const int MostToSend = 64 * 1024;
@@ -34,14 +34,14 @@ internal sealed class SocketConnection : ServerConnection, IDuplexPipe
     /// <summary>The connection of a socket that was accepted, and is its own from here on.</summary>
     public static SocketConnection Of(Socket socket, CancellationToken stopping) => new(socket, new Pipe(s_received), stopping);
 
-    public override IDuplexPipe Transport => this;
+    protected override IDuplexPipe Transport => this;
 
     PipeReader IDuplexPipe.Input => _received.Reader;
 
     PipeWriter IDuplexPipe.Output => _sent.Writer;
 
     /// <summary>Receives and sends from here on. Called before the engine reads: what these two begin is known to them then.</summary>
-    public override void Begin()
+    protected override void Begin()
     {
         try
         {

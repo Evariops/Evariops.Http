@@ -1,17 +1,21 @@
 using System.Buffers.Binary;
 using System.Text;
 using Evariops.Http.Tests.Http2;
+using Evariops.Http.Tests.Http3;
 using Evariops.Http.WebSockets;
 
 namespace Evariops.Http.Conformance;
 
-public sealed class WebSocketFramesOverHttp1() : WebSocketFrames(isHttp2: false);
+public sealed class WebSocketFramesOverHttp1() : WebSocketFrames(overHttp: 1);
 
 /// <summary>The same in a stream of HTTP/2 (RFC 8441).</summary>
-public sealed class WebSocketFramesOverHttp2() : WebSocketFrames(isHttp2: true);
+public sealed class WebSocketFramesOverHttp2() : WebSocketFrames(overHttp: 2);
+
+/// <summary>The same in a stream of HTTP/3 (RFC 9220).</summary>
+public sealed class WebSocketFramesOverHttp3() : WebSocketFrames(overHttp: 3);
 
 /// <summary>WebSockets as RFC 6455 wants them: the handshake, the frames, their cuts, their text, and their end.</summary>
-public abstract class WebSocketFrames(bool isHttp2)
+public abstract class WebSocketFrames(int overHttp)
 {
     private const int Continuation = 0, Text = 1, Binary = 2, Close = 8, Ping = 9, Pong = 10;
 
@@ -80,6 +84,9 @@ public abstract class WebSocketFrames(bool isHttp2)
 
     private async Task<(bool IsOver, List<(int Code, byte[] Payload)> Frames)> SendAsync(string extensions, byte[][] frames)
     {
+        if (overHttp == 3)
+            return await SendOverHttp3Async(extensions, frames);
+        bool isHttp2 = overHttp == 2;
         var connection = new EngineConnection(s_router, isHttp2);
         await connection.SendAsync(isHttp2 ? [.. FrameClient.Preface, .. FrameClient.Frame(FrameClient.Settings, 0, 0, [0, 4, 0x7F, 0, 0, 0]), .. FrameClient.Frame(FrameClient.WindowUpdate, 0, 0, [0x7F, 0, 0, 0]), .. Connect(extensions: extensions)] : Encoding.ASCII.GetBytes(Upgrade(with: extensions.Length > 0 ? $"Sec-WebSocket-Extensions: {extensions}\r\n" : "")));
         connection.TakeAnswer();
@@ -103,6 +110,50 @@ public abstract class WebSocketFrames(bool isHttp2)
         return (isOver || data.Exists(static f => (f.Flags & FrameClient.EndStream) != 0), Read([.. data.SelectMany(static f => f.Payload)]));
     }
 
+    /// <summary>The server answers elsewhere than in what sends: a ping behind the frames tells, by its answer, that it has done with them.</summary>
+    private static async Task<(bool IsOver, List<(int Code, byte[] Payload)> Frames)> SendOverHttp3Async(string extensions, byte[][] frames)
+    {
+        byte[] mark = "the end"u8.ToArray();
+        QuicInMemoryStream stream = new QuicInMemory(s_router).Open(window: 1 << 28);
+        await stream.SendAsync(Http3Client.Block([Http3Client.Literal(":method", "CONNECT"), Http3Client.Literal(":protocol", "websocket"), Http3Client.Literal(":scheme", "https"), Http3Client.Literal(":path", "/ws"), Http3Client.Literal(":authority", "a"),
+            Http3Client.Literal("sec-websocket-version", "13"), .. extensions.Length > 0 ? [Http3Client.Literal("sec-websocket-extensions", extensions)] : (byte[][])[]]));
+        Task<byte[]>? taking = null;
+        var got = new List<byte>();
+        foreach (byte[] frame in frames.Append(Frame(Ping, mark)))
+        {
+            for (int at = 0; at < frame.Length || at == 0; at += 16_384)
+            {
+                Task sending = stream.SendAsync(Http3Client.Frame(Http3Client.Data, frame[at..Math.Min(frame.Length, at + 16_384)]));
+                while (!sending.IsCompleted) // it answers meanwhile
+                {
+                    if (await Task.WhenAny(sending, taking ??= stream.TakeAsync()) == sending)
+                        break;
+                    if (await taking is not { Length: > 0 } answer)
+                    {
+                        await sending; // it has ended its side, and still takes what comes
+                        break;
+                    }
+
+                    got.AddRange(answer);
+                    taking = null;
+                }
+            }
+        }
+
+        while (true)
+        {
+            byte[] piece = await (taking ?? stream.TakeAsync());
+            taking = null;
+            got.AddRange(piece);
+            bool isOver = piece.Length == 0;
+            byte[] body = Http3Client.BodyOf(Http3Client.Read([.. got]).Where(static f => f.Type == Http3Client.Data));
+            if (isOver)
+                return (true, Read(body));
+            if (body.AsSpan().EndsWith(mark))
+                return (false, [.. Read(body).SkipLast(1)]);
+        }
+    }
+
     private static byte[] Connect(string protocol = "websocket", string version = "13", string path = "/ws", string extensions = "") =>
         FrameClient.Frame(FrameClient.Headers, FrameClient.EndHeaders, 1, [.. FrameClient.Literal(":method", "CONNECT"), .. FrameClient.Literal(":protocol", protocol), .. FrameClient.Literal(":scheme", "http"), .. FrameClient.Literal(":path", path), .. FrameClient.Literal(":authority", "a"), .. FrameClient.Literal("sec-websocket-version", version), .. extensions.Length > 0 ? FrameClient.Literal("sec-websocket-extensions", extensions) : []]);
 
@@ -114,7 +165,7 @@ public abstract class WebSocketFrames(bool isHttp2)
     [InlineData("other", "13", "/ws", 405)]
     public async Task A_stream_becomes_a_WebSocket(string protocol, string version, string path, int status)
     {
-        Assert.SkipUnless(isHttp2, "Of HTTP/2 alone.");
+        Assert.SkipUnless(overHttp == 2, "Of HTTP/2 alone.");
         var connection = new EngineConnection(s_router, isHttp2: true);
         await connection.SendAsync([.. FrameClient.Preface, .. Connect(protocol, version, path)]);
         List<(byte Type, byte Flags, int Stream, byte[] Payload)> got = FrameClient.Read(connection.TakeAnswer());
@@ -127,7 +178,7 @@ public abstract class WebSocketFrames(bool isHttp2)
     [Fact]
     public async Task A_WebSocket_lives_among_requests_and_is_told_of_the_stop()
     {
-        Assert.SkipUnless(isHttp2, "Of HTTP/2 alone.");
+        Assert.SkipUnless(overHttp == 2, "Of HTTP/2 alone.");
         var connection = new EngineConnection(s_router, isHttp2: true);
         await connection.SendAsync([.. FrameClient.Preface, .. Connect(), .. FrameClient.Get(3, "/page")]);
         Assert.Contains(FrameClient.Read(connection.TakeAnswer()), static f => f is { Type: FrameClient.Data, Stream: 3 } && f.Payload.AsSpan().SequenceEqual("a page"u8));

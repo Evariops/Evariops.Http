@@ -1,0 +1,532 @@
+using Evariops.Http.Buffers;
+using Evariops.Http.Hosting;
+using Evariops.Http.Protocol;
+using static Evariops.Http.Hosting.ConnectionWatch;
+
+namespace Evariops.Http.Http3;
+
+/// <summary>
+/// A connection of HTTP/3 (RFC 9114). QUIC has cut it into streams already, each of which is served by itself: what is here is what they have in common,
+/// the streams that say how the connection goes, and its end.
+/// </summary>
+internal sealed class Http3Connection
+{
+    /// <summary>The streams of a client at a time: its requests, and those that each connection has beside.</summary>
+    public const int MostRequests = 256, MostOthers = 8;
+
+    private const int MostHeld = 1024 * 1024;                // of responses that the client does not take: its next requests wait until it does
+    private const int MostNoise = 10_000, NoiseOfReset = 10; // what a client makes this work for without asking for anything...
+    private const int NoiseForgotten = 100;                  // ... each second of it
+    private const int MostPayload = 4096;                    // of a frame that says how the connection goes
+    private const int MostSpare = 32;
+    private const int ForItsEnd = 5;                         // seconds, for a client that was told to leave to do so
+
+    // On a stream of the server that no other precedes. Its table of headers has no room, which is what a client believes unless it is told otherwise
+    private static ReadOnlySpan<byte> Settings =>
+    [
+        0x00, (byte)Http3Frame.Settings, 7,
+        0x06, 0x80, 0x00, Head.MostBytes >> 8, Head.MostBytes & 0xFF, // MAX_FIELD_SECTION_SIZE
+        0x08, 1,                                                      // ENABLE_CONNECT_PROTOCOL: WebSockets are served too (RFC 9220)
+    ];
+
+    private readonly IQuicConnection _quic;
+    private readonly Router _router;
+    private readonly ConnectionWatch _watch;
+
+    private readonly Lock _hold = new(); // of what follows
+    private readonly Dictionary<long, Http3Stream> _streams = [];
+    private readonly Stack<Http3Stream> _spare = new();
+    private readonly Queue<TaskCompletionSource> _parked = new(); // requests whose client is to take some of its responses first
+    private long _next, _nextThen; // the lowest stream that the client has not begun
+    private long _firstRefused;
+    private bool _isStopping, _isOver;
+    private int _lingered;
+    private int _known;            // the streams that a client has one of, by their type
+    private Task _told = Task.CompletedTask;
+    private IQuicStream? _control;
+
+    private long _held; // of the responses, in memory of the connection
+    private int _noise, _isClosing;
+
+    public Http3Connection(IQuicConnection quic, Router router, ConnectionWatch watch)
+    {
+        _quic = quic;
+        _router = router;
+        _watch = watch;
+        watch.WaitsFor = WaitsFor;
+        watch.Ends = Stop;
+    }
+
+    /// <summary>
+    /// Once a second. Each stream looks after itself; the connection waits for a request when none runs, nor came. One that was told to end is for its
+    /// client to close: closed by the server, it would lose the end of the last responses, that the client has and did not read yet.
+    /// </summary>
+    private For WaitsFor()
+    {
+        if (Volatile.Read(ref _noise) is > 0 and int noise)
+            Interlocked.Add(ref _noise, -Math.Min(noise, NoiseForgotten));
+        lock (_hold)
+        {
+            foreach (Http3Stream stream in _streams.Values) // whoever waits there goes on elsewhere: none is over before this is
+            {
+                if (_isStopping)
+                    stream.TellStop(); // it may have become a WebSocket since
+                stream.Look();
+            }
+
+            if (_isStopping && _streams.Count == 0 && ++_lingered > ForItsEnd)
+                Fail(Http3Error.None);
+            bool came = _next != _nextThen;
+            _nextThen = _next;
+            return came || _streams.Count > 0 ? For.Nothing : For.Request;
+        }
+    }
+
+    // ---- Its beginning and its end --------------------------------------------------------------------------
+
+    public async Task RunAsync()
+    {
+        try
+        {
+            _ = TellAsync(Settings.ToArray());
+            while (await _quic.AcceptAsync().ConfigureAwait(false) is { } stream)
+            {
+                if (!stream.IsBidirectional)
+                    _ = FollowAsync(stream);
+                else if (Take(stream) is { } request)
+                    _ = ServeAsync(request);
+                else
+                    _ = RefuseAsync(stream);
+            }
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+        }
+        finally
+        {
+            End();
+        }
+    }
+
+    /// <summary>The connection is over: so is whatever still waits for it.</summary>
+    private void End()
+    {
+        lock (_hold)
+        {
+            _isOver = true;
+            foreach (Http3Stream stream in _streams.Values)
+                stream.Reset(Http3Error.RequestCancelled);
+            while (_parked.TryDequeue(out TaskCompletionSource? parked))
+                parked.TrySetResult();
+        }
+    }
+
+    /// <summary>The server stops, or nothing was asked for long: the client begins no more requests here, those that run are answered.</summary>
+    private void Stop()
+    {
+        bool tells;
+        lock (_hold)
+        {
+            tells = !_isStopping;
+            if (tells)
+                _firstRefused = _next;
+            _isStopping = true;
+            foreach (Http3Stream stream in _streams.Values)
+                stream.TellStop();
+        }
+
+        if (!tells)
+            return;
+        var frame = new byte[2 + Varint.MostBytes];
+        int size = Varint.Write(frame.AsSpan(2), _firstRefused);
+        frame[0] = (byte)Http3Frame.GoAway;
+        frame[1] = (byte)size;
+        _ = TellAsync(frame.AsMemory(0, 2 + size));
+    }
+
+    /// <summary>Ends the connection, for the first of the reasons that it is given.</summary>
+    public void Fail(Http3Error error)
+    {
+        if (Interlocked.Exchange(ref _isClosing, 1) == 0)
+            _ = CloseAsync(error);
+    }
+
+    private async Task CloseAsync(Http3Error error)
+    {
+        try
+        {
+            await _quic.CloseAsync((long)error).ConfigureAwait(false);
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+            // It is over already
+        }
+    }
+
+    /// <summary>What a client makes this work for without asking for anything.</summary>
+    public void Noise(int level)
+    {
+        if (Interlocked.Add(ref _noise, level) > MostNoise)
+            Fail(Http3Error.ExcessiveLoad);
+    }
+
+    /// <summary>The client gave up what it had asked.</summary>
+    public void GivenUp() => Noise(NoiseOfReset);
+
+    /// <summary>Writes to the stream that says how the connection goes, one after the other.</summary>
+    private Task TellAsync(ReadOnlyMemory<byte> bytes)
+    {
+        lock (_hold)
+            return _told = TellAsync(_told, bytes);
+    }
+
+    private async Task TellAsync(Task before, ReadOnlyMemory<byte> bytes)
+    {
+        await before.ConfigureAwait(false);
+        try
+        {
+            _control ??= await _quic.OpenAsync().ConfigureAwait(false);
+            await _control.WriteAsync(bytes, isLast: false).ConfigureAwait(false);
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+            // The connection is over, which is seen elsewhere
+        }
+    }
+
+    // ---- Requests -------------------------------------------------------------------------------------------
+
+    /// <summary>A stream of the client, for as long as its request runs. Null: the server had begun to stop.</summary>
+    private Http3Stream? Take(IQuicStream quic)
+    {
+        lock (_hold)
+        {
+            if (_isOver || (_isStopping && quic.Id >= _firstRefused))
+                return null;
+            Http3Stream stream = _spare.TryPop(out Http3Stream? spare) ? spare : new Http3Stream(this);
+            stream.Begin(quic);
+            _streams.Add(quic.Id, stream);
+            _next = Math.Max(_next, quic.Id + 4);
+            return stream;
+        }
+    }
+
+    private static async Task RefuseAsync(IQuicStream stream)
+    {
+        stream.AbortRead((long)Http3Error.RequestRejected); // which it may ask again elsewhere
+        stream.AbortWrite((long)Http3Error.RequestRejected);
+        await EndAsync(stream).ConfigureAwait(false);
+    }
+
+    private static async ValueTask EndAsync(IQuicStream stream)
+    {
+        try
+        {
+            await stream.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+        }
+    }
+
+    private async Task ServeAsync(Http3Stream stream)
+    {
+        long id = stream.Id;
+        Exception? error = null;
+        bool isRequest = await stream.ReadHeadAsync().ConfigureAwait(false);
+        if (isRequest)
+        {
+            try
+            {
+                await (IsFull ? ServeLaterAsync(stream) : Serve(stream)).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                error = e;
+            }
+        }
+        else
+        {
+            Noise(NoiseOfReset);
+        }
+
+        try
+        {
+            await stream.EndAsync(error).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_hold)
+            {
+                _streams.Remove(id);
+                stream.Release();
+                if (_spare.Count < MostSpare)
+                    _spare.Push(stream);
+            }
+        }
+    }
+
+    private ValueTask Serve(Http3Stream stream)
+    {
+        if (stream.TooLarge)
+            stream.Respond(431);
+        else if (stream.IsTargetTooLong)
+            stream.Respond(414);
+        else
+            return _router.Serve(stream);
+        return default;
+    }
+
+    /// <summary>
+    /// A response is written whole, whether its client takes it or not: one that asked for the largest again and again, and took none, would have the
+    /// server hold as many as it has streams.
+    /// </summary>
+    private bool IsFull => Volatile.Read(ref _held) > MostHeld;
+
+    /// <summary>The client is to take some of what it asked before: its requests that wait are served then, one after the other.</summary>
+    private async ValueTask ServeLaterAsync(Http3Stream stream)
+    {
+        Task? room = null;
+        lock (_hold)
+        {
+            if (!_isOver && IsFull)
+            {
+                var parked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _parked.Enqueue(parked);
+                room = parked.Task;
+            }
+        }
+
+        if (room is not null)
+            await room.ConfigureAwait(false);
+        if (stream.IsAborted)
+            return; // the connection ended meanwhile
+        ValueTask served;
+        try
+        {
+            served = Serve(stream);
+        }
+        finally
+        {
+            LetIn(); // it may have written its response, and another may do so too when there is still room
+        }
+
+        await served.ConfigureAwait(false);
+    }
+
+    private void LetIn()
+    {
+        lock (_hold)
+        {
+            if (!IsFull && _parked.TryDequeue(out TaskCompletionSource? parked))
+                parked.TrySetResult();
+        }
+    }
+
+    /// <summary>For a stream: so many more bytes of its response wait in memory of the connection, or so many fewer.</summary>
+    public void Holds(long bytes)
+    {
+        long held = Interlocked.Add(ref _held, bytes);
+        if (held <= MostHeld && held - bytes > MostHeld)
+            LetIn();
+    }
+
+    // ---- The other streams of the client --------------------------------------------------------------------
+
+    private const int Control = 0, Push = 1, Encoder = 2, Decoder = 3;
+
+    /// <summary>A stream that is no request: its first bytes say what it is (RFC 9114, 6.2).</summary>
+    private async Task FollowAsync(IQuicStream stream)
+    {
+        var came = new PooledBuffer();
+        bool isCritical = false;
+        try
+        {
+            long type = await NumberAsync(stream, came).ConfigureAwait(false);
+            if (type is Control or Encoder or Decoder)
+            {
+                lock (_hold)
+                {
+                    if ((_known & (1 << (int)type)) != 0)
+                        throw new Http3Exception(Http3Error.StreamCreation, "The client has two streams of which it may have one.");
+                    _known |= 1 << (int)type;
+                }
+
+                isCritical = true;
+                await (type switch
+                {
+                    Control => FollowControlAsync(stream, came),
+                    Encoder => FollowEncoderAsync(stream, came),
+                    _ => FollowDecoderAsync(stream, came),
+                }).ConfigureAwait(false);
+                throw new Http3Exception(Http3Error.ClosedCriticalStream, "The client ended a stream that the connection needs.");
+            }
+
+            if (type == Push)
+                throw new Http3Exception(Http3Error.StreamCreation, "A client does not push.");
+            if (type >= 0)
+                stream.AbortRead((long)Http3Error.StreamCreation); // one that is not known is ignored
+        }
+        catch (Http3Exception e)
+        {
+            Fail(e.Error);
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+            if (isCritical)
+                Fail(Http3Error.ClosedCriticalStream);
+        }
+        finally
+        {
+            came.Release();
+            await EndAsync(stream).ConfigureAwait(false);
+        }
+    }
+
+    private static async ValueTask<bool> PullAsync(IQuicStream stream, PooledBuffer came)
+    {
+        int count = await stream.ReadAsync(came.GetMemory(256)).ConfigureAwait(false);
+        came.Advance(count);
+        return count > 0;
+    }
+
+    /// <summary>The next integer, or -1: the stream has ended before it.</summary>
+    private static async ValueTask<long> NumberAsync(IQuicStream stream, PooledBuffer came)
+    {
+        while (true)
+        {
+            if (Varint.TryRead(came.Written, out long value, out int size))
+            {
+                came.Consume(size);
+                return value;
+            }
+
+            if (!await PullAsync(stream, came).ConfigureAwait(false))
+                return -1;
+        }
+    }
+
+    /// <summary>What the client says of the connection (RFC 9114, 6.2.1): its settings, first and once.</summary>
+    private async Task FollowControlAsync(IQuicStream stream, PooledBuffer came)
+    {
+        bool hasSettings = false;
+        long mostPush = -1, leaves = long.MaxValue;
+        while (true)
+        {
+            long type = await NumberAsync(stream, came).ConfigureAwait(false);
+            if (type < 0)
+                return;
+            if (hasSettings ? type is Http3Frame.Data or Http3Frame.Headers or Http3Frame.Settings or Http3Frame.PushPromise or 2 or 6 or 8 or 9 : type != Http3Frame.Settings)
+                throw new Http3Exception(hasSettings ? Http3Error.FrameUnexpected : Http3Error.MissingSettings, "A frame is not in its place.");
+            Noise(1);
+            long length = await NumberAsync(stream, came).ConfigureAwait(false);
+            if (!Http3Frame.IsKnown(type))
+            {
+                if (!await SkipAsync(stream, came, length).ConfigureAwait(false))
+                    return;
+                continue;
+            }
+
+            if (length > MostPayload)
+                throw new Http3Exception(Http3Error.ExcessiveLoad, "A frame is too large.");
+            while (came.Length < length)
+            {
+                if (!await PullAsync(stream, came).ConfigureAwait(false))
+                    return;
+            }
+
+            ReadOnlySpan<byte> payload = came.Written[..(int)length];
+            if (type == Http3Frame.Settings)
+            {
+                TakeSettings(payload);
+                hasSettings = true;
+            }
+            else
+            {
+                if (!Varint.TryRead(payload, out long id, out int size) || size != payload.Length)
+                    throw new Http3Exception(Http3Error.Frame, "A frame is not of its size.");
+                bool isWrong = type switch
+                {
+                    Http3Frame.MaxPushId => id < mostPush,
+                    Http3Frame.GoAway => id > leaves,
+                    _ => true, // there is no push to cancel
+                };
+                if (isWrong)
+                    throw new Http3Exception(Http3Error.Id, "A number is not one that may come now.");
+                if (type == Http3Frame.MaxPushId)
+                    mostPush = id;
+                else
+                    leaves = id; // what runs is answered; the client ends the connection
+            }
+
+            came.Consume((int)length);
+        }
+    }
+
+    private static async ValueTask<bool> SkipAsync(IQuicStream stream, PooledBuffer came, long length)
+    {
+        while (true)
+        {
+            int here = (int)Math.Min(length, came.Length);
+            came.Consume(here);
+            if ((length -= here) <= 0)
+                return true;
+            if (!await PullAsync(stream, came).ConfigureAwait(false))
+                return false;
+        }
+    }
+
+    private static void TakeSettings(ReadOnlySpan<byte> payload)
+    {
+        ulong seen = 0;
+        while (!payload.IsEmpty)
+        {
+            long value = 0;
+            int second = 0;
+            if (!Varint.TryRead(payload, out long id, out int first) || !Varint.TryRead(payload[first..], out value, out second))
+                throw new Http3Exception(Http3Error.Frame, "The settings are cut.");
+            payload = payload[(first + second)..];
+            // Those of HTTP/2 have no place here, and none is told twice. The rest is for the server to know, which sends little enough
+            if (id is 0 or (>= 2 and <= 5) || (id == 8 && value > 1) || (id < 64 && (seen & (1UL << (int)id)) != 0))
+                throw new Http3Exception(Http3Error.Settings, "A setting is not valid.");
+            if (id < 64)
+                seen |= 1UL << (int)id;
+        }
+    }
+
+    /// <summary>The fields that the client adds to its table, which has no room: it may only say so (RFC 9204, 4.3).</summary>
+    private async Task FollowEncoderAsync(IQuicStream stream, PooledBuffer came)
+    {
+        do
+        {
+            if (came.Written.ContainsAnyExcept((byte)0x20)) // a table of 0 bytes
+                throw new Http3Exception(Http3Error.QpackEncoderStream, "A field is added to a table that has no room.");
+            Noise(came.Length);
+            came.Release();
+        }
+        while (await PullAsync(stream, came).ConfigureAwait(false));
+    }
+
+    /// <summary>What the client says of the fields that the server added to its table: that it reads a stream no more, and nothing else, for there are none.</summary>
+    private async Task FollowDecoderAsync(IQuicStream stream, PooledBuffer came)
+    {
+        const int Cancelled = 0x40, Kind = 0xC0, Mask = 0x3F;
+        bool isLong = false; // the number of the stream goes on
+        do
+        {
+            foreach (byte b in came.Written)
+            {
+                if (isLong)
+                    isLong = (b & 0x80) != 0;
+                else if ((b & Kind) == Cancelled)
+                    isLong = (b & Mask) == Mask;
+                else
+                    throw new Http3Exception(Http3Error.QpackDecoderStream, "The client acknowledges what it was not told.");
+            }
+
+            Noise(came.Length);
+            came.Release();
+        }
+        while (await PullAsync(stream, came).ConfigureAwait(false));
+    }
+}

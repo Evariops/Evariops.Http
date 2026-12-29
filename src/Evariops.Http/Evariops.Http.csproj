@@ -5,8 +5,8 @@
     <IsPackable>true</IsPackable>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>A small and fast HTTP server for .NET, without ASP.NET Core: HTTP/1.1, HTTP/2, WebSockets and TLS, with static files and compression.</Description>
-    <PackageTags>http;http2;websocket;tls;server;performance;linux</PackageTags>
+    <Description>A small and fast HTTP server for .NET, without ASP.NET Core: HTTP/1.1, HTTP/2, HTTP/3, WebSockets and TLS, with static files and compression.</Description>
+    <PackageTags>http;http2;http3;websocket;tls;server;performance;linux</PackageTags>
   </PropertyGroup>
 
   <!-- TLS is the system's OpenSSL, and the cache of files asks the kernel (statx) -->

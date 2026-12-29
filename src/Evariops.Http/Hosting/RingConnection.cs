@@ -6,9 +6,9 @@ using Evariops.IO.Rings.Transport;
 namespace Evariops.Http.Hosting;
 
 /// <summary>A connection on io_uring: its requests are served by the ring that received them, which sends their responses.</summary>
-internal sealed class RingConnection(IRingConnection connection, CancellationToken stopping) : ServerConnection(connection.Input, stopping)
+internal sealed class RingConnection(IRingConnection connection, CancellationToken stopping) : ByteConnection(connection.Input, stopping)
 {
-    public override IDuplexPipe Transport => connection;
+    protected override IDuplexPipe Transport => connection;
 
     public override Task EndAsync()
     {

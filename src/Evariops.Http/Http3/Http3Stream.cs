@@ -1,0 +1,720 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using Evariops.Http.Buffers;
+using Evariops.Http.Hosting;
+using Evariops.Http.Protocol;
+using static Evariops.Http.Hosting.ConnectionWatch;
+
+namespace Evariops.Http.Http3;
+
+/// <summary>
+/// A request of HTTP/3 and its response, on a stream of their own (RFC 9114, 4). Its frames are read as whoever serves it asks for more, and nothing is
+/// taken from the client otherwise. What is written leaves at once, and what is written meanwhile leaves together behind it.
+/// </summary>
+internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
+{
+    private const int MostBlock = 64 * 1024;    // of headers
+    private const int MostWaiting = 64 * 1024;  // of what is written before its writer waits
+    private const int MostAtOnce = 256 * 1024;  // of a body that is lent: a client has that long to take each
+    private const int MostWithHead = 16 * 1024; // of the same, that leaves with the head
+    private const int MostDrained = 256 * 1024; // of a body that nobody read
+    private const int LeastRoom = 2048, MostRoom = 64 * 1024; // to read into
+
+    private IQuicStream _quic = null!;
+
+    // The request
+    private readonly PooledBuffer _in = new(); // came, and not used yet
+    private int _given;                        // of these, to whoever reads the body, until the next read
+    private long _left;                        // of the frame that is being read
+    private long _skips;                       // of one that is not known
+    private long _bodyReceived;
+    private int _room;                         // that the next read is given
+    private bool _hasEnded;                    // the client has: what is left is in _in
+    private bool _hasTrailers, _hasTold;
+    private PooledBuffer? _whole;
+    private Patience _reads;
+
+    // The response. Whoever serves the request writes, and what sends takes it from there
+    private readonly Lock _hold = new();
+    private bool _started, _ended, _hasSentEnd, _isAborted, _isLeaving;
+    private long _toWrite;
+    private long _kept;                        // of the bytes below, as the connection counts them
+    private PooledBuffer? _fields, _trailers;
+    private PooledBuffer _out = new(), _leaving = new();
+    private ReadOnlyMemory<byte> _lent;        // behind _out, from memory that stays as it is
+    private readonly Signal _writable = new(goesOnElsewhere: true);
+    private TaskCompletionSource? _allLeft;
+    private Patience _writes;
+
+    public long Id => _quic.Id;
+
+    public bool IsAborted => _isAborted;
+
+    public override bool HasStarted => _started;
+
+    public override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _bodyReceived == 0 ? 0 : null;
+
+    public void Begin(IQuicStream quic)
+    {
+        _quic = quic;
+        BeginHead(isEnded: false);
+        _given = 0;
+        _room = LeastRoom;
+        _left = _skips = _bodyReceived = _kept = 0;
+        _hasEnded = _hasTrailers = _hasTold = false;
+        _started = _ended = _hasSentEnd = _isAborted = _isLeaving = false;
+        _toWrite = -1;
+        _allLeft = null;
+        _told = null;
+        _pending = null;
+        _reads = _writes = default;
+    }
+
+    /// <summary>Once a second, by the connection's timer: a client that is waited for too long loses this request, and no other.</summary>
+    public void Look()
+    {
+        int reads = _reads.Pass(), writes = _writes.Pass();
+        if (_reads.IsLate(_reads.What, reads))
+        {
+            if (_reads.What == For.Rest)
+                _quic.AbortRead((long)Http3Error.None); // it has its response, and the rest is not wanted (RFC 9114, 4.1)
+            else
+                Reset(Http3Error.RequestCancelled);
+        }
+        else if (_writes.IsLate(_writes.What, writes))
+        {
+            Reset(Http3Error.RequestCancelled);
+        }
+    }
+
+    // ---- Frames ---------------------------------------------------------------------------------------------
+
+    /// <summary>Reads the head of the request. False: there is none to serve, and the client knows it.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    public async ValueTask<bool> ReadHeadAsync()
+    {
+        _reads.Waits(For.Head);
+        try
+        {
+            long type = await NextFrameAsync().ConfigureAwait(false);
+            if (type == Http3Frame.Data)
+                throw new Http3Exception(Http3Error.FrameUnexpected, "A body comes before its head.");
+            if (type < 0)
+            {
+                Reset(Http3Error.RequestIncomplete);
+                return false;
+            }
+
+            if (_left > MostBlock)
+            {
+                GiveHeadUp();
+                return true;
+            }
+
+            await TakeBlockAsync().ConfigureAwait(false);
+            RemoteEnded = _hasEnded && _in.Length == 0;
+            if (IsValid() && HasOneAuthority())
+                return true;
+            Reset(Http3Error.Message);
+            return false;
+        }
+        catch (Exception e) when (IsOfClient(e))
+        {
+            Fail(e, Http3Error.RequestIncomplete);
+            return false;
+        }
+        finally
+        {
+            _reads.Waits(For.Nothing);
+        }
+    }
+
+    /// <summary>A request says which host it is for, and says one (RFC 9114, 4.3.1).</summary>
+    private bool HasOneAuthority()
+    {
+        ReadOnlySpan<byte> authority = Authority;
+        return !authority.IsEmpty && (!TryGetHeader("host"u8, out ReadOnlySpan<byte> host) || System.Text.Ascii.EqualsIgnoreCase(host, authority));
+    }
+
+    private protected override Exception TooMuch() => new Http3Exception(Http3Error.ExcessiveLoad, "The headers are too large.");
+
+    /// <summary>What the client did, or what became of its connection, rather than an error of whoever serves it.</summary>
+    private static bool IsOfClient(Exception e) => e is Http3Exception or HeaderBlockException || HttpEngine.IsEnd(e);
+
+    /// <summary>Nothing more can be read: the connection ends for what breaks the protocol, and this stream alone for the rest.</summary>
+    private void Fail(Exception e, Http3Error error)
+    {
+        if (e is Http3Exception wrong)
+            connection.Fail(wrong.Error);
+        else if (e is HeaderBlockException)
+            connection.Fail(Http3Error.QpackDecompression);
+        else if (!_isAborted)
+            connection.GivenUp();
+        Reset(error);
+    }
+
+    private static Http3Exception Cut() => new(Http3Error.Frame, "A frame is cut.");
+
+    private static Http3Exception Unexpected() => new(Http3Error.FrameUnexpected, "A frame is not in its place.");
+
+    /// <summary>Goes on to the next frame of a request, whose length is left to read then. Below 0: there is none.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<long> NextFrameAsync()
+    {
+        while (true)
+        {
+            if (_skips > 0)
+            {
+                int skipped = (int)Math.Min(_skips, _in.Length);
+                _in.Consume(skipped);
+                _skips -= skipped;
+                if (_skips == 0)
+                    continue;
+            }
+            else if (Varint.TryRead(_in.Written, out long type, out int first) && Varint.TryRead(_in.Written[first..], out long length, out int second))
+            {
+                _in.Consume(first + second);
+                if (type is Http3Frame.Data or Http3Frame.Headers)
+                {
+                    _left = length;
+                    return type;
+                }
+
+                if (Http3Frame.IsKnown(type))
+                    throw Unexpected();
+                connection.Noise(1);
+                _skips = length;
+                continue;
+            }
+
+            if (await PullAsync().ConfigureAwait(false))
+                continue;
+            if (!IsToldToStop && (_in.Length > 0 || _skips > 0))
+                throw Cut();
+            return -1;
+        }
+    }
+
+    /// <summary>A block of headers, once it is whole.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask TakeBlockAsync()
+    {
+        while (_in.Length < _left)
+        {
+            if (!await PullAsync().ConfigureAwait(false))
+                throw Cut();
+        }
+
+        QpackDecoder.Decode(_in.Written[..(int)_left], this);
+        _in.Consume((int)_left);
+        _left = 0;
+    }
+
+    /// <summary>Takes what came since. False: the client has ended its side, or a WebSocket is told to stop.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> PullAsync()
+    {
+        if (_hasEnded)
+            return false;
+        if (_started)
+            Leave(); // the client may wait for the head of the response, to go on
+        int count;
+        Memory<byte> room = _in.GetMemory(_room);
+        if (IsSocket)
+        {
+            Task<int> reading = _pending ??= _quic.ReadAsync(room).AsTask();
+            if (!reading.IsCompleted && await Task.WhenAny(reading, Told.Task).ConfigureAwait(false) != reading)
+                return false; // the read goes on, and what it reads into is its own until the end
+            _pending = null;
+            count = await reading.ConfigureAwait(false);
+        }
+        else
+        {
+            count = await _quic.ReadAsync(room).ConfigureAwait(false);
+        }
+
+        if (count == room.Length && _room < MostRoom)
+            _room *= 2; // more came than there was room for
+        _in.Advance(count);
+        _hasEnded = count == 0 || _quic.IsEnded;
+        return count > 0;
+    }
+
+    private Task<int>? _pending; // the read of a WebSocket
+    private TaskCompletionSource? _told;
+
+    /// <summary>Done once a WebSocket is told to stop: its reader, or whoever tells it, makes it.</summary>
+    private TaskCompletionSource Told => _told ?? Interlocked.CompareExchange(ref _told, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), null) ?? _told;
+
+    private protected override void WakeReader() => Told.TrySetResult();
+
+    // ---- The body of the request ----------------------------------------------------------------------------
+
+    public override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
+    {
+        if (Length > most)
+            RequestException.Throw(413, "The body is too large.");
+        return RemoteEnded ? default : ReadWhole(most);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<ReadOnlySequence<byte>> ReadWhole(int most)
+    {
+        PooledBuffer whole = _whole ??= new PooledBuffer();
+        _reads.BodyBegins();
+        while (await ReadAsync(For.Body).ConfigureAwait(false) is { IsEmpty: false } piece)
+        {
+            if (whole.Length + piece.Length > most)
+                RequestException.Throw(413, "The body is too large.");
+            whole.Write(piece);
+        }
+
+        return new ReadOnlySequence<byte>(whole.WrittenMemory);
+    }
+
+    /// <summary>A client may stream for as long as it likes, and is late when nothing at all comes.</summary>
+    public override ValueTask<ReadOnlySequence<byte>> ReadAsync() => ReadAsync(IsSocket ? For.Message : For.Room);
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<ReadOnlySequence<byte>> ReadAsync(For what)
+    {
+        if (IsToldToStop)
+            return default; // before anything else: a read may still be going on
+        _in.Consume(_given);
+        _given = 0;
+        if (RemoteEnded)
+            return default;
+        if (_isAborted)
+            throw Aborted();
+        TellToSend();
+        _reads.Waits(what);
+        try
+        {
+            _given = await NextPieceAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (IsOfClient(e))
+        {
+            Fail(e, Http3Error.RequestCancelled);
+            throw Aborted();
+        }
+        finally
+        {
+            _reads.Waits(For.Nothing);
+        }
+
+        _reads.Received(_given);
+        return _given == 0 ? default : new ReadOnlySequence<byte>(_in.WrittenMemory[.._given]);
+    }
+
+    /// <summary>How many of the first bytes that wait are of the body, or 0: it is over.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<int> NextPieceAsync()
+    {
+        while (true)
+        {
+            if (_left > 0)
+            {
+                if (_in.Length > 0)
+                {
+                    int count = (int)Math.Min(_left, _in.Length);
+                    _left -= count;
+                    return count;
+                }
+
+                if (await PullAsync().ConfigureAwait(false))
+                    continue;
+                return IsToldToStop ? 0 : throw Cut();
+            }
+
+            switch (await NextFrameAsync().ConfigureAwait(false))
+            {
+                case Http3Frame.Data when _hasTrailers:
+                case Http3Frame.Headers when _hasTrailers || IsSocket:
+                    throw Unexpected();
+                case Http3Frame.Data:
+                    if (_left == 0)
+                        connection.Noise(1);
+                    if ((_bodyReceived += _left) > Length && Length >= 0)
+                        throw Malformed();
+                    break;
+                case Http3Frame.Headers:
+                    if (_left > MostBlock)
+                        throw TooMuch();
+                    _hasTrailers = true;
+                    ExpectTrailers();
+                    await TakeBlockAsync().ConfigureAwait(false);
+                    if (TooLarge || !IsValid())
+                        throw Malformed();
+                    break;
+                default:
+                    if (IsToldToStop)
+                        return 0;
+                    if (Length >= 0 && _bodyReceived != Length)
+                        throw Malformed();
+                    RemoteEnded = true;
+                    return 0;
+            }
+        }
+    }
+
+    private IOException Malformed()
+    {
+        Reset(Http3Error.Message);
+        return Aborted();
+    }
+
+    /// <summary>The body is waited for: a client that asked whether to send it is told to (RFC 9110, 10.1.1).</summary>
+    private void TellToSend()
+    {
+        if (_hasTold)
+            return;
+        _hasTold = true;
+        if (_started || _in.Length > 0 || _hasEnded || !AsksWhetherToSend)
+            return;
+        lock (_hold)
+            Write([(byte)Http3Frame.Headers, 4, 0, 0, 0xFF, 0]);
+        Leave();
+    }
+
+    // ---- The response ---------------------------------------------------------------------------------------
+
+    private protected override void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(_fields ??= new PooledBuffer(), name, value);
+
+    private protected override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(_trailers ??= new PooledBuffer(), name, value);
+
+    private static void WriteField(PooledBuffer fields, ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) =>
+        fields.Advance(QpackEncoder.WriteField(fields.GetSpan(name.Length + value.Length + 16), name, value));
+
+    /// <summary>The head, and what the frame of the body begins with when there is one.</summary>
+    private void WriteHead(ReadOnlySpan<byte> contentType, long length, bool hasBody)
+    {
+        const int FrameHeader = 5;
+        ReadOnlySpan<byte> others = _fields is null ? default : _fields.Written;
+        Span<byte> span = _out.GetSpan(FrameHeader + QpackEncoder.MostBytes(contentType.Length) + others.Length + 1 + Varint.MostBytes);
+        int size = QpackEncoder.Write(span[FrameHeader..], StatusToTell, contentType, Status is 204 or 304 ? -1 : length);
+        others.CopyTo(span[(FrameHeader + size)..]);
+        size += others.Length;
+        span[0] = (byte)Http3Frame.Headers;
+        BinaryPrimitives.WriteUInt32BigEndian(span[1..], 0x8000_0000 | (uint)size); // of four bytes whatever it is: it is known last
+        size += FrameHeader;
+        if (hasBody)
+        {
+            span[size] = (byte)Http3Frame.Data;
+            size += 1 + Varint.Write(span[(size + 1)..], length);
+        }
+
+        _out.Advance(size);
+        Keep(size);
+        _fields?.Release();
+        _started = true;
+    }
+
+    private void Write(ReadOnlySpan<byte> bytes)
+    {
+        _out.Write(bytes);
+        Keep(bytes.Length);
+    }
+
+    public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    {
+        lock (_hold)
+        {
+            if (_isAborted)
+                return;
+            Check(contentType, !body.IsEmpty, _started);
+            bool hasBody = !body.IsEmpty && Verb != Verb.Head;
+            WriteHead(contentType, body.Length, hasBody);
+            if (hasBody)
+                Write(body);
+            _ended = true;
+        }
+
+        Leave();
+    }
+
+    public override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
+    {
+        if (body.Length <= MostWithHead || Verb == Verb.Head)
+        {
+            Respond(contentType, body.Span);
+            return;
+        }
+
+        lock (_hold)
+        {
+            if (_isAborted)
+                return;
+            Check(contentType, hasBody: true, _started);
+            WriteHead(contentType, body.Length, hasBody: true);
+            Write(body.Span[..MostWithHead]);
+            _lent = body[MostWithHead..];
+            _ended = true;
+        }
+
+        Leave();
+    }
+
+    public override void Start(ReadOnlySpan<byte> contentType, long length)
+    {
+        Check(contentType, hasBody: false, _started);
+        if (HasNoBody)
+            length = 0;
+        lock (_hold)
+        {
+            if (!_isAborted)
+                WriteHead(contentType, length, hasBody: false);
+            _started = true;
+            _toWrite = length;
+        }
+    }
+
+    public override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
+    {
+        CheckPiece(_started && !_ended);
+        if (piece.IsEmpty || Verb == Verb.Head)
+            return default;
+        ValueTask room = default;
+        lock (_hold)
+        {
+            if (_isAborted)
+                throw Aborted();
+            if (_toWrite >= 0 && (_toWrite -= piece.Length) < 0)
+                throw new InvalidOperationException("The response is longer than was told.");
+            Span<byte> header = stackalloc byte[1 + Varint.MostBytes];
+            header[0] = (byte)Http3Frame.Data;
+            Write(header[..(1 + Varint.Write(header[1..], piece.Length))]);
+            _out.Write(piece);
+            Keep(piece.Length);
+            if (_out.Length >= MostWaiting)
+                room = _writable.Wait();
+        }
+
+        Leave();
+        return room;
+    }
+
+    public override ValueTask FlushAsync()
+    {
+        Leave();
+        return default;
+    }
+
+    /// <summary>The handler is done. Over once the client has all of the response, or none of it can reach it any more, and the stream is over.</summary>
+    public async ValueTask EndAsync(Exception? error)
+    {
+        if (!_isAborted)
+        {
+            if (!_started)
+            {
+                Status = error switch
+                {
+                    null => 404,
+                    RequestException e => e.Status,
+                    _ => 500,
+                };
+                _fields?.Release();
+                Respond(default, default(ReadOnlySpan<byte>));
+            }
+            else if (!_ended)
+            {
+                if (error is not null || (_toWrite > 0 && Verb != Verb.Head))
+                    Reset(Http3Error.InternalError); // it is not whole, and the client has to see that
+                else
+                    EndBody();
+            }
+        }
+
+        Task? leaving = null;
+        lock (_hold)
+        {
+            if (_isLeaving)
+                leaving = (_allLeft = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+
+        if (leaving is not null)
+            await leaving.ConfigureAwait(false);
+        try
+        {
+            await DrainAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+            // The client gave it up, or was told to: it has its response
+        }
+
+        try
+        {
+            await _quic.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+        }
+    }
+
+    private void EndBody()
+    {
+        lock (_hold)
+        {
+            if (_trailers is { Length: > 0 })
+            {
+                Span<byte> header = stackalloc byte[1 + Varint.MostBytes];
+                header[0] = (byte)Http3Frame.Headers;
+                Write(header[..(1 + Varint.Write(header[1..], _trailers.Length + 2))]);
+                Write([0, 0]); // it needs nothing of a table of the client's
+                Write(_trailers.Written);
+            }
+
+            _ended = true;
+        }
+
+        Leave();
+    }
+
+    /// <summary>
+    /// The client may still be sending a body that nobody read, or just its end. It has a few seconds, and what comes is dropped: told that it is not
+    /// wanted, some would take their whole request for refused.
+    /// </summary>
+    private async ValueTask DrainAsync()
+    {
+        _reads.Waits(For.Rest);
+        try
+        {
+            if (_pending is { } reading)
+            {
+                _pending = null;
+                _hasEnded = await reading.ConfigureAwait(false) == 0;
+            }
+
+            for (long drained = 0; !_hasEnded && !_isAborted;)
+            {
+                _in.Clear();
+                int count = await _quic.ReadAsync(_in.GetMemory(LeastRoom)).ConfigureAwait(false);
+                _hasEnded = count == 0;
+                if ((drained += count) <= MostDrained)
+                    continue;
+                _quic.AbortRead((long)Http3Error.None);
+                return;
+            }
+        }
+        finally
+        {
+            _reads.Waits(For.Nothing);
+        }
+    }
+
+    /// <summary>Gives back all that it holds. Nobody uses the stream any more.</summary>
+    public void Release()
+    {
+        ReleaseHead();
+        _in.Release();
+        _whole?.Release();
+        _fields?.Release();
+        _trailers?.Release();
+        _out.Release();
+        _leaving.Release();
+        _lent = default;
+        Keep(-_kept);
+        _quic = null!;
+    }
+
+    private static IOException Aborted() => new("The stream was reset.");
+
+    /// <summary>The stream is over, before its response: whoever waits for it learns it.</summary>
+    public void Reset(Http3Error error)
+    {
+        lock (_hold)
+        {
+            if (_isAborted)
+                return;
+            _isAborted = true;
+            _lent = default;
+            _writable.Set(Aborted());
+        }
+
+        _quic.AbortWrite((long)error);
+        _quic.AbortRead((long)error);
+    }
+
+    // ---- What sends -----------------------------------------------------------------------------------------
+
+    /// <summary>So many bytes more, or fewer, are kept until the client takes them: the connection counts those of all its streams.</summary>
+    private void Keep(long bytes)
+    {
+        _kept += bytes;
+        connection.Holds(bytes);
+    }
+
+    /// <summary>Has what was written leave, unless something leaves already: that takes it along.</summary>
+    private void Leave()
+    {
+        lock (_hold)
+        {
+            if (_isLeaving || (_out.Length == 0 && _lent.IsEmpty && (!_ended || _hasSentEnd)))
+                return;
+            _isLeaving = true;
+        }
+
+        _ = LeaveAsync();
+    }
+
+    private async Task LeaveAsync()
+    {
+        try
+        {
+            while (Next(out ReadOnlyMemory<byte> next, out bool isLast))
+            {
+                _writes.Waits(For.Room);
+                await _quic.WriteAsync(next, isLast).ConfigureAwait(false);
+                _writes.Waits(For.Nothing);
+            }
+
+            return;
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+            if (!_isAborted)
+                connection.GivenUp();
+            Reset(Http3Error.RequestCancelled); // the client is gone, or wants no more of it
+        }
+
+        _writes.Waits(For.Nothing);
+        Next(out _, out _); // which finds that it is over
+    }
+
+    /// <summary>What is to leave next. False: nothing is.</summary>
+    private bool Next(out ReadOnlyMemory<byte> next, out bool isLast)
+    {
+        next = default;
+        isLast = false;
+        TaskCompletionSource? allLeft;
+        lock (_hold)
+        {
+            Keep(-_leaving.Length);
+            _leaving.Release();
+            if (!_isAborted && (_out.Length > 0 || !_lent.IsEmpty || (_ended && !_hasSentEnd)))
+            {
+                if (_out.Length > 0)
+                {
+                    (_out, _leaving) = (_leaving, _out);
+                    next = _leaving.WrittenMemory;
+                    _writable.Set(); // whoever waits for room writes more while this leaves
+                }
+                else if (!_lent.IsEmpty)
+                {
+                    next = _lent[..Math.Min(_lent.Length, MostAtOnce)];
+                    _lent = _lent[next.Length..];
+                }
+
+                _hasSentEnd = isLast = _ended && _lent.IsEmpty;
+                return true;
+            }
+
+            _isLeaving = false;
+            allLeft = _allLeft;
+        }
+
+        allLeft?.TrySetResult();
+        return false;
+    }
+}

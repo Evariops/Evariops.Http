@@ -12,6 +12,11 @@ public sealed unsafe class TlsContext
 
     internal nint Handle { get; }
 
+    /// <summary>The files, for what does its TLS itself: QUIC.</summary>
+    internal string Certificate { get; }
+
+    internal string Key { get; }
+
     /// <summary>Reads the certificate and its key.</summary>
     /// <param name="certificate">The file of the certificate and of those that vouch for it, in PEM.</param>
     /// <param name="key">The file of its private key, in PEM.</param>
@@ -19,6 +24,8 @@ public sealed unsafe class TlsContext
     /// <exception cref="InvalidOperationException">OpenSSL does not take them.</exception>
     public TlsContext(string certificate, string key, bool offersHttp2)
     {
+        Certificate = certificate;
+        Key = key;
         Handle = OpenSsl.SSL_CTX_new(OpenSsl.TLS_server_method());
         Check(Handle != 0);
         Check(OpenSsl.SSL_CTX_use_certificate_chain_file(Handle, certificate) == 1);

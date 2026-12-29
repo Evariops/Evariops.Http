@@ -11,11 +11,11 @@ namespace Evariops.Http;
 /// <summary>An HTTP server: it listens, serves each connection with its router, watches over all of them once a second, and stops without cutting a request.</summary>
 public sealed class HttpServer : IAsyncDisposable
 {
-    private sealed class Endpoint(IPEndPoint address, TlsContext? tls, bool isHttp2)
+    private sealed class Endpoint(IPEndPoint address, TlsContext? tls, bool isHttp2, bool isHttp3)
     {
         public readonly IPEndPoint Address = address;
         public readonly TlsContext? Tls = tls;
-        public readonly bool IsHttp2 = isHttp2;
+        public readonly bool IsHttp2 = isHttp2, IsHttp3 = isHttp3;
     }
 
     private readonly Router _router;
@@ -57,14 +57,33 @@ public sealed class HttpServer : IAsyncDisposable
     /// <returns>This server.</returns>
     public HttpServer ListenHttp2(IPEndPoint address) => Add(address, null, isHttp2: true);
 
-    private HttpServer Add(IPEndPoint address, TlsContext? tls, bool isHttp2)
+    /// <summary>
+    /// Adds an endpoint of HTTP/3, over UDP. It needs <see cref="IsHttp3Supported"/>. Browsers come to it once a response over TLS has told them where it is,
+    /// by a field that is the handler's to add: <c>alt-svc: h3=":443"</c>.
+    /// </summary>
+    /// <param name="address">Where to listen: the port of an endpoint of TLS may be taken again, since that one is of TCP.</param>
+    /// <param name="tls">The certificate. The versions of HTTP that it offers are those of its other endpoints, and not of this one.</param>
+    /// <returns>This server.</returns>
+    public HttpServer ListenHttp3(IPEndPoint address, TlsContext tls)
+    {
+        ArgumentNullException.ThrowIfNull(tls);
+        return Add(address, tls, isHttp2: false, isHttp3: true);
+    }
+
+    /// <summary>
+    /// Whether this process can listen to HTTP/3. QUIC comes from the native library libmsquic, that .NET does not bring: Microsoft has packages of it for most
+    /// distributions.
+    /// </summary>
+    public static bool IsHttp3Supported => System.Net.Quic.QuicListener.IsSupported;
+
+    private HttpServer Add(IPEndPoint address, TlsContext? tls, bool isHttp2, bool isHttp3 = false)
     {
         ArgumentNullException.ThrowIfNull(address);
         lock (_hold)
         {
             if (_timer is not null || _stopped is not null)
                 throw new InvalidOperationException("The server has started.");
-            _endpoints.Add(new Endpoint(address, tls, isHttp2));
+            _endpoints.Add(new Endpoint(address, tls, isHttp2, isHttp3));
         }
 
         return this;
@@ -80,6 +99,7 @@ public sealed class HttpServer : IAsyncDisposable
 
     /// <summary>Listens. Requests are served from here on.</summary>
     /// <exception cref="SocketException">An address cannot be listened to: the server listens to none.</exception>
+    /// <exception cref="PlatformNotSupportedException">One is of HTTP/3, which is not supported here (<see cref="IsHttp3Supported"/>): the same.</exception>
     public void Start()
     {
         lock (_hold)
@@ -94,7 +114,9 @@ public sealed class HttpServer : IAsyncDisposable
             {
                 foreach (Endpoint endpoint in _endpoints)
                 {
-                    listeners.Add(rings is not null
+                    listeners.Add(endpoint.IsHttp3
+                        ? new QuicEndpoint(endpoint.Address, _options.Backlog, endpoint.Tls!, _stopping.Token)
+                        : rings is not null
                         ? new RingListener(rings.Listen(endpoint.Address), _stopping.Token)
                         : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell));
                 }
@@ -148,10 +170,7 @@ public sealed class HttpServer : IAsyncDisposable
     {
         try
         {
-            connection.Begin();
-            await (endpoint.Tls is { } tls
-                ? HttpEngine.ServeAsync(connection.Transport, _router, connection, tls)
-                : HttpEngine.ServeAsync(connection.Transport, _router, connection, endpoint.IsHttp2)).ConfigureAwait(false);
+            await connection.ServeAsync(_router, endpoint.Tls, endpoint.IsHttp2).ConfigureAwait(false);
         }
         catch (Exception e)
         {

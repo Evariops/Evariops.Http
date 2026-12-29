@@ -1,11 +1,10 @@
 using System.IO.Pipelines;
+using Evariops.Http.Tls;
 
 namespace Evariops.Http.Hosting;
 
 /// <summary>A connection of the server, whatever carries it.</summary>
-/// <param name="received">What its client sends.</param>
-/// <param name="stopping">Cancelled when the server stops.</param>
-internal abstract class ServerConnection(PipeReader received, CancellationToken stopping) : ConnectionWatch(received, stopping)
+internal abstract class ServerConnection : ConnectionWatch
 {
     private const int ForLastBytes = 60; // seconds, for a client to take the end of the last response
     private const int ForItsEnd = 5;     // and then to end its side
@@ -21,18 +20,26 @@ internal abstract class ServerConnection(PipeReader received, CancellationToken 
     private Phase _seen; // these two are the timer's
     private int _seconds;
 
-    /// <summary>What the engine reads and writes.</summary>
-    public abstract IDuplexPipe Transport { get; }
-
-    /// <summary>Before the engine serves it.</summary>
-    public virtual void Begin()
+    /// <param name="received">What its client sends.</param>
+    /// <param name="stopping">Cancelled when the server stops.</param>
+    protected ServerConnection(PipeReader received, CancellationToken stopping)
+        : base(received, stopping)
     {
     }
+
+    /// <summary>One that is no row of bytes.</summary>
+    protected ServerConnection(CancellationToken stopping)
+        : base(stopping)
+    {
+    }
+
+    /// <summary>Serves it until it is over, as its endpoint wants.</summary>
+    public abstract Task ServeAsync(Router router, TlsContext? tls, bool isHttp2);
 
     /// <summary>The engine has done with it: what was written leaves, then it ends.</summary>
     public abstract Task EndAsync();
 
-    /// <summary>In the place of <see cref="Begin"/>: there are too many already.</summary>
+    /// <summary>In the place of <see cref="ServeAsync"/>: there are too many already.</summary>
     public abstract void Refuse();
 
     protected void Enter(Phase phase) => _phase = phase;
@@ -55,6 +62,24 @@ internal abstract class ServerConnection(PipeReader received, CancellationToken 
 
         if (++_seconds > (phase == Phase.Ending ? ForLastBytes : ForItsEnd))
             Abort("The client does not end its side.");
+    }
+}
+
+/// <summary>A connection that is a row of bytes each way: HTTP/1.1 and HTTP/2, over TLS or in clear.</summary>
+internal abstract class ByteConnection(PipeReader received, CancellationToken stopping) : ServerConnection(received, stopping)
+{
+    /// <summary>What the engine reads and writes.</summary>
+    protected abstract IDuplexPipe Transport { get; }
+
+    /// <summary>Before the engine serves it.</summary>
+    protected virtual void Begin()
+    {
+    }
+
+    public override Task ServeAsync(Router router, TlsContext? tls, bool isHttp2)
+    {
+        Begin();
+        return tls is null ? HttpEngine.ServeAsync(Transport, router, this, isHttp2) : HttpEngine.ServeAsync(Transport, router, this, tls);
     }
 }
 
