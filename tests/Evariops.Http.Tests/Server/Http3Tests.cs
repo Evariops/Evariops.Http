@@ -2,10 +2,9 @@ using System.Buffers;
 using System.Net;
 using System.Net.Quic;
 using System.Net.Security;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Evariops.Http.Tests.Http3;
+using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
 using Evariops.Http.WebSockets;
 using Grpc.Core;
@@ -19,24 +18,15 @@ public sealed class Http3Tests : IAsyncDisposable
 {
     private static readonly byte[] s_large = [.. Enumerable.Range(0, 5_000_000).Select(static i => (byte)(i * 31 >> 3))];
 
-    private readonly string _directory = Directory.CreateTempSubdirectory("evariops-http3-").FullName;
     private readonly TaskCompletionSource _began = new(TaskCreationOptions.RunContinuationsAsynchronously), _goesOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _failed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TestIdentity _identity = new(TlsProfile.Web);
     private readonly TlsCertificate _tls;
     private readonly HttpServer _server;
 
     public Http3Tests()
     {
-        string certificate = Path.Combine(_directory, "server.crt"), key = Path.Combine(_directory, "server.key");
-        using (var pair = ECDsa.Create(ECCurve.NamedCurves.nistP256))
-        {
-            var request = new CertificateRequest("CN=localhost", pair, HashAlgorithmName.SHA256);
-            using X509Certificate2 signed = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-            File.WriteAllText(certificate, signed.ExportCertificatePem());
-            File.WriteAllText(key, pair.ExportPkcs8PrivateKeyPem());
-        }
-
-        _tls = new TlsCertificate(certificate, key, offersHttp2: true);
+        _tls = _identity.ToCertificate();
         var any = new IPEndPoint(IPAddress.Loopback, 0);
         _server = new HttpServer(new Router()
             .Map(Verb.Get, "/hello", static exchange =>
@@ -90,13 +80,13 @@ public sealed class Http3Tests : IAsyncDisposable
                         socket.Write(kind, message);
                 }
                 while (await socket.WaitAsync());
-            })).Listen(any, _tls).ListenHttp3(any, _tls);
+            })).Listen(any).ListenHttp3(any, _tls);
     }
 
     public async ValueTask DisposeAsync()
     {
         await _server.DisposeAsync();
-        Directory.Delete(_directory, recursive: true);
+        _identity.Dispose();
     }
 
     /// <summary>What it gets goes back, as it comes; and what a client of gRPC wants behind it.</summary>
@@ -235,6 +225,7 @@ public sealed class Http3Tests : IAsyncDisposable
     public async Task Every_version_is_served_on_one_port()
     {
         Assert.SkipUnless(HttpServer.IsHttp3Supported, "libmsquic is not installed here.");
+        Assert.SkipUnless(_tls.Profile.IsSupported, "The cryptography below has not all of the profile.");
         var router = new Router().Map(Verb.Get, "/", static exchange =>
         {
             exchange.Respond("text/plain"u8, "root"u8);
@@ -364,5 +355,13 @@ public sealed class Http3Tests : IAsyncDisposable
         Assert.SkipWhen(HttpServer.IsHttp3Supported, "libmsquic is installed here.");
         Assert.Contains("libmsquic", Assert.Throws<PlatformNotSupportedException>(_server.Start).Message);
         Assert.Empty(_server.Addresses);
+    }
+
+    /// <summary>What does its TLS for now would agree on X25519 with a client: a server that is told to be strict does not do so behind one's back.</summary>
+    [Fact]
+    public void It_is_not_for_a_certificate_of_the_strict_profile()
+    {
+        using var strict = new TestIdentity();
+        Assert.Throws<NotSupportedException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), strict.ToCertificate()));
     }
 }

@@ -1,8 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
-using Evariops.Http.Tls;
 
-namespace Evariops.Http.Tests.Tls13;
+namespace Evariops.Http.Tests.Tls;
 
 /// <summary>
 /// A client that is not ours, to agree with: the system's OpenSSL, over bytes in memory. .NET's own client is the same library, and does not let its groups be
@@ -11,9 +10,16 @@ namespace Evariops.Http.Tests.Tls13;
 internal sealed class OpenSslClient : IDisposable
 {
     private const string Ssl = "libssl.so.3", Crypto = "libcrypto.so.3";
-    private const int SetGroups = 92, SetSchemes = 98, SetMinimum = 123, SetName = 55, Verify = 1;
+    private const int SetGroups = 92, SetSchemes = 98, SetMinimum = 123, SetName = 55, Verify = 1, WantRead = 2, ZeroReturn = 6;
 
     [DllImport(Ssl)] private static extern nint TLS_client_method();
+    [DllImport(Ssl)] private static extern nint SSL_CTX_new(nint method);
+    [DllImport(Ssl)] private static extern nint SSL_new(nint context);
+    [DllImport(Ssl)] private static extern void SSL_free(nint ssl);
+    [DllImport(Ssl)] private static extern void SSL_set_bio(nint ssl, nint read, nint write);
+    [DllImport(Ssl)] private static extern int SSL_do_handshake(nint ssl);
+    [DllImport(Ssl)] private static extern int SSL_shutdown(nint ssl);
+    [DllImport(Ssl)] private static extern int SSL_get_error(nint ssl, int result);
     [DllImport(Ssl)] private static extern void SSL_CTX_free(nint context);
     [DllImport(Ssl)] private static extern int SSL_CTX_set_ciphersuites(nint context, byte[] names);
     [DllImport(Ssl)] private static extern int SSL_CTX_load_verify_locations(nint context, byte[] file, nint directory);
@@ -28,6 +34,10 @@ internal sealed class OpenSslClient : IDisposable
     [DllImport(Ssl)] private static extern int SSL_write(nint ssl, byte[] from, int length);
     [DllImport(Ssl)] private static extern int SSL_key_update(nint ssl, int isAsked);
     [DllImport(Crypto)] private static extern nint BIO_s_mem();
+    [DllImport(Crypto)] private static extern nint BIO_new(nint method);
+    [DllImport(Crypto)] private static extern nuint ERR_get_error();
+    [DllImport(Crypto)] private static extern void ERR_clear_error();
+    [DllImport(Crypto)] private static extern void ERR_error_string_n(nuint error, byte[] into, nuint length);
     [DllImport(Crypto)] private static extern int BIO_read(nint bio, byte[] into, int length);
     [DllImport(Crypto)] private static extern int BIO_write(nint bio, byte[] from, int length);
 
@@ -40,7 +50,7 @@ internal sealed class OpenSslClient : IDisposable
     /// <param name="schemes">How it lets a server sign.</param>
     public OpenSslClient(string certificateFile, string groups = "MLKEM1024", string suites = "TLS_AES_256_GCM_SHA384", string[]? protocols = null, string? schemes = null)
     {
-        _context = OpenSsl.SSL_CTX_new(TLS_client_method());
+        _context = SSL_CTX_new(TLS_client_method());
         Check(SSL_CTX_ctrl(_context, SetMinimum, 0x0304, null!) == 1);
         Check(SSL_CTX_ctrl(_context, SetGroups, 0, Text(groups)) == 1);
         Check(SSL_CTX_set_ciphersuites(_context, Text(suites)) == 1);
@@ -48,7 +58,7 @@ internal sealed class OpenSslClient : IDisposable
             Check(SSL_CTX_ctrl(_context, SetSchemes, 0, Text(schemes)) == 1);
         Check(SSL_CTX_load_verify_locations(_context, Text(certificateFile), 0) == 1);
         SSL_CTX_set_verify(_context, Verify, 0);
-        _ssl = OpenSsl.SSL_new(_context);
+        _ssl = SSL_new(_context);
         Check(SSL_ctrl(_ssl, SetName, 0, Text("localhost")) == 1);
         Check(SSL_set1_host(_ssl, Text("localhost")) == 1);
         if (protocols is not null)
@@ -57,17 +67,25 @@ internal sealed class OpenSslClient : IDisposable
             Check(SSL_set_alpn_protos(_ssl, names, (uint)names.Length) == 0);
         }
 
-        (_in, _out) = (OpenSsl.BIO_new(BIO_s_mem()), OpenSsl.BIO_new(BIO_s_mem()));
-        OpenSsl.SSL_set_bio(_ssl, _in, _out);
+        (_in, _out) = (BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+        SSL_set_bio(_ssl, _in, _out);
         SSL_set_connect_state(_ssl);
     }
 
     private static byte[] Text(string text) => Encoding.UTF8.GetBytes(text + "\0");
 
+    private static string LastError()
+    {
+        var text = new byte[256];
+        ERR_error_string_n(ERR_get_error(), text, (nuint)text.Length);
+        ERR_clear_error();
+        return Encoding.UTF8.GetString(text).TrimEnd('\0');
+    }
+
     private static void Check(bool isDone)
     {
         if (!isDone)
-            throw new InvalidOperationException($"OpenSSL: {OpenSsl.LastError()}.");
+            throw new InvalidOperationException($"OpenSSL: {LastError()}.");
     }
 
     public string Protocol
@@ -82,9 +100,9 @@ internal sealed class OpenSslClient : IDisposable
     /// <summary>Goes on with the handshake. False: it waits for the server.</summary>
     public bool Shake()
     {
-        OpenSsl.ERR_clear_error();
-        int result = OpenSsl.SSL_do_handshake(_ssl);
-        return result == 1 || (OpenSsl.SSL_get_error(_ssl, result) == OpenSsl.WantRead ? false : throw new IOException($"The client refuses: {OpenSsl.LastError()}."));
+        ERR_clear_error();
+        int result = SSL_do_handshake(_ssl);
+        return result == 1 || (SSL_get_error(_ssl, result) == WantRead ? false : throw new IOException($"The client refuses: {LastError()}."));
     }
 
     public void Receive(byte[] records) => Check(records.Length == 0 || BIO_write(_in, records, records.Length) == records.Length);
@@ -103,13 +121,13 @@ internal sealed class OpenSslClient : IDisposable
     {
         var all = new List<byte>();
         var bytes = new byte[64 * 1024];
-        OpenSsl.ERR_clear_error();
+        ERR_clear_error();
         int length;
         while ((length = SSL_read(_ssl, bytes, bytes.Length)) > 0)
             all.AddRange(bytes.AsSpan(0, length));
-        int reason = OpenSsl.SSL_get_error(_ssl, length);
-        HasServerEnded = reason == OpenSsl.ZeroReturn;
-        return HasServerEnded || reason == OpenSsl.WantRead ? [.. all] : throw new IOException($"The client refuses: {OpenSsl.LastError()}.");
+        int reason = SSL_get_error(_ssl, length);
+        HasServerEnded = reason == ZeroReturn;
+        return HasServerEnded || reason == WantRead ? [.. all] : throw new IOException($"The client refuses: {LastError()}.");
     }
 
     /// <summary>Whether the server said that nothing more comes.</summary>
@@ -119,11 +137,11 @@ internal sealed class OpenSslClient : IDisposable
     public void UpdateKey(bool asksServer) => Check(SSL_key_update(_ssl, asksServer ? 1 : 0) == 1);
 
     /// <summary>Says that nothing more comes.</summary>
-    public void End() => Check(OpenSsl.SSL_shutdown(_ssl) >= 0);
+    public void End() => Check(SSL_shutdown(_ssl) >= 0);
 
     public void Dispose()
     {
-        OpenSsl.SSL_free(_ssl);
+        SSL_free(_ssl);
         SSL_CTX_free(_context);
     }
 }

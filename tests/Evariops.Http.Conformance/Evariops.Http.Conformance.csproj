@@ -14,7 +14,7 @@
     <Using Include="Xunit" />
     <Using Include="Evariops.Http.Tests" />
     <!-- Connections in memory, their TLS, and the frames of HTTP/2 and HTTP/3 -->
-    <Compile Include="../Evariops.Http.Tests/WireInMemory.cs;../Evariops.Http.Tests/EngineConnection.cs;../Evariops.Http.Tests/Http2/FrameClient.cs;../Evariops.Http.Tests/Http3/QuicInMemory.cs;../Evariops.Http.Tests/Tls13/TestIdentity.cs;../Evariops.Http.Tests/Tls13/TlsEcho.cs" Link="Shared/%(Filename)%(Extension)" />
+    <Compile Include="../Evariops.Http.Tests/WireInMemory.cs;../Evariops.Http.Tests/EngineConnection.cs;../Evariops.Http.Tests/Http2/FrameClient.cs;../Evariops.Http.Tests/Http3/QuicInMemory.cs;../Evariops.Http.Tests/Tls/TestIdentity.cs;../Evariops.Http.Tests/Tls/TlsEcho.cs" Link="Shared/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

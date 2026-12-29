@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
+using Evariops.Http.Tests.Tls;
 
 namespace Evariops.Http.Tests.Server;
 
@@ -27,21 +28,33 @@ public abstract class ServerTests
         Http2,
         Http1OverTls,
         Http2OverTls,
+        Http1OverStrictTls,
+        Http2OverStrictTls,
+    }
+
+    /// <summary>Where a client goes, and how. By the web profile, .NET's own does its TLS; by the strict one, that is done for it.</summary>
+    private (string Scheme, int Port, Version Version, SocketsHttpHandler Handler) To(Endpoint endpoint)
+    {
+        Assert.SkipWhen(endpoint is Endpoint.Http1OverTls or Endpoint.Http2OverTls && _server.WebTlsPort == 0, "The cryptography below has not all of the profile.");
+        Version version = endpoint is Endpoint.Http1 or Endpoint.Http1OverTls or Endpoint.Http1OverStrictTls ? HttpVersion.Version11 : HttpVersion.Version20;
+        SocketsHttpHandler handler = endpoint is Endpoint.Http1OverStrictTls or Endpoint.Http2OverStrictTls
+            ? OpenSslStream.Handler(new IPEndPoint(IPAddress.Loopback, _server.StrictTlsPort), _server.StrictCertificateFile, version.Major == 2 ? "h2" : "http/1.1")
+            : new SocketsHttpHandler();
+        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made by the fixture, for this run
+        return endpoint switch
+        {
+            Endpoint.Http1 => ("http", _server.Http1Port, version, handler),
+            Endpoint.Http2 => ("http", _server.Http2Port, version, handler),
+            Endpoint.Http1OverTls or Endpoint.Http2OverTls => ("https", _server.WebTlsPort, version, handler),
+            _ => ("http", _server.StrictTlsPort, version, handler),
+        };
     }
 
     private async Task<HttpResponseMessage> GetAsync(Endpoint endpoint, string path, string? accepts = null)
     {
-        (string origin, Version version) = endpoint switch
-        {
-            Endpoint.Http1 => ($"http://127.0.0.1:{_server.Http1Port}", HttpVersion.Version11),
-            Endpoint.Http2 => ($"http://127.0.0.1:{_server.Http2Port}", HttpVersion.Version20),
-            Endpoint.Http1OverTls => ($"https://127.0.0.1:{_server.TlsPort}", HttpVersion.Version11),
-            _ => ($"https://127.0.0.1:{_server.TlsPort}", HttpVersion.Version20),
-        };
-        using var handler = new SocketsHttpHandler();
-        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made by the fixture, for this run
+        (string scheme, int port, Version version, SocketsHttpHandler handler) = To(endpoint);
         using var client = new HttpClient(handler);
-        using var request = new HttpRequestMessage(HttpMethod.Get, origin + path) { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{scheme}://127.0.0.1:{port}{path}") { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
         if (accepts is not null)
             request.Headers.Add("Accept-Encoding", accepts);
         HttpResponseMessage response = await client.SendAsync(request, Cancelled); // its body is read already
@@ -54,6 +67,8 @@ public abstract class ServerTests
     [InlineData(Endpoint.Http2)]
     [InlineData(Endpoint.Http1OverTls)]
     [InlineData(Endpoint.Http2OverTls)]
+    [InlineData(Endpoint.Http1OverStrictTls)]
+    [InlineData(Endpoint.Http2OverStrictTls)]
     public async Task Every_version_serves_a_request(Endpoint endpoint)
     {
         using HttpResponseMessage response = await GetAsync(endpoint, "/hello");
@@ -67,11 +82,13 @@ public abstract class ServerTests
     [InlineData(Endpoint.Http2)]
     [InlineData(Endpoint.Http1OverTls)]
     [InlineData(Endpoint.Http2OverTls)]
+    [InlineData(Endpoint.Http1OverStrictTls)]
+    [InlineData(Endpoint.Http2OverStrictTls)]
     public async Task Every_version_serves_a_file(Endpoint endpoint)
     {
         using HttpResponseMessage response = await GetAsync(endpoint, "/files/page.html");
         Assert.Equal(ServerFixture.Page, await response.Content.ReadAsByteArrayAsync(Cancelled));
-        using HttpResponseMessage outside = await GetAsync(endpoint, "/files/%2e%2e/server.key");
+        using HttpResponseMessage outside = await GetAsync(endpoint, "/files/%2e%2e/secret");
         Assert.Equal(HttpStatusCode.NotFound, outside.StatusCode);
     }
 
@@ -80,12 +97,29 @@ public abstract class ServerTests
     [InlineData(Endpoint.Http1)]
     [InlineData(Endpoint.Http2)]
     [InlineData(Endpoint.Http2OverTls)]
+    [InlineData(Endpoint.Http1OverStrictTls)]
+    [InlineData(Endpoint.Http2OverStrictTls)]
     public async Task Every_version_gives_many_fields(Endpoint endpoint)
     {
         using HttpResponseMessage response = await GetAsync(endpoint, "/fields");
         for (int i = 0; i < 50; i++)
             Assert.Equal(new string((char)('a' + i % 26), 800), Assert.Single(response.Headers.GetValues($"x-{i}")));
         Assert.Equal("hello", await response.Content.ReadAsStringAsync(Cancelled));
+    }
+
+    /// <summary>Many frames of HTTP/2, and records of TLS.</summary>
+    [Theory]
+    [InlineData(Endpoint.Http1)]
+    [InlineData(Endpoint.Http2)]
+    [InlineData(Endpoint.Http1OverTls)]
+    [InlineData(Endpoint.Http2OverTls)]
+    [InlineData(Endpoint.Http1OverStrictTls)]
+    [InlineData(Endpoint.Http2OverStrictTls)]
+    public async Task Every_version_gives_a_large_body(Endpoint endpoint)
+    {
+        using HttpResponseMessage response = await GetAsync(endpoint, "/large");
+        byte[] body = await response.Content.ReadAsByteArrayAsync(Cancelled);
+        Assert.True(ServerFixture.Large.AsSpan().SequenceEqual(body));
     }
 
     [Theory]
@@ -113,28 +147,22 @@ public abstract class ServerTests
     [InlineData(Endpoint.Http2)]
     [InlineData(Endpoint.Http1OverTls)]
     [InlineData(Endpoint.Http2OverTls)]
+    [InlineData(Endpoint.Http1OverStrictTls)]
+    [InlineData(Endpoint.Http2OverStrictTls)]
     [InlineData(Endpoint.Http1, 15)]
     [InlineData(Endpoint.Http2, 15)]
     [InlineData(Endpoint.Http1, 9)] // the client reads with no more than that
     [InlineData(Endpoint.Http2, 12)]
     public async Task A_WebSocket_gets_its_messages_back(Endpoint endpoint, int window = 0)
     {
-        (string origin, Version version) = endpoint switch
-        {
-            Endpoint.Http1 => ($"ws://127.0.0.1:{_server.Http1Port}", HttpVersion.Version11),
-            Endpoint.Http2 => ($"ws://127.0.0.1:{_server.Http2Port}", HttpVersion.Version20),
-            Endpoint.Http1OverTls => ($"wss://127.0.0.1:{_server.TlsPort}", HttpVersion.Version11),
-            _ => ($"wss://127.0.0.1:{_server.TlsPort}", HttpVersion.Version20),
-        };
-        using var handler = new SocketsHttpHandler();
-        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made by the fixture, for this run
+        (string scheme, int port, Version version, SocketsHttpHandler handler) = To(endpoint);
         using var invoker = new HttpMessageInvoker(handler);
         using var client = new ClientWebSocket();
         client.Options.HttpVersion = version;
         client.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
         if (window != 0)
             client.Options.DangerousDeflateOptions = new WebSocketDeflateOptions { ServerMaxWindowBits = window };
-        await client.ConnectAsync(new Uri(origin + "/ws"), invoker, Cancelled);
+        await client.ConnectAsync(new Uri($"{scheme.Replace("http", "ws", StringComparison.Ordinal)}://127.0.0.1:{port}/ws"), invoker, Cancelled);
         var buffer = new byte[200_000];
         foreach (int length in new[] { 3, 0, 5_000, 200_000 })
         {

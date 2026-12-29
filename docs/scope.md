@@ -23,8 +23,7 @@ server slower than it was is not taken.
 | HTTP/3, over .NET's QUIC | there, where the native library libmsquic is installed; its table of headers is not used, and its speed was not looked at yet |
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
-| TLS 1.3 with ALPN, by the system's OpenSSL. No version before it | there |
-| TLS 1.3 in C#, post-quantum alone or for browsers (see below) | its handshake is there and tested, and no connection uses it yet: records, `KeyUpdate` and sessions to resume are to come |
+| TLS 1.3 with ALPN and `KeyUpdate`, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no session is resumed: each connection is a whole handshake |
 | Routing by path and method | there, minimal |
 | Static files, with precompressed Brotli variants | there; no `ETag`, `Last-Modified`, `Range` nor conditional requests |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
@@ -50,7 +49,8 @@ server slower than it was is not taken.
 - **Slow bodies over HTTP/2**: a client that sends nothing at all is cut after 60 seconds, one that sends a byte now and then is not, as it is over
   HTTP/1.1 and HTTP/3.
 - **HTTP/3**: a browser comes to it once a response has told it where it is (`alt-svc`), and handlers have to add that field themselves.
-- **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate.
+- **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate. No session to resume
+  either: a client that comes back pays for a whole handshake again.
 
 ## What a release waits for
 
@@ -62,13 +62,14 @@ server slower than it was is not taken.
 | What | For | How it goes |
 |:--|:--|:--|
 | libmsquic, by System.Net.Quic | HTTP/3 | A QUIC of our own over Evariops.IO.Rings, behind `IQuicConnection`: all that the engine asks of one. System.Net.Quic is there until then |
-| OpenSSL 3, called directly | TLS | The TLS in C#, below |
+| OpenSSL 3.5, by `System.Security.Cryptography` | the algorithms of TLS | Those in C#, which is another project |
 | libc (`statx`) | the cache of files | nothing: it is Linux itself |
 
 ## The TLS in C#
 
-`Tls13` is a handshake of TLS 1.3 (RFC 9846) that does no input nor output: it takes the messages of a client, gives those of the server and the
-secrets, and serves QUIC (RFC 9001) as well as TCP. QUIC needs those secrets, which neither `SslStream` nor the `TlsBufferSession` of .NET 11 gives.
+TLS 1.3 (RFC 9846) and no version before. `ServerHandshake` does no input nor output: it takes the messages of a client, gives those of the server and the
+secrets, and is made to serve QUIC (RFC 9001) as well as TCP. QUIC needs those secrets, which neither `SslStream` nor the `TlsBufferSession` of .NET 11 gives.
+`TlsPipe` carries it over TCP, then opens and makes the records of the connection.
 The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later: to have them in C# is another project.
 
 A server has one of two profiles, given with its certificate. Each has one of each algorithm: there is nothing for a client to choose between, nothing weaker
@@ -98,8 +99,8 @@ What follows, in December 2026:
 - **ANSSI and BSI advise a hybrid** for the key exchange, for as long as ML-KEM is young: web has one, and in strict a flaw found in ML-KEM would be enough. The NSA asks
   for none.
 
-None of this is what connections use yet. The OpenSSL that they have until then agrees on `X25519MLKEM768`, X25519 or P-384, and takes any certificate; the TLS of
-HTTP/3 is msquic's.
+**HTTP/3 is the exception**: until QUIC is ours, its TLS is that of msquic, which agrees on X25519 alone and on P-256 too. It takes a certificate of web, and a
+server refuses to give it one of strict.
 
 ## Layout of the repository
 
@@ -107,7 +108,7 @@ HTTP/3 is msquic's.
 |:--|:--|
 | `src/Evariops.Http` | the server, one folder for each namespace |
 | `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. Those of HTTP/3 are skipped without libmsquic |
-| `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204 and 6455, case by case and section by section, over connections in memory |
+| `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455 and 9846, case by case and section by section, over connections in memory |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |
 

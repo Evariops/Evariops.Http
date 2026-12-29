@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
-namespace Evariops.Http.Tls13;
+namespace Evariops.Http.Tls;
 
 /// <summary>Who the server is: its certificate with those that vouch for it, as clients are sent them, and the key that signs for it.</summary>
 internal sealed class ServerIdentity : IDisposable
@@ -22,20 +22,26 @@ internal sealed class ServerIdentity : IDisposable
     /// <param name="profile">What its clients are to have: <see cref="TlsProfile.Strict"/> unless it is told otherwise. The certificate goes with it.</param>
     /// <exception cref="CryptographicException">They are not, or do not go together.</exception>
     /// <exception cref="NotSupportedException">The key is not of the profile.</exception>
-    /// <exception cref="PlatformNotSupportedException">The cryptography of .NET has not all of the profile.</exception>
+    /// <exception cref="PlatformNotSupportedException">The system's cryptography does not know such a key.</exception>
     public ServerIdentity(string certificateFile, string keyFile, TlsProfile? profile = null)
     {
         Profile = profile ?? TlsProfile.Strict;
-        if (!Profile.IsSupported)
-            throw new PlatformNotSupportedException("The cryptography of .NET lacks what this takes: ML-KEM and ML-DSA are of OpenSSL 3.5 or later, and X25519, for browsers, of .NET 11.");
+        if (Profile == TlsProfile.Strict && !MLDsa.IsSupported)
+            throw new PlatformNotSupportedException("The system's cryptography does not know ML-DSA, which comes with OpenSSL 3.5.");
         var chain = new X509Certificate2Collection();
         chain.ImportFromPemFile(certificateFile);
         try
         {
+            if (chain.Count == 0)
+                throw new CryptographicException("The file of the certificate has none.");
             if (!IsOfProfile(chain[0]))
                 throw new NotSupportedException(Profile == TlsProfile.Strict ? "The key of a certificate is of ML-DSA-87, and of nothing else." : "The key of a certificate for browsers is on the curve P-384.");
             _certificate = X509Certificate2.CreateFromPemFile(certificateFile, keyFile);
             Message = Write(chain);
+        }
+        catch (ArgumentException e)
+        {
+            throw new CryptographicException("The certificate and the key do not go together.", e);
         }
         finally
         {

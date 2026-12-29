@@ -48,7 +48,7 @@ public sealed class HttpServer : IAsyncDisposable
 
     /// <summary>Adds an endpoint of HTTP/1.1 in clear, or of TLS, over which each client chooses among the versions that this offers.</summary>
     /// <param name="address">Where to listen. Port 0 takes a free one, that <see cref="Addresses"/> tells. IPv6's "any" address takes IPv4 too.</param>
-    /// <param name="tls">The certificate, for TLS.</param>
+    /// <param name="tls">The certificate, for TLS, with the profile that clients are to have (<see cref="TlsProfile"/>).</param>
     /// <returns>This server.</returns>
     public HttpServer Listen(IPEndPoint address, TlsCertificate? tls = null) => Add(address, tls, isHttp2: false);
 
@@ -62,11 +62,17 @@ public sealed class HttpServer : IAsyncDisposable
     /// by a field that is the handler's to add: <c>alt-svc: h3=":443"</c>.
     /// </summary>
     /// <param name="address">Where to listen: the port of an endpoint of TLS may be taken again, since that one is of TCP.</param>
-    /// <param name="tls">The certificate. The versions of HTTP that it offers are those of its other endpoints, and not of this one.</param>
+    /// <param name="tls">
+    /// The certificate, of <see cref="TlsProfile.Web"/>. The versions of HTTP that it offers are those of its other endpoints, and not of this one. The TLS of HTTP/3 is that of
+    /// libmsquic for now, which agrees on more than the profile has.
+    /// </param>
     /// <returns>This server.</returns>
+    /// <exception cref="NotSupportedException">The certificate is of <see cref="TlsProfile.Strict"/>, that libmsquic would not hold to.</exception>
     public HttpServer ListenHttp3(IPEndPoint address, TlsCertificate tls)
     {
         ArgumentNullException.ThrowIfNull(tls);
+        if (tls.Profile == TlsProfile.Strict)
+            throw new NotSupportedException("HTTP/3 has the TLS of libmsquic for now, which agrees on more than the strict profile lets: it takes a certificate of the web profile.");
         return Add(address, tls, isHttp2: false, isHttp3: true);
     }
 
@@ -99,7 +105,9 @@ public sealed class HttpServer : IAsyncDisposable
 
     /// <summary>Listens. Requests are served from here on.</summary>
     /// <exception cref="SocketException">An address cannot be listened to: the server listens to none.</exception>
-    /// <exception cref="PlatformNotSupportedException">One is of HTTP/3, which is not supported here (<see cref="IsHttp3Supported"/>): the same.</exception>
+    /// <exception cref="PlatformNotSupportedException">
+    /// One is of HTTP/3, or of a profile of TLS, which is not supported here (<see cref="IsHttp3Supported"/>, <see cref="TlsProfile.IsSupported"/>): the same.
+    /// </exception>
     public void Start()
     {
         lock (_hold)
@@ -108,6 +116,12 @@ public sealed class HttpServer : IAsyncDisposable
                 throw new InvalidOperationException("The server has started.");
             if (_endpoints.Count == 0)
                 throw new InvalidOperationException("The server has nowhere to listen.");
+            foreach (Endpoint endpoint in _endpoints)
+            {
+                if (!endpoint.IsHttp3)
+                    endpoint.Tls?.ThrowUnlessSupported();
+            }
+
             RingTransport? rings = RingsToUse();
             var listeners = new List<ServerListener>();
             try

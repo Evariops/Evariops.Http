@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
-using Evariops.Http.Tls13;
+using Evariops.Http.Tls;
 using static Evariops.Http.Conformance.TlsWire;
 
 namespace Evariops.Http.Conformance;

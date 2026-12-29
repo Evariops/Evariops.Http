@@ -1,5 +1,5 @@
-using Evariops.Http.Tests.Tls13;
-using Evariops.Http.Tls13;
+using Evariops.Http.Tests.Tls;
+using Evariops.Http.Tls;
 using static Evariops.Http.Conformance.TlsWire;
 
 namespace Evariops.Http.Conformance;
@@ -360,6 +360,20 @@ public abstract class TlsRecords : IDisposable
             return;
         await SayAsync(server, Clear(Text, new byte[50])); // what does not open is no longer skipped
         Assert.EndsWith("a!20", Heard);
+    }
+
+    /// <summary>4.3.10: a record that opens is the first behind those that came too early, and none is skipped from there on.</summary>
+    [Fact]
+    public async Task Nothing_is_skipped_behind_a_record_that_opens()
+    {
+        var server = new TlsEcho(_identity.Server);
+        _client.Hello.Also(EarlyData).Also(PskModes, 1, 1).Also(PreSharedKey, 1, 2, 3);
+        await SayAsync(server, _client.SayHello());
+        await SayAsync(server, [.. Clear(Text, new byte[50]), .. _client.Seal(Alert, Warning, UserCanceled)]);
+        Assert.False(server.Served.IsCompleted);
+        await SayAsync(server, Clear(Text, new byte[50]));
+        Assert.True(server.Served.IsCompletedSuccessfully);
+        Assert.EndsWith("!20", Heard);
     }
 
     // ---- The end --------------------------------------------------------------------------------------------------------

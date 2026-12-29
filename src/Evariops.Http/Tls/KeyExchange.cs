@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace Evariops.Http.Tls13;
+namespace Evariops.Http.Tls;
 
 /// <summary>
 /// The server's side of a key exchange: the client sends a key of ML-KEM, and a secret goes back under it (draft-ietf-tls-mlkem). For browsers, an exchange by

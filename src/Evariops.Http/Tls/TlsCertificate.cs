@@ -1,18 +1,16 @@
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace Evariops.Http.Tls;
 
-/// <summary>The certificate of an endpoint, and what its connections agree on with it: TLS 1.3, and the protocols above it.</summary>
-public sealed unsafe class TlsCertificate
+/// <summary>The certificate of an endpoint, and what its connections agree on with it: TLS 1.3, by the algorithms of a profile, and the protocols above it.</summary>
+public sealed class TlsCertificate
 {
-    private const int SetMinimum = 123, SetGroups = 92, SetMode = 33;
-    private const int ModeMovingBuffer = 2, ModePartial = 1;
-    private const int SetReadAhead = 41;
+    internal ServerIdentity Identity { get; }
 
-    internal nint Handle { get; }
+    /// <summary>What clients may choose among, the best first.</summary>
+    internal byte[][] Protocols { get; }
 
-    /// <summary>The files, for what does its TLS itself: QUIC.</summary>
+    /// <summary>The files, for what does its TLS itself: the QUIC of .NET.</summary>
     internal string CertificateFile { get; }
 
     internal string KeyFile { get; }
@@ -21,54 +19,26 @@ public sealed unsafe class TlsCertificate
     /// <param name="certificate">The file of the certificate and of those that vouch for it, in PEM.</param>
     /// <param name="key">The file of its private key, in PEM.</param>
     /// <param name="offersHttp2">Whether clients may choose HTTP/2 as well as HTTP/1.1.</param>
-    /// <exception cref="InvalidOperationException">OpenSSL does not take them.</exception>
-    public TlsCertificate(string certificate, string key, bool offersHttp2)
+    /// <param name="profile">What clients are to have: <see cref="TlsProfile.Strict"/> unless it is told otherwise. The key of the certificate is of that profile.</param>
+    /// <exception cref="CryptographicException">They are no certificate and no key, or do not go together.</exception>
+    /// <exception cref="NotSupportedException">The key is not of the profile.</exception>
+    /// <exception cref="PlatformNotSupportedException">The system's cryptography does not know such a key.</exception>
+    public TlsCertificate(string certificate, string key, bool offersHttp2, TlsProfile? profile = null)
     {
         CertificateFile = certificate;
         KeyFile = key;
-        Handle = OpenSsl.SSL_CTX_new(OpenSsl.TLS_server_method());
-        Check(Handle != 0);
-        Check(OpenSsl.SSL_CTX_use_certificate_chain_file(Handle, certificate) == 1);
-        Check(OpenSsl.SSL_CTX_use_PrivateKey_file(Handle, key, 1) == 1);
-        Check(OpenSsl.SSL_CTX_check_private_key(Handle) == 1);
-        Check(OpenSsl.SSL_CTX_ctrl(Handle, SetMinimum, OpenSsl.Tls13, 0) == 1);
-        fixed (byte* groups = "X25519MLKEM768:X25519:secp384r1\0"u8)
-            Check(OpenSsl.SSL_CTX_ctrl(Handle, SetGroups, 0, (nint)groups) == 1);
-        OpenSsl.SSL_CTX_ctrl(Handle, SetMode, ModeMovingBuffer | ModePartial, 0);
-        OpenSsl.SSL_CTX_ctrl(Handle, SetReadAhead, 1, 0); // a record in one read, not its header then the rest
-        OpenSsl.SSL_CTX_set_alpn_select_cb(Handle, &Select, offersHttp2 ? 1 : 0);
+        Identity = new ServerIdentity(certificate, key, profile);
+        Protocols = offersHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()];
     }
 
-    private static void Check(bool isDone)
-    {
-        if (!isDone)
-            throw new InvalidOperationException($"TLS cannot be set up: {OpenSsl.LastError()}.");
-    }
+    /// <summary>What clients are to have.</summary>
+    public TlsProfile Profile => Identity.Profile;
 
-    /// <summary>The first of ours that the client has too; a client that has none of them is refused (RFC 7301).</summary>
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static int Select(nint ssl, byte** chosen, byte* chosenLength, byte* offered, uint length, nint offersHttp2)
+    /// <summary>Whether connections of TCP can agree on it here.</summary>
+    /// <exception cref="PlatformNotSupportedException">They cannot.</exception>
+    internal void ThrowUnlessSupported()
     {
-        const int Accepted = 0, Refused = 2;
-        if (offersHttp2 != 0 && Find(offered, length, "h2"u8, chosen, chosenLength))
-            return Accepted;
-        return Find(offered, length, "http/1.1"u8, chosen, chosenLength) ? Accepted : Refused;
-    }
-
-    private static bool Find(byte* offered, uint length, ReadOnlySpan<byte> name, byte** chosen, byte* chosenLength)
-    {
-        for (uint at = 0; at < length; at += offered[at] + 1u)
-        {
-            int size = offered[at];
-            if (at + 1 + size > length)
-                return false;
-            if (!new ReadOnlySpan<byte>(offered + at + 1, size).SequenceEqual(name))
-                continue;
-            *chosen = offered + at + 1;
-            *chosenLength = (byte)size;
-            return true;
-        }
-
-        return false;
+        if (!Profile.IsSupported)
+            throw new PlatformNotSupportedException("The cryptography of .NET lacks what this profile of TLS takes: ML-KEM and ML-DSA come with OpenSSL 3.5, and X25519, for browsers, with .NET 11.");
     }
 }

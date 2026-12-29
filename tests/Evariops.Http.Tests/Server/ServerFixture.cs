@@ -1,46 +1,52 @@
 using System.Net;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Evariops.Http.Files;
+using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
 using Evariops.Http.WebSockets;
 using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Tests.Server;
 
-/// <summary>A server on ports of its own: HTTP/1.1 and HTTP/2 in clear, and both over TLS, with a certificate made for the run.</summary>
+/// <summary>A server on ports of its own: HTTP/1.1 and HTTP/2 in clear, and both over TLS, by each of its profiles, with certificates made for the run.</summary>
 public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
 {
+    private readonly TestIdentity _strict = new(), _web = new(TlsProfile.Web);
     private readonly string _directory = Directory.CreateTempSubdirectory("evariops-http-").FullName;
     private HttpServer? _server;
 
     public int Http1Port { get; private set; }
     public int Http2Port { get; private set; }
-    public int TlsPort { get; private set; }
+    public int StrictTlsPort { get; private set; }
+
+    /// <summary>0 where .NET has not all of the profile.</summary>
+    public int WebTlsPort { get; private set; }
+
+    /// <summary>What a client of the strict profile trusts.</summary>
+    public string StrictCertificateFile => _strict.CertificateFile;
 
     public static readonly byte[] Page = [.. Enumerable.Repeat("<p>static</p>"u8.ToArray(), 100).SelectMany(static p => p)];
+
+    public static readonly byte[] Large = [.. Enumerable.Range(0, 3_000_000).Select(static i => (byte)(i * 31 >> 3))];
 
     public async ValueTask InitializeAsync()
     {
         if (transport == HttpTransport.Rings && !RingTransport.IsAvailable())
             return; // its tests are skipped
-        string certificate = Path.Combine(_directory, "server.crt"), key = Path.Combine(_directory, "server.key"), files = Path.Combine(_directory, "files");
-        using (var pair = ECDsa.Create(ECCurve.NamedCurves.nistP256))
-        {
-            var request = new CertificateRequest("CN=localhost", pair, HashAlgorithmName.SHA256);
-            using X509Certificate2 signed = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-            await File.WriteAllTextAsync(certificate, signed.ExportCertificatePem());
-            await File.WriteAllTextAsync(key, pair.ExportPkcs8PrivateKeyPem());
-        }
-
+        string files = Path.Combine(_directory, "files");
         Directory.CreateDirectory(files);
+        await File.WriteAllTextAsync(Path.Combine(_directory, "secret"), "not served");
         await File.WriteAllBytesAsync(Path.Combine(files, "page.html"), Page);
 
         Router router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {
                 exchange.Respond("text/plain"u8, "hello"u8);
+                return default;
+            })
+            .Map(Verb.Get, "/large", static exchange =>
+            {
+                exchange.Respond("application/octet-stream"u8, Large);
                 return default;
             })
             .Map(Verb.Get, "/compressed", static exchange =>
@@ -62,10 +68,13 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
         _server = new HttpServer(router, new HttpServerOptions { Transport = transport })
             .Listen(any)
             .ListenHttp2(any)
-            .Listen(any, new TlsCertificate(certificate, key, offersHttp2: true));
+            .Listen(any, _strict.ToCertificate());
+        if (TlsProfile.Web.IsSupported)
+            _server.Listen(any, _web.ToCertificate());
         _server.Start();
         Assert.Equal(transport == HttpTransport.Rings, _server.IsOnRings);
-        (Http1Port, Http2Port, TlsPort) = (_server.Addresses[0].Port, _server.Addresses[1].Port, _server.Addresses[2].Port);
+        (Http1Port, Http2Port, StrictTlsPort) = (_server.Addresses[0].Port, _server.Addresses[1].Port, _server.Addresses[2].Port);
+        WebTlsPort = TlsProfile.Web.IsSupported ? _server.Addresses[3].Port : 0;
     }
 
     private static async ValueTask Echo(Exchange exchange)
@@ -86,6 +95,8 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
         GC.SuppressFinalize(this);
         if (_server is not null)
             await _server.DisposeAsync();
+        _strict.Dispose();
+        _web.Dispose();
         Directory.Delete(_directory, recursive: true);
     }
 }

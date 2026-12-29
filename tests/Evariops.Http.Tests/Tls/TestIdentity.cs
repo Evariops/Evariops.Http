@@ -1,8 +1,8 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using Evariops.Http.Tls13;
+using Evariops.Http.Tls;
 
-namespace Evariops.Http.Tests.Tls13;
+namespace Evariops.Http.Tests.Tls;
 
 /// <summary>A certificate that signs itself, made for a run, in files as a server is given them.</summary>
 internal sealed class TestIdentity : IDisposable
@@ -14,6 +14,9 @@ internal sealed class TestIdentity : IDisposable
     public string KeyFile => Path.Combine(_directory, "server.key");
 
     public ServerIdentity Server { get; }
+
+    /// <summary>What an endpoint is given.</summary>
+    public TlsCertificate ToCertificate(bool offersHttp2 = true) => new(CertificateFile, KeyFile, offersHttp2, Server.Profile);
 
     /// <param name="profile">What the server is told, or null: nothing.</param>
     /// <param name="key">The key of the certificate, when it is not that of the profile.</param>

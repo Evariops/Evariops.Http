@@ -9,7 +9,7 @@
     <PackageTags>http;http2;http3;websocket;tls;server;performance;linux</PackageTags>
   </PropertyGroup>
 
-  <!-- TLS is the system's OpenSSL, and the cache of files asks the kernel (statx) -->
+  <!-- The cache of files asks the kernel (statx) -->
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
       <_Parameter1>linux</_Parameter1>

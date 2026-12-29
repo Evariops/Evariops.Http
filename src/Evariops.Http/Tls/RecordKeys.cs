@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 
-namespace Evariops.Http.Tls13;
+namespace Evariops.Http.Tls;
 
 /// <summary>What a record is said to hold, by its first byte or, once it is protected, by its last one (RFC 9846, 5.1).</summary>
 internal static class RecordType

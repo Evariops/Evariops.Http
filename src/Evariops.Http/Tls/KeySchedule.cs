@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 
-namespace Evariops.Http.Tls13;
+namespace Evariops.Http.Tls;
 
 /// <summary>
 /// The secrets of a connection (RFC 9846, 7.1): each comes from the one before it, from what the two ends agreed on, and from all that they told each

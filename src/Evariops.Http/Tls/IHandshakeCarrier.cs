@@ -1,4 +1,4 @@
-namespace Evariops.Http.Tls13;
+namespace Evariops.Http.Tls;
 
 /// <summary>What protects the bytes of a connection, one after the other.</summary>
 internal enum TlsLevel

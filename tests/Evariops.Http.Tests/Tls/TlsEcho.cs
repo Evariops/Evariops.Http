@@ -1,9 +1,9 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using System.Text;
-using Evariops.Http.Tls13;
+using Evariops.Http.Tls;
 
-namespace Evariops.Http.Tests.Tls13;
+namespace Evariops.Http.Tests.Tls;
 
 /// <summary>A server over TLS in memory: it gives back what it is told, until its client ends or breaks the protocol.</summary>
 internal sealed class TlsEcho : WireInMemory

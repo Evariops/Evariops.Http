@@ -1,13 +1,10 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Security;
 using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Evariops.Http.Tests.Http2;
-using Evariops.Http.Tls;
+using Evariops.Http.Tests.Tls;
 using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Resilience;
@@ -23,21 +20,13 @@ public abstract class Crowds : IAsyncLifetime
     private static readonly TimeSpan s_guard = TimeSpan.FromSeconds(30);
     private static readonly byte[] s_large = new byte[300_000];
 
-    private readonly string _directory = Directory.CreateTempSubdirectory("evariops-http-").FullName;
+    private readonly TestIdentity _identity = new();
     private readonly ConcurrentQueue<Exception> _failures = new();
     private readonly HttpServer _server;
 
     protected Crowds(HttpTransport transport)
     {
         Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
-        string certificate = Path.Combine(_directory, "server.crt"), key = Path.Combine(_directory, "server.key");
-        using (var pair = ECDsa.Create(ECCurve.NamedCurves.nistP256))
-        {
-            using X509Certificate2 signed = new CertificateRequest("CN=localhost", pair, HashAlgorithmName.SHA256).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-            File.WriteAllText(certificate, signed.ExportCertificatePem());
-            File.WriteAllText(key, pair.ExportPkcs8PrivateKeyPem());
-        }
-
         Router router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {
@@ -69,7 +58,7 @@ public abstract class Crowds : IAsyncLifetime
                 exchange.RespondNumber(body.Length);
             });
         var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Failed = _failures.Enqueue }).Listen(any).ListenHttp2(any).Listen(any, new TlsCertificate(certificate, key, offersHttp2: true));
+        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Failed = _failures.Enqueue }).Listen(any).ListenHttp2(any).Listen(any, _identity.ToCertificate());
         _server.Start();
     }
 
@@ -79,7 +68,7 @@ public abstract class Crowds : IAsyncLifetime
     {
         GC.SuppressFinalize(this);
         await _server.DisposeAsync();
-        Directory.Delete(_directory, recursive: true);
+        _identity.Dispose();
     }
 
     private const int Clear = 0, Http2 = 1, Tls = 2;
@@ -206,7 +195,7 @@ public abstract class Crowds : IAsyncLifetime
     [Fact]
     public async Task Handshakes_that_go_wrong()
     {
-        byte[] hello = await HelloAsync();
+        byte[] hello = Hello();
         await ManyAsync(600, 30, async i =>
         {
             var random = new Random(i);
@@ -230,36 +219,55 @@ public abstract class Crowds : IAsyncLifetime
             }
         });
         await IsQuietAsync();
-        using HttpClient client = OverTls();
-        Assert.Equal("hello", await client.GetStringAsync($"https://127.0.0.1:{_server.Addresses[Tls].Port}/hello", Cancelled));
+        await IsServedOverTlsAsync();
     }
 
-    /// <summary>The first bytes that .NET's client sends.</summary>
-    private static async Task<byte[]> HelloAsync()
+    /// <summary>What a client of the profile of the server begins with.</summary>
+    private byte[] Hello()
     {
-        var said = new MemoryStream();
-        await using var client = new SslStream(new Recorder(said));
-        await Assert.ThrowsAnyAsync<IOException>(() => client.AuthenticateAsClientAsync("localhost"));
-        return said.ToArray();
+        using var client = new OpenSslClient(_identity.CertificateFile);
+        client.Shake();
+        return client.Take();
     }
 
-    /// <summary>Keeps what is written, and has nothing to read.</summary>
-    private sealed class Recorder(MemoryStream said) : MemoryStream
+    /// <summary>A client over TLS gets its responses, however many it asks for.</summary>
+    private async Task IsServedOverTlsAsync(int requests = 1)
     {
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        using var client = new HttpClient(OpenSslStream.Handler(_server.Addresses[Tls], _identity.CertificateFile, "http/1.1"));
+        for (int i = 0; i < requests; i++)
         {
-            said.Write(buffer.Span);
-            return default;
+            Assert.Equal("hello", await client.GetStringAsync($"http://{_server.Addresses[Tls]}/hello", Cancelled));
+            Assert.Equal(s_large, await client.GetByteArrayAsync($"http://{_server.Addresses[Tls]}/large", Cancelled));
         }
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => new(0);
     }
 
-    private static HttpClient OverTls()
+    /// <summary>Connections over TLS that agree, ask, and leave, while others send records that are none.</summary>
+    [Fact]
+    public async Task Connections_over_TLS_that_go_well_and_wrong()
     {
-        var handler = new SocketsHttpHandler();
-        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this test
-        return new HttpClient(handler);
+        await ManyAsync(200, 20, async i =>
+        {
+            if (i % 2 == 0)
+            {
+                await IsServedOverTlsAsync(requests: 3);
+                return;
+            }
+
+            await using OpenSslStream client = await OpenSslStream.ConnectAsync(_server.Addresses[Tls], _identity.CertificateFile, "http/1.1", Cancelled);
+            await client.WriteAsync("GET /pieces HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray(), Cancelled);
+            await client.SpoilAsync(new Random(i), Cancelled);
+            try
+            {
+                while (await client.ReadAsync(new byte[16 * 1024], Cancelled) > 0)
+                {
+                }
+            }
+            catch (IOException)
+            {
+                // It is told why
+            }
+        });
+        await IsQuietAsync();
     }
 
     /// <summary>Connections of one request each, as a client without keep-alive makes them.</summary>

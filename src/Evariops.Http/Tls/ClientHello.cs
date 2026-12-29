@@ -1,4 +1,4 @@
-namespace Evariops.Http.Tls13;
+namespace Evariops.Http.Tls;
 
 /// <summary>The messages of a handshake (RFC 9846, B.3).</summary>
 internal static class HandshakeType

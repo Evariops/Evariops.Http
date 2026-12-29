@@ -18,7 +18,7 @@ await server.RunAsync();
 | `Evariops.Http` | `HttpServer`; `Router`, `Handler` and `Exchange`: a request and its response, the same whatever the version of HTTP |
 | `Evariops.Http.Files` | static files |
 | `Evariops.Http.WebSockets` | the server's side of a WebSocket |
-| `Evariops.Http.Tls` | the certificate of an endpoint, and TLS by the system's OpenSSL |
+| `Evariops.Http.Tls` | the certificate of an endpoint, and the profile that its clients are to have |
 | `Evariops.Http.Hosting` | for the connections of another transport: `HttpEngine.ServeAsync` serves any `IDuplexPipe`, with a `ConnectionWatch` |
 
 Everything else is internal: `Http1`, `Http2`, `Http3`, `Compression`, `Protocol` (what the versions of HTTP share) and `Buffers`.
@@ -32,10 +32,29 @@ pool runs it, a little slower.
 `HttpServer.IsOnRings` tells what carries the connections, and `HttpServerOptions.Transport` decides it. The default profiles of Docker and Podman refuse
 io_uring: allow `io_uring_setup`, `io_uring_enter` and `io_uring_register` in one of your own, or the server runs on .NET's sockets.
 
+## TLS
+
+TLS 1.3 alone, with one algorithm for each thing. Which ones is a profile, that a certificate goes with:
+
+| | `TlsProfile.Strict`, unless told otherwise | `TlsProfile.Web` |
+|:--|:--|:--|
+| For | services that you run both ends of | browsers |
+| Key exchange | `MLKEM1024` | `X25519MLKEM768` |
+| Certificate | ML-DSA-87, from an authority of your own | ECDSA on P-384, from any |
+| Records | AES-256-GCM | AES-256-GCM |
+| Needs | .NET 10, OpenSSL 3.5 | .NET 11, OpenSSL 3.5 |
+
+```csharp
+server.Listen(address, new TlsCertificate("server.crt", "server.key", offersHttp2: true, TlsProfile.Web));
+```
+
+**No browser connects to the strict profile.** The web one refuses those from before Chrome 131, Firefox 132 and Safari 26, which have no post-quantum key exchange.
+A client without the profile is refused, and never led to anything weaker. `IsSupported` tells whether a profile can be had here; a server whose profile cannot does not start.
+
 ## HTTP/3
 
 ```csharp
-var tls = new TlsCertificate("server.crt", "server.key", offersHttp2: true);
+var tls = new TlsCertificate("server.crt", "server.key", offersHttp2: true, TlsProfile.Web);
 var address = new IPEndPoint(IPAddress.IPv6Any, 443);
 server.Listen(address, tls);
 if (HttpServer.IsHttp3Supported)
@@ -43,6 +62,7 @@ if (HttpServer.IsHttp3Supported)
 ```
 
 It takes .NET's QUIC, and that a native library, libmsquic, which the packages of Microsoft have for most distributions; the images of .NET do not have it.
+Its TLS is libmsquic's for now: it agrees on more than the profile has, and is refused a certificate of the strict one.
 Browsers come to it once a response over TLS has told them where it is, by a field that your handlers add: `alt-svc: h3=":443"`.
 
 ## Stopping
@@ -50,4 +70,4 @@ Browsers come to it once a response over TLS has told them where it is, by a fie
 `RunAsync` stops on Ctrl+C or SIGTERM; `StopAsync` does the same on demand. Nothing more is accepted, the connections that wait for a request
 end, and the requests that run are answered. What still runs after `HttpServerOptions.StopTimeout`, 30 seconds by default, is cut.
 
-Requirements: Linux, 6.1 or later for io_uring; .NET 10 or 11; OpenSSL 3 for TLS; libmsquic for HTTP/3.
+Requirements: Linux, 6.1 or later for io_uring; .NET 10 or 11; OpenSSL 3.5 for TLS; libmsquic for HTTP/3.

@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
-using Evariops.Http.Tls13;
+using Evariops.Http.Tls;
 
-namespace Evariops.Http.Tests.Tls13;
+namespace Evariops.Http.Tests.Tls;
 
 /// <summary>The secrets of the handshake that RFC 8448 writes down (section 3), from the messages of its two ends and what they share.</summary>
 public sealed class KeyScheduleTests

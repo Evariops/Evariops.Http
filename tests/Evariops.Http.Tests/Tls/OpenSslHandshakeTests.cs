@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
-using Evariops.Http.Tls13;
+using Evariops.Http.Tls;
 
-namespace Evariops.Http.Tests.Tls13;
+namespace Evariops.Http.Tests.Tls;
 
 /// <summary>What a server has unless it is told otherwise: post-quantum, and nothing else.</summary>
 public sealed class StrictOpenSslHandshakeTests() : OpenSslHandshakeTests(isStrict: true)

@@ -1,4 +1,4 @@
-namespace Evariops.Http.Tls13;
+namespace Evariops.Http.Tls;
 
 /// <summary>How a connection ends, as one end tells the other (RFC 9846, 6): all but two are errors. QUIC tells the same numbers in its own way.</summary>
 internal enum TlsAlert : byte

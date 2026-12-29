@@ -1,4 +1,4 @@
-namespace Evariops.Http.Tls13;
+namespace Evariops.Http.Tls;
 
 /// <summary>Numbers and vectors, one after the other (RFC 9846, 3). What is shorter than it says, or longer, is no message.</summary>
 internal ref struct TlsReader(ReadOnlySpan<byte> bytes)

@@ -61,7 +61,10 @@ Evariops.Http.Router
 Evariops.Http.Router.Map(Evariops.Http.Verb verb, string! path, Evariops.Http.Handler! handler) -> Evariops.Http.Router!
 Evariops.Http.Router.Router() -> void
 Evariops.Http.Tls.TlsCertificate
-Evariops.Http.Tls.TlsCertificate.TlsCertificate(string! certificate, string! key, bool offersHttp2) -> void
+Evariops.Http.Tls.TlsCertificate.Profile.get -> Evariops.Http.Tls.TlsProfile!
+Evariops.Http.Tls.TlsCertificate.TlsCertificate(string! certificate, string! key, bool offersHttp2, Evariops.Http.Tls.TlsProfile? profile = null) -> void
+Evariops.Http.Tls.TlsProfile
+Evariops.Http.Tls.TlsProfile.IsSupported.get -> bool
 Evariops.Http.Verb
 Evariops.Http.Verb.Connect = 8 -> Evariops.Http.Verb
 Evariops.Http.Verb.Delete = 5 -> Evariops.Http.Verb
@@ -94,6 +97,8 @@ static Evariops.Http.Files.StaticFiles.Of(string! directory) -> Evariops.Http.Ha
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, Evariops.Http.Tls.TlsCertificate! tls) -> System.Threading.Tasks.Task!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
 static Evariops.Http.HttpServer.IsHttp3Supported.get -> bool
+static Evariops.Http.Tls.TlsProfile.Strict.get -> Evariops.Http.Tls.TlsProfile!
+static Evariops.Http.Tls.TlsProfile.Web.get -> Evariops.Http.Tls.TlsProfile!
 virtual Evariops.Http.Exchange.AcceptWebSocket(bool compresses = false) -> Evariops.Http.WebSockets.WebSocketLink?
 virtual Evariops.Http.Exchange.RespondWith(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
 virtual Evariops.Http.Handler.Invoke(Evariops.Http.Exchange! exchange) -> System.Threading.Tasks.ValueTask

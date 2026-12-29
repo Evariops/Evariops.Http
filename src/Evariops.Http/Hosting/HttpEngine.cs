@@ -34,12 +34,14 @@ public static class HttpEngine
     /// <param name="router">What serves its requests.</param>
     /// <param name="watch">The watch of this connection.</param>
     /// <param name="tls">The certificate, and what is offered to the client.</param>
+    /// <exception cref="PlatformNotSupportedException">Connections cannot agree on its profile here (<see cref="TlsProfile.IsSupported"/>).</exception>
     public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsCertificate tls)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(watch);
         ArgumentNullException.ThrowIfNull(tls);
+        tls.ThrowUnlessSupported();
         return ServeTls(transport, router, watch, tls);
     }
 
@@ -51,7 +53,7 @@ public static class HttpEngine
         {
             try
             {
-                tls = await TlsPipe.AcceptAsync(transport, certificate).ConfigureAwait(false);
+                tls = await TlsPipe.AcceptAsync(transport, certificate.Identity, certificate.Protocols).ConfigureAwait(false);
             }
             catch (Exception e) when (IsEnd(e))
             {
@@ -63,7 +65,7 @@ public static class HttpEngine
             return;
         try
         {
-            await Serve(tls, router, watch, tls.IsHttp2).ConfigureAwait(false);
+            await Serve(tls, router, watch, tls.Protocol.AsSpan().SequenceEqual("h2"u8)).ConfigureAwait(false);
         }
         finally
         {

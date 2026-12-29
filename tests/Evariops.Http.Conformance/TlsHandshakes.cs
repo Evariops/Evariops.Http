@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
-using Evariops.Http.Tests.Tls13;
-using Evariops.Http.Tls13;
+using Evariops.Http.Tests.Tls;
+using Evariops.Http.Tls;
 using static Evariops.Http.Conformance.TlsWire;
 
 namespace Evariops.Http.Conformance;
