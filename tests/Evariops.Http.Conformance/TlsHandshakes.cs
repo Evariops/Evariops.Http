@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Evariops.Http.Tests.Tls13;
 using Evariops.Http.Tls13;
+using static Evariops.Http.Conformance.TlsWire;
 
 namespace Evariops.Http.Conformance;
 
@@ -25,7 +26,6 @@ public sealed class WebTlsHandshakes() : TlsHandshakes(isStrict: false)
 /// </summary>
 public abstract class TlsHandshakes : IDisposable
 {
-    private const int ServerName = 0, Groups = 10, Schemes = 13, Protocols = 16, Padding = 21, PreSharedKey = 41, Versions = 43, PskModes = 45, Shares = 51, Quic = 57;
     private const int HeaderLength = 4;
 
     private readonly TestIdentity _identity;
@@ -45,66 +45,7 @@ public abstract class TlsHandshakes : IDisposable
         _identity?.Dispose();
     }
 
-    // ---- The client --------------------------------------------------------------------------------------------
-
-    private static byte[] Short(int value) => [(byte)(value >> 8), (byte)value];
-
-    private static byte[] Vector(params byte[] bytes) => [.. Short(bytes.Length), .. bytes];
-
-    private static byte[] ShortVector(params byte[] bytes) => [(byte)bytes.Length, .. bytes];
-
-    private static byte[] Message(byte type, params byte[] body) => [type, (byte)(body.Length >> 16), (byte)(body.Length >> 8), (byte)body.Length, .. body];
-
-    private static byte[] Share(int group, byte[] key) => [.. Short(group), .. Vector(key)];
-
-    /// <summary>A hello that is right, for a test to make it wrong in one thing.</summary>
-    private sealed class Hello
-    {
-        /// <summary>The group of the profile, one that it has not, and the bytes of the key that are numbers of ML-KEM.</summary>
-        public readonly int Group, OtherGroup, Numbers;
-        public int Version = 0x0303;
-        public byte[] Session = [], Suites = [0x13, 0x02], Compressions = [0], Behind = [];
-        public readonly byte[] Random = RandomNumberGenerator.GetBytes(32);
-        public readonly byte[] Key;
-        public List<(int Type, byte[] Data)>? Extensions;
-
-        public Hello(bool isStrict)
-        {
-            (Group, OtherGroup, Numbers) = isStrict ? (0x0202, 0x11EC, 1536) : (0x11EC, 0x0202, 1152);
-            using MLKem key = MLKem.GenerateKey(isStrict ? MLKemAlgorithm.MLKem1024 : MLKemAlgorithm.MLKem768);
-            Key = isStrict ? key.ExportEncapsulationKey() : [.. key.ExportEncapsulationKey(), 9, .. new byte[31]]; // RFC 7748: the key of a secret that is 1
-            Extensions =
-            [
-                (Versions, ShortVector(3, 4)),
-                (Groups, Vector(Short(Group))),
-                (Schemes, isStrict ? Vector(9, 4, 9, 5, 9, 6) : Vector(4, 3, 8, 4, 5, 3)),
-                (Shares, Vector(Share(Group, Key))),
-            ];
-        }
-
-        /// <summary>Another extension of a type in the place of the first, or behind the others; without data, none of that type.</summary>
-        public Hello With(int type, byte[]? data)
-        {
-            int at = Extensions!.FindIndex(e => e.Type == type);
-            if (data is null)
-                Extensions.RemoveAt(at);
-            else if (at >= 0)
-                Extensions[at] = (type, data);
-            else
-                Extensions.Add((type, data));
-            return this;
-        }
-
-        public Hello Also(int type, params byte[] data)
-        {
-            Extensions!.Add((type, data));
-            return this;
-        }
-
-        public byte[] ToMessage() =>
-            Message(1, [.. Short(Version), .. Random, .. ShortVector(Session), .. Vector(Suites), .. ShortVector(Compressions),
-                .. Extensions is null ? [] : Vector([.. Extensions.SelectMany(static e => (byte[])[.. Short(e.Type), .. Vector(e.Data)])]), .. Behind]);
-    }
+    // ---- What carries it ---------------------------------------------------------------------------------------
 
     private sealed class Carrier : IHandshakeCarrier
     {

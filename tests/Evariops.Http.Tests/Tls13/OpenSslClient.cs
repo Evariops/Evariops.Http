@@ -26,6 +26,7 @@ internal sealed class OpenSslClient : IDisposable
     [DllImport(Ssl)] private static extern void SSL_set_connect_state(nint ssl);
     [DllImport(Ssl)] private static extern int SSL_read(nint ssl, byte[] into, int length);
     [DllImport(Ssl)] private static extern int SSL_write(nint ssl, byte[] from, int length);
+    [DllImport(Ssl)] private static extern int SSL_key_update(nint ssl, int isAsked);
     [DllImport(Crypto)] private static extern nint BIO_s_mem();
     [DllImport(Crypto)] private static extern int BIO_read(nint bio, byte[] into, int length);
     [DllImport(Crypto)] private static extern int BIO_write(nint bio, byte[] from, int length);
@@ -95,14 +96,30 @@ internal sealed class OpenSslClient : IDisposable
         return length > 0 ? bytes[..length] : [];
     }
 
-    public void Write(string text) => Check(SSL_write(_ssl, Encoding.ASCII.GetBytes(text), text.Length) == text.Length);
+    public void Write(byte[] text) => Check(SSL_write(_ssl, text, text.Length) == text.Length);
 
-    public string Read()
+    /// <summary>All that has come and was not read.</summary>
+    public byte[] Read()
     {
+        var all = new List<byte>();
         var bytes = new byte[64 * 1024];
-        int length = SSL_read(_ssl, bytes, bytes.Length);
-        return length > 0 ? Encoding.ASCII.GetString(bytes, 0, length) : "";
+        OpenSsl.ERR_clear_error();
+        int length;
+        while ((length = SSL_read(_ssl, bytes, bytes.Length)) > 0)
+            all.AddRange(bytes.AsSpan(0, length));
+        int reason = OpenSsl.SSL_get_error(_ssl, length);
+        HasServerEnded = reason == OpenSsl.ZeroReturn;
+        return HasServerEnded || reason == OpenSsl.WantRead ? [.. all] : throw new IOException($"The client refuses: {OpenSsl.LastError()}.");
     }
+
+    /// <summary>Whether the server said that nothing more comes.</summary>
+    public bool HasServerEnded { get; private set; }
+
+    /// <summary>Goes on with its next key from what it writes next on, and may ask the server to do so too.</summary>
+    public void UpdateKey(bool asksServer) => Check(SSL_key_update(_ssl, asksServer ? 1 : 0) == 1);
+
+    /// <summary>Says that nothing more comes.</summary>
+    public void End() => Check(OpenSsl.SSL_shutdown(_ssl) >= 0);
 
     public void Dispose()
     {

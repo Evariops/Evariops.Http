@@ -1,0 +1,116 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+
+namespace Evariops.Http.Tls13;
+
+/// <summary>What a record is said to hold, by its first byte or, once it is protected, by its last one (RFC 9846, 5.1).</summary>
+internal static class RecordType
+{
+    public const byte ChangeCipherSpec = 20, Alert = 21, Handshake = 22, Application = 23;
+}
+
+/// <summary>
+/// One way of a connection over TCP, under one secret after the other: what makes a record of a text, and a text of a record (RFC 9846, 5.2). The records are
+/// counted, and none can be left out, said again or changed.
+/// </summary>
+internal sealed class RecordKeys : IDisposable
+{
+    /// <summary>The bytes before what a record holds, and the most that this may be, in clear and protected.</summary>
+    public const int Header = 5, MostText = 1 << 14, MostProtected = MostText + 1 + Tag;
+
+    /// <summary>What a protected record has beside its text.</summary>
+    public const int Overhead = Header + 1 + Tag;
+
+    /// <summary>The records after which a key is worn: AES-GCM is sure up to 2^24.5 of them (RFC 9846, 5.5).</summary>
+    public const long MostRecords = 1 << 24;
+
+    private const int Tag = 16, Nonce = 12;
+
+    private readonly byte[] _secret, _iv = new byte[Nonce];
+    private AesGcm _cipher;
+
+    public RecordKeys(ReadOnlySpan<byte> secret)
+    {
+        _secret = secret.ToArray();
+        _cipher = MakeCipher();
+    }
+
+    /// <summary>The records made or opened with the key of now.</summary>
+    public long Count { get; private set; }
+
+    private AesGcm MakeCipher()
+    {
+        Span<byte> key = stackalloc byte[TlsProfile.KeyLength];
+        KeySchedule.ExpandLabel(TlsProfile.Hash, _secret, "key"u8, default, key);
+        KeySchedule.ExpandLabel(TlsProfile.Hash, _secret, "iv"u8, default, _iv);
+        var cipher = new AesGcm(key, Tag);
+        CryptographicOperations.ZeroMemory(key);
+        return cipher;
+    }
+
+    /// <summary>Goes on with the next key, which tells nothing of this one (RFC 9846, 7.2).</summary>
+    public void Update()
+    {
+        Span<byte> next = stackalloc byte[_secret.Length];
+        KeySchedule.ExpandLabel(TlsProfile.Hash, _secret, "traffic upd"u8, default, next);
+        next.CopyTo(_secret);
+        CryptographicOperations.ZeroMemory(next);
+        _cipher.Dispose();
+        _cipher = MakeCipher();
+        Count = 0;
+    }
+
+    /// <summary>The number of the record, in what the secret gives.</summary>
+    private void WriteNonce(Span<byte> into)
+    {
+        _iv.CopyTo(into);
+        Span<byte> number = into[(Nonce - sizeof(long))..];
+        BinaryPrimitives.WriteInt64BigEndian(number, BinaryPrimitives.ReadInt64BigEndian(number) ^ Count);
+    }
+
+    /// <summary>Makes a record of <paramref name="text"/>, in as many bytes as it has and <see cref="Overhead"/>.</summary>
+    public void Seal(byte type, ReadOnlySpan<byte> text, Span<byte> record)
+    {
+        Span<byte> nonce = stackalloc byte[Nonce], header = record[..Header], inner = record.Slice(Header, text.Length + 1);
+        header[0] = RecordType.Application; // whatever it holds
+        BinaryPrimitives.WriteUInt16BigEndian(header[1..], 0x0303);
+        BinaryPrimitives.WriteUInt16BigEndian(header[3..], (ushort)(inner.Length + Tag));
+        text.CopyTo(inner);
+        inner[^1] = type;
+        WriteNonce(nonce);
+        _cipher.Encrypt(nonce, inner, inner, record.Slice(Header + inner.Length, Tag), header);
+        Count++;
+    }
+
+    /// <summary>Opens a whole record into <paramref name="text"/>, which has room for as many bytes. Gives how many it holds, and of what.</summary>
+    /// <exception cref="TlsException">It is not the one that the other end made after the last.</exception>
+    public int Open(ReadOnlySpan<byte> record, Span<byte> text, out byte type)
+    {
+        int length = record.Length - Header - Tag;
+        if (length < 0)
+            throw new TlsException(TlsAlert.BadRecordMac, "A record is too short to be one.");
+        Span<byte> nonce = stackalloc byte[Nonce], inner = text[..length];
+        WriteNonce(nonce);
+        try
+        {
+            _cipher.Decrypt(nonce, record.Slice(Header, length), record[^Tag..], inner, record[..Header]);
+        }
+        catch (AuthenticationTagMismatchException)
+        {
+            throw new TlsException(TlsAlert.BadRecordMac, "A record is not of this connection, or not in its place.");
+        }
+
+        Count++;
+        int last = inner.LastIndexOfAnyExcept((byte)0); // behind it, zeros that only make the record longer
+        if (last < 0)
+            throw new TlsException(TlsAlert.UnexpectedMessage, "A record does not say what it holds.");
+        type = inner[last];
+        return last;
+    }
+
+    public void Dispose()
+    {
+        CryptographicOperations.ZeroMemory(_secret);
+        _cipher.Dispose();
+    }
+}

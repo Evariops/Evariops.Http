@@ -1,0 +1,40 @@
+using System.Buffers;
+using System.IO.Pipelines;
+
+namespace Evariops.Http.Tests;
+
+/// <summary>The bytes of a connection without a network: what the client sends and gets are two pipes in memory.</summary>
+internal class WireInMemory : IDuplexPipe
+{
+    // The server runs inside of what a test sends: when that returns, it has done all it could with it
+    private static readonly PipeOptions s_inline = new(readerScheduler: PipeScheduler.Inline, writerScheduler: PipeScheduler.Inline, useSynchronizationContext: false);
+
+    private readonly Pipe _sent = new(s_inline), _answered = new(s_inline);
+
+    public PipeReader Input => _sent.Reader;
+
+    public PipeWriter Output => _answered.Writer;
+
+    public async Task SendAsync(byte[] bytes) => await _sent.Writer.WriteAsync(bytes);
+
+    /// <summary>Nothing more is sent.</summary>
+    public ValueTask LeaveAsync() => _sent.Writer.CompleteAsync();
+
+    /// <summary>What the server has answered and flushed up to now, which is read no more.</summary>
+    public byte[] TakeAnswer()
+    {
+        if (!_answered.Reader.TryRead(out ReadResult read))
+            return [];
+        byte[] answer = read.Buffer.ToArray();
+        _answered.Reader.AdvanceTo(read.Buffer.End);
+        return answer;
+    }
+
+    /// <summary>All that the server answered, once it is done.</summary>
+    protected async Task<byte[]> TakeWholeAsync()
+    {
+        await _answered.Writer.CompleteAsync();
+        ReadResult all = await _answered.Reader.ReadAtLeastAsync(int.MaxValue);
+        return all.Buffer.ToArray();
+    }
+}

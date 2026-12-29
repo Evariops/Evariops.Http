@@ -3,13 +3,13 @@ namespace Evariops.Http.Tls13;
 /// <summary>The messages of a handshake (RFC 9846, B.3).</summary>
 internal static class HandshakeType
 {
-    public const byte ClientHello = 1, ServerHello = 2, EncryptedExtensions = 8, Certificate = 11, CertificateVerify = 15, Finished = 20;
+    public const byte ClientHello = 1, ServerHello = 2, EncryptedExtensions = 8, Certificate = 11, CertificateVerify = 15, Finished = 20, KeyUpdate = 24;
 }
 
 /// <summary>What a client begins with (RFC 9846, 4.2.2), as it lies in its message. Extensions that are not known are ignored.</summary>
 internal readonly ref struct ClientHello
 {
-    private const int ServerNameType = 0, GroupsType = 10, SchemesType = 13, ProtocolsType = 16, PreSharedKeyType = 41, VersionsType = 43, PskModesType = 45, SharesType = 51, QuicType = 57;
+    private const int ServerNameType = 0, GroupsType = 10, SchemesType = 13, ProtocolsType = 16, PreSharedKeyType = 41, EarlyDataType = 42, VersionsType = 43, PskModesType = 45, SharesType = 51, QuicType = 57;
 
     private readonly ulong _seen; // the extensions of a type below 64: the known ones are
 
@@ -42,6 +42,7 @@ internal readonly ref struct ClientHello
     public bool HasQuicParameters => Has(QuicType);
     public bool HasPreSharedKey => Has(PreSharedKeyType);
     public bool HasPskModes => Has(PskModesType);
+    public bool HasEarlyData => Has(EarlyDataType);
 
     private bool Has(int type) => (_seen & (1UL << type)) != 0;
 

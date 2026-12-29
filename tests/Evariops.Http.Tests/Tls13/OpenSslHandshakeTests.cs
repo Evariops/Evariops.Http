@@ -1,4 +1,4 @@
-using System.Text;
+using System.Security.Cryptography;
 using Evariops.Http.Tls13;
 
 namespace Evariops.Http.Tests.Tls13;
@@ -14,7 +14,7 @@ public sealed class StrictOpenSslHandshakeTests() : OpenSslHandshakeTests(isStri
     [InlineData("X25519MLKEM768:MLKEM1024")]
     [InlineData("MLKEM768:MLKEM1024")]
     [InlineData("MLKEM1024:*X25519MLKEM768:secp384r1:secp256r1:*X25519")]
-    public void A_client_is_asked_for_another_key(string groups) => Agrees(groups, hellos: 2);
+    public Task A_client_is_asked_for_another_key(string groups) => AgreesAsync(groups, hellos: 2);
 
     /// <summary>What a quantum computer would break is not taken, even from a client that has nothing else: that is most of them. Nor is what is only smaller.</summary>
     [Theory]
@@ -24,7 +24,7 @@ public sealed class StrictOpenSslHandshakeTests() : OpenSslHandshakeTests(isStri
     [InlineData("MLKEM1024", "ecdsa_secp384r1_sha384:rsa_pss_rsae_sha256:ed25519", null)]
     [InlineData("MLKEM1024", "mldsa65:mldsa44", null)]
     [InlineData("MLKEM1024", null, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")]
-    public void A_client_without_the_profile_is_refused(string groups, string? schemes, string? suites) => Refuses(groups, schemes, suites);
+    public Task A_client_without_the_profile_is_refused(string groups, string? schemes, string? suites) => RefusesAsync(groups, schemes, suites);
 
     [Theory]
     [InlineData("ML-DSA-44")]
@@ -43,7 +43,7 @@ public sealed class WebOpenSslHandshakeTests() : OpenSslHandshakeTests(isStrict:
     [InlineData("*X25519MLKEM768:*X25519:*secp256r1:secp384r1:secp521r1", 1)]
     [InlineData("*X25519MLKEM768:*X25519:secp256r1:secp384r1:secp521r1", 1)]
     [InlineData("X25519:X25519MLKEM768", 2)]
-    public void A_browser_agrees(string groups, int hellos) => Agrees(groups, hellos, "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384", "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256");
+    public Task A_browser_agrees(string groups, int hellos) => AgreesAsync(groups, hellos, "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384", "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256");
 
     /// <summary>X25519 is not taken by itself, nor another group in its place; and the client has to take the certificate, which is on P-384.</summary>
     [Theory]
@@ -52,7 +52,7 @@ public sealed class WebOpenSslHandshakeTests() : OpenSslHandshakeTests(isStrict:
     [InlineData("MLKEM1024:MLKEM768", null, null)]
     [InlineData("X25519MLKEM768", "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa87", null)]
     [InlineData("X25519MLKEM768", null, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")]
-    public void A_client_without_the_profile_is_refused(string groups, string? schemes, string? suites) => Refuses(groups, schemes, suites);
+    public Task A_client_without_the_profile_is_refused(string groups, string? schemes, string? suites) => RefusesAsync(groups, schemes, suites);
 
     [Theory]
     [InlineData("P-256")]
@@ -83,68 +83,144 @@ public abstract class OpenSslHandshakeTests : IDisposable
         _identity?.Dispose();
     }
 
-    protected void Agrees(string groups, int hellos, string? schemes = null, string? suites = null)
+    protected async Task AgreesAsync(string groups, int hellos, string? schemes = null, string? suites = null)
     {
         using var client = new OpenSslClient(_identity.CertificateFile, groups, suites ?? "TLS_AES_256_GCM_SHA384", schemes: schemes);
-        using RecordsInMemory server = Agree(_identity, client);
-        Assert.Equal(hellos, server.Hellos);
+        Assert.Equal(hellos, (await AgreeAsync(client)).Hellos);
     }
 
-    protected void Refuses(string groups, string? schemes, string? suites)
+    protected async Task RefusesAsync(string groups, string? schemes, string? suites)
     {
         using var client = new OpenSslClient(_identity.CertificateFile, groups, suites ?? "TLS_AES_256_GCM_SHA384", schemes: schemes);
-        using var server = new RecordsInMemory(_identity.Server);
+        var server = new TlsEcho(_identity.Server);
         client.Shake();
-        Assert.Equal(TlsAlert.HandshakeFailure, Assert.Throws<TlsException>(() => server.Receive(client.Take())).Alert);
-        Assert.Empty(server.Take());
+        await server.SendAsync(client.Take());
+        Assert.True(server is { Served.IsCompletedSuccessfully: true, IsAgreed: false });
+        byte[] answer = server.TakeAnswer();
+        Assert.Equal([21, 3, 3, 0, 2, 2, (byte)TlsAlert.HandshakeFailure], answer); // and nothing else
+        client.Receive(answer);
+        Assert.Contains("handshake failure", Assert.Throws<IOException>(() => client.Shake()).Message, StringComparison.Ordinal);
     }
 
-    /// <summary>Bytes go from one to the other until both are done, so many at a time from the client; then each says something under the keys that they agreed on.</summary>
-    private static RecordsInMemory Agree(TestIdentity identity, OpenSslClient client, string[]? protocols = null, int piece = int.MaxValue)
+    /// <summary>
+    /// Bytes go from one to the other until both are done, so many at a time from the client; then each says something under the keys that they agreed on. Gives the
+    /// hellos of the server too: 2, when it asked for another.
+    /// </summary>
+    private async Task<(TlsEcho Server, int Hellos)> AgreeAsync(OpenSslClient client, string[]? protocols = null, int piece = int.MaxValue, long mostRecords = RecordKeys.MostRecords)
     {
-        var server = new RecordsInMemory(identity.Server, [.. (protocols ?? []).Select(Encoding.ASCII.GetBytes)]);
-        for (int turn = 0; turn < 6 && !(client.Shake() & server.Server.IsOver); turn++)
+        var server = new TlsEcho(_identity.Server, protocols, mostRecords);
+        int hellos = 0;
+        for (int turn = 0; turn < 6 && !(client.Shake() & server.IsAgreed); turn++)
         {
             foreach (byte[] bytes in client.Take().Chunk(piece))
-                server.Receive(bytes);
-            client.Receive(server.Take());
+                await server.SendAsync(bytes);
+            byte[] answer = server.TakeAnswer();
+            hellos += answer is [22, ..] ? 1 : 0;
+            client.Receive(answer);
         }
 
-        Assert.True(server.Server.IsOver);
-        client.Write("from the client");
-        server.Receive(client.Take());
-        Assert.Equal("from the client", Encoding.ASCII.GetString([.. server.Received]));
-        server.Send("from the server"u8);
-        client.Receive(server.Take());
-        Assert.Equal("from the server", client.Read());
-        return server;
+        Assert.True(server.IsAgreed);
+        await EchoesAsync(client, server, "from the client"u8.ToArray());
+        return (server, hellos);
+    }
+
+    /// <summary>What the client writes comes back. Gives the bytes of the server.</summary>
+    private static async Task<byte[]> EchoesAsync(OpenSslClient client, TlsEcho server, byte[] text)
+    {
+        client.Write(text);
+        var answer = new List<byte>();
+        for (byte[] sent = client.Take(); sent.Length > 0; sent = client.Take())
+        {
+            foreach (byte[] piece in sent.Chunk(10_000)) // the server waits for a client that does not take what it answers
+            {
+                await server.SendAsync(piece);
+                answer.AddRange(server.TakeAnswer());
+            }
+        }
+
+        client.Receive([.. answer]);
+        Assert.Equal(text, client.Read());
+        return [.. answer];
     }
 
     [Fact]
-    public void A_client_and_the_server_agree()
+    public async Task A_client_and_the_server_agree()
     {
         using var client = new OpenSslClient(_identity.CertificateFile, _group);
-        using RecordsInMemory server = Agree(_identity, client);
-        Assert.Equal(1, server.Hellos);
-        Assert.Equal("localhost", Encoding.ASCII.GetString(server.Server.ServerName));
+        Assert.Equal(1, (await AgreeAsync(client)).Hellos);
     }
 
     /// <summary>However its bytes come, and in whatever records.</summary>
     [Fact]
-    public void A_client_may_send_byte_after_byte()
+    public async Task A_client_may_send_byte_after_byte()
     {
         using var client = new OpenSslClient(_identity.CertificateFile, "secp521r1:" + _group);
-        Agree(_identity, client, piece: 1).Dispose();
+        await AgreeAsync(client, piece: 1);
     }
 
     [Theory]
     [InlineData("http/1.1,h2", "h2")]
     [InlineData("http/1.1", "http/1.1")]
     [InlineData(null, "")]
-    public void The_protocol_is_the_best_that_both_have(string? offered, string expected)
+    public async Task The_protocol_is_the_best_that_both_have(string? offered, string expected)
     {
         using var client = new OpenSslClient(_identity.CertificateFile, _group, protocols: offered?.Split(','));
-        using RecordsInMemory server = Agree(_identity, client, ["h2", "http/1.1"]);
-        Assert.Equal((expected, expected), (client.Protocol, Encoding.ASCII.GetString(server.Server.Protocol)));
+        (TlsEcho server, _) = await AgreeAsync(client, ["h2", "http/1.1"]);
+        Assert.Equal((expected, expected), (client.Protocol, server.Protocol));
+    }
+
+    // ---- The records ---------------------------------------------------------------------------------------------
+
+    /// <summary>Of any length: up to a record, a little more, and many of them.</summary>
+    [Fact]
+    public async Task Texts_of_any_length_come_and_go()
+    {
+        using var client = new OpenSslClient(_identity.CertificateFile, _group);
+        (TlsEcho server, _) = await AgreeAsync(client);
+        foreach (int length in (int[])[1, 100, 16_383, 16_384, 16_385, 32_768, 1_000_000])
+            await EchoesAsync(client, server, RandomNumberGenerator.GetBytes(length));
+    }
+
+    /// <summary>RFC 9846, 4.7.3: the client goes on with new keys, and the server does when it is asked to.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_client_may_go_on_with_new_keys(bool asksServer)
+    {
+        using var client = new OpenSslClient(_identity.CertificateFile, _group);
+        (TlsEcho server, _) = await AgreeAsync(client);
+        int without = (await EchoesAsync(client, server, "before"u8.ToArray())).Length;
+        for (int i = 0; i < 5; i++)
+        {
+            client.UpdateKey(asksServer);
+            const int Update = 5 + 5 + 1 + 16;
+            Assert.Equal(without + (asksServer ? Update : 0), (await EchoesAsync(client, server, "behind"u8.ToArray())).Length);
+            Assert.Equal(without, (await EchoesAsync(client, server, "behind"u8.ToArray())).Length);
+        }
+    }
+
+    /// <summary>RFC 9846, 5.5: a key makes so many records, and the server takes the next by itself.</summary>
+    [Fact]
+    public async Task The_server_goes_on_with_a_new_key_when_one_is_worn()
+    {
+        using var client = new OpenSslClient(_identity.CertificateFile, _group);
+        (TlsEcho server, _) = await AgreeAsync(client, mostRecords: 3);
+        for (int i = 0; i < 20; i++)
+            await EchoesAsync(client, server, [(byte)i]);
+        await EchoesAsync(client, server, new byte[500_000]); // many of them in one text
+    }
+
+    /// <summary>RFC 9846, 6.1: each end says that it has nothing more to say.</summary>
+    [Fact]
+    public async Task Both_say_that_they_end()
+    {
+        using var client = new OpenSslClient(_identity.CertificateFile, _group);
+        (TlsEcho server, _) = await AgreeAsync(client);
+        client.End();
+        await server.SendAsync(client.Take());
+        Assert.True(server.Served.IsCompletedSuccessfully);
+        client.Receive(server.TakeAnswer());
+        Assert.Empty(client.Read());
+        Assert.True(client.HasServerEnded);
     }
 }

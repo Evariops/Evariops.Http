@@ -42,6 +42,15 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
     /// <summary>Whether a message has begun and is not whole: nothing else may come in between (RFC 9846, 5.1).</summary>
     public bool IsInside => _in.Length > 0;
 
+    /// <summary>Whether the client has said a whole hello.</summary>
+    public bool HasBegun => _keys is not null;
+
+    /// <summary>Whether it goes on at once with what the application says, under keys of before, and has not heard yet that the server does not take that.</summary>
+    public bool HasEarlyData { get; private set; }
+
+    /// <summary>Whether it wants the handshake to look like one of TLS 1.2, for what lies between (RFC 9846, E.4).</summary>
+    public bool WantsDisguise { get; private set; }
+
     /// <summary>The protocol above, or nothing: the client names none.</summary>
     public byte[] Protocol { get; private set; } = [];
 
@@ -95,6 +104,8 @@ internal sealed class ServerHandshake(ServerIdentity identity, byte[][] protocol
             throw new TlsException(TlsAlert.HandshakeFailure, "The client and the server have nothing in common.");
         KeySchedule keys = _keys ??= new KeySchedule(TlsProfile.Hash);
         keys.Add(message);
+        HasEarlyData |= hello.HasEarlyData;
+        WantsDisguise = !hello.SessionId.IsEmpty;
         if (!hello.TryFindShare(_profile.Group, out ReadOnlySpan<byte> theirs))
         {
             if (_start is not null)

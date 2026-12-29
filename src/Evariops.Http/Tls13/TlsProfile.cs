@@ -26,8 +26,8 @@ internal sealed class TlsProfile
     /// <summary>TLS_AES_256_GCM_SHA384, for both.</summary>
     public const ushort Suite = 0x1302;
 
-    /// <summary>The bytes of the hash of the suite.</summary>
-    public const int HashLength = 48;
+    /// <summary>The bytes of the keys of the suite.</summary>
+    public const int KeyLength = 32;
 
     public static HashAlgorithmName Hash => HashAlgorithmName.SHA384;
 
