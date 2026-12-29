@@ -1,0 +1,339 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Buffers.Text;
+using System.IO.Pipelines;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Unicode;
+using Evariops.Http.Buffers;
+using Evariops.Http.Hosting;
+
+namespace Evariops.Http.WebSockets;
+
+/// <summary>
+/// The server's side of a connection of WebSockets (RFC 6455): messages come whole, however they were cut into frames, and each is written as one
+/// frame. Pings and the end are answered here. What was written leaves when the connection has no more messages to give.
+/// </summary>
+public sealed class WebSocketLink : IDisposable
+{
+    private const int MostBytes = 1024 * 1024; // of a message
+    private const int Small = 4096;
+    private const int MostHeader = 14;
+    private const int Close = 8, Ping = 9, Pong = 10;
+
+    /// <summary>A small message, until the next is read: nobody keeps its bytes across an await, which a span does not outlive.</summary>
+    [ThreadStatic]
+    private static byte[]? t_small;
+
+    private readonly PipeReader _input;
+    private readonly PipeWriter _output;
+    private readonly ConnectionWatch _watch;
+    private ReadOnlySequence<byte> _buffer;
+    private int _at;                // of its first segment, used already
+    private PooledBuffer? _message; // one in several frames, or a large one
+    private int _fragmented;        // the kind of the message whose frames are coming, or 0
+    private int _held;              // of the bytes of _message, those counted among all the connections'
+    private bool _isOver, _unflushed = true;
+
+    private struct Frame
+    {
+        public int Code, HeaderLength;
+        public bool IsLast;
+        public int Length;
+        public uint Mask;
+    }
+
+    internal WebSocketLink(PipeReader input, PipeWriter output, ReadOnlySequence<byte> received, ConnectionWatch watch)
+    {
+        _input = input;
+        _output = output;
+        _buffer = received;
+        _watch = watch;
+    }
+
+    // ---- The beginning --------------------------------------------------------------------------------------
+
+    /// <summary>16 bytes in base64.</summary>
+    internal static bool IsKey(ReadOnlySpan<byte> key) => key.Length == 24 && key[22] == '=' && key[23] == '=' && Base64.IsValid(key);
+
+    internal static int WriteAccept(ReadOnlySpan<byte> key, Span<byte> into)
+    {
+        Span<byte> text = stackalloc byte[60];
+        key.CopyTo(text);
+        "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"u8.CopyTo(text[24..]);
+        Span<byte> hash = stackalloc byte[SHA1.HashSizeInBytes];
+        SHA1.HashData(text, hash);
+        Base64.EncodeToUtf8(hash, into, out _, out int length);
+        return length;
+    }
+
+    // ---- Reading --------------------------------------------------------------------------------------------
+
+    /// <summary>The next message, if it has come.</summary>
+    public bool TryRead(out MessageKind kind, out ReadOnlySpan<byte> message)
+    {
+        if (_fragmented == 0)
+            Drop(); // the last one was read
+        while (!_isOver && TryReadHeader(out Frame frame))
+        {
+            if (frame.Code >= Close)
+            {
+                Control(frame);
+                continue;
+            }
+
+            if (frame.IsLast && _fragmented == 0 && frame.Length <= Small)
+            {
+                Span<byte> small = (t_small ??= new byte[Small]).AsSpan(0, frame.Length);
+                Take(frame, small);
+                return Give(kind = (MessageKind)frame.Code, message = small);
+            }
+
+            if (!HeldBytes.TryTake(frame.Length))
+            {
+                End(1013); // try again later
+                break;
+            }
+
+            _held += frame.Length;
+            PooledBuffer whole = _message ??= new PooledBuffer();
+            Take(frame, whole.GetSpan(frame.Length)[..frame.Length]);
+            whole.Advance(frame.Length);
+            if (frame.Code != 0)
+                _fragmented = frame.Code;
+            if (!frame.IsLast)
+                continue;
+            kind = (MessageKind)_fragmented;
+            _fragmented = 0;
+            return Give(kind, message = whole.Written);
+        }
+
+        kind = default;
+        message = default;
+        return false;
+    }
+
+    private void Drop()
+    {
+        if (_held == 0)
+            return;
+        HeldBytes.Give(_held);
+        _held = 0;
+        _message!.Release();
+    }
+
+    /// <summary>The connection is over, however it ended.</summary>
+    public void Dispose() => Drop();
+
+    private bool Give(MessageKind kind, ReadOnlySpan<byte> message)
+    {
+        if (kind != MessageKind.Text || Utf8.IsValid(message))
+            return true;
+        End(1007);
+        return false;
+    }
+
+    /// <summary>The header of the next frame, once the whole of it has come.</summary>
+    private bool TryReadHeader(out Frame frame)
+    {
+        frame = default;
+        ReadOnlySpan<byte> header = _buffer.FirstSpan[_at..];
+        long available = header.Length;
+        if (header.Length < MostHeader && !_buffer.IsSingleSegment)
+        {
+            _buffer = _buffer.Slice(_at);
+            _at = 0;
+            available = _buffer.Length;
+            byte[] copy = new byte[Math.Min(available, MostHeader)];
+            _buffer.Slice(0, copy.Length).CopyTo(copy);
+            header = copy;
+        }
+
+        if (header.Length < 2)
+            return false;
+        int first = header[0], second = header[1], code = first & 0xF;
+        bool isLast = (first & 0x80) != 0;
+        // No extension is agreed on, and a client masks what it sends
+        if ((first & 0x70) != 0 || (second & 0x80) == 0 || code is (> 2 and < Close) or > Pong
+            || (code >= Close && (!isLast || (second & 0x7F) > 125)) || (code is 1 or 2 && _fragmented != 0) || (code == 0 && _fragmented == 0))
+        {
+            End(1002);
+            return false;
+        }
+
+        long length = second & 0x7F;
+        int at = 2;
+        if (length == 126)
+        {
+            if (header.Length < 4)
+                return false;
+            length = BinaryPrimitives.ReadUInt16BigEndian(header[2..]);
+            at = 4;
+        }
+        else if (length == 127)
+        {
+            if (header.Length < 10)
+                return false;
+            length = BinaryPrimitives.ReadInt64BigEndian(header[2..]);
+            at = 10;
+        }
+
+        if (length < 0 || length + (_message?.Length ?? 0) > MostBytes)
+        {
+            End(length < 0 ? 1002 : 1009);
+            return false;
+        }
+
+        if (header.Length < at + 4)
+            return false;
+        frame.Mask = MemoryMarshal.Read<uint>(header[at..]);
+        frame.Code = code;
+        frame.IsLast = isLast;
+        frame.Length = (int)length;
+        frame.HeaderLength = at + 4;
+        if (available < frame.HeaderLength + length && !_buffer.IsSingleSegment)
+            available = _buffer.Length - _at;
+        return available >= frame.HeaderLength + length;
+    }
+
+    /// <summary>The bytes of a frame, out of their mask.</summary>
+    private void Take(in Frame frame, Span<byte> into)
+    {
+        ReadOnlySpan<byte> first = _buffer.FirstSpan;
+        int start = _at + frame.HeaderLength;
+        if (first.Length - start >= frame.Length)
+        {
+            Unmask(first.Slice(start, frame.Length), into, frame.Mask);
+            _at = start + frame.Length;
+            return;
+        }
+
+        ReadOnlySequence<byte> all = _buffer.Slice(start, frame.Length);
+        all.CopyTo(into);
+        Unmask(into, into, frame.Mask);
+        _buffer = _buffer.Slice(all.End);
+        _at = 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Unmask(ReadOnlySpan<byte> from, Span<byte> to, uint mask)
+    {
+        int i = 0;
+        if (from.Length >= Vector<byte>.Count)
+        {
+            Vector<byte> wide = Vector.AsVectorByte(new Vector<uint>(mask));
+            for (; i <= from.Length - Vector<byte>.Count; i += Vector<byte>.Count)
+                (new Vector<byte>(from[i..]) ^ wide).CopyTo(to[i..]);
+        }
+
+        ulong twice = mask | ((ulong)mask << 32);
+        for (; i <= from.Length - sizeof(ulong); i += sizeof(ulong))
+            MemoryMarshal.Write(to[i..], MemoryMarshal.Read<ulong>(from[i..]) ^ twice);
+        for (; i < from.Length; i++)
+            to[i] = (byte)(from[i] ^ (byte)(mask >> ((i & 3) * 8)));
+    }
+
+    private void Control(in Frame frame)
+    {
+        Span<byte> payload = stackalloc byte[125];
+        payload = payload[..frame.Length];
+        Take(frame, payload);
+        if (frame.Code == Ping)
+        {
+            Write(Pong, payload);
+        }
+        else if (frame.Code == Close)
+        {
+            int code = payload.Length >= 2 ? BinaryPrimitives.ReadUInt16BigEndian(payload) : 1000;
+            bool isValid = payload.Length != 1 && code is (>= 1000 and <= 1003) or (>= 1007 and <= 1014) or (>= 3000 and <= 4999);
+            End(!isValid ? 1002 : payload.Length > 2 && !Utf8.IsValid(payload[2..]) ? 1007 : code);
+        }
+    }
+
+    /// <summary>Tells the client why the connection ends: nothing is read nor written after it.</summary>
+    private void End(int code)
+    {
+        if (_isOver)
+            return;
+        Span<byte> payload = stackalloc byte[2];
+        BinaryPrimitives.WriteUInt16BigEndian(payload, (ushort)code);
+        Write(Close, payload);
+        _isOver = true;
+    }
+
+    // ---- Writing --------------------------------------------------------------------------------------------
+
+    /// <summary>Writes a message. It leaves with the next <see cref="WaitAsync"/>.</summary>
+    public void Write(MessageKind kind, ReadOnlySpan<byte> message) => Write((int)kind, message);
+
+    private void Write(int code, ReadOnlySpan<byte> payload)
+    {
+        if (_isOver)
+            return;
+        bool inOne = payload.Length <= Small;
+        Span<byte> span = _output.GetSpan(inOne ? payload.Length + 4 : 10);
+        span[0] = (byte)(0x80 | code);
+        int at;
+        if (payload.Length < 126)
+        {
+            span[1] = (byte)payload.Length;
+            at = 2;
+        }
+        else if (payload.Length <= ushort.MaxValue)
+        {
+            span[1] = 126;
+            BinaryPrimitives.WriteUInt16BigEndian(span[2..], (ushort)payload.Length);
+            at = 4;
+        }
+        else
+        {
+            span[1] = 127;
+            BinaryPrimitives.WriteUInt64BigEndian(span[2..], (ulong)payload.Length);
+            at = 10;
+        }
+
+        if (inOne)
+        {
+            payload.CopyTo(span[at..]);
+            at += payload.Length;
+        }
+
+        _output.Advance(at);
+        if (!inOne)
+            _output.Write(payload);
+        _unflushed = true;
+    }
+
+    /// <summary>Waits for more from the client, once what was written has left. False when the connection is over.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    public async ValueTask<bool> WaitAsync()
+    {
+        if (_fragmented == 0 || _isOver)
+            Drop();
+        long left = _buffer.Length - _at;
+        if (left == 0)
+            _input.AdvanceTo(_buffer.End);
+        else
+            _input.AdvanceTo(_buffer.GetPosition(_at), _buffer.End);
+        if (_unflushed)
+        {
+            _unflushed = false;
+            ValueTask<FlushResult> flushing = _output.FlushAsync();
+            if (!flushing.IsCompleted)
+                _watch.Waits(ConnectionWatch.For.Room);
+            FlushResult flushed = await flushing.ConfigureAwait(false);
+            _watch.Waits(ConnectionWatch.For.Nothing);
+            if (flushed.IsCompleted)
+                return false;
+        }
+
+        if (_isOver)
+            return false;
+        ReadResult read = await _input.ReadAsync().ConfigureAwait(false);
+        _buffer = read.Buffer;
+        _at = 0;
+        return !read.IsCanceled && !(read.IsCompleted && _buffer.Length <= left);
+    }
+}

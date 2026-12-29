@@ -1,0 +1,788 @@
+using System.Buffers;
+using System.Buffers.Text;
+using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
+using System.Text;
+using Evariops.Http.Buffers;
+using Evariops.Http.Hosting;
+using Evariops.Http.Protocol;
+using Evariops.Http.WebSockets;
+
+namespace Evariops.Http.Http1;
+
+/// <summary>
+/// A connection of HTTP/1.1, and its one request at a time. Requests that came together are served one after the other, and their responses
+/// leave together.
+/// </summary>
+internal sealed class Http1Connection(PipeReader input, PipeWriter output, Router router, ConnectionWatch watch) : Exchange
+{
+    private const int MostUnflushed = 32 * 1024;
+    private const int MostDrained = 256 * 1024; // of a body that its handler did not read
+
+    private enum Stage : byte
+    {
+        Nothing,
+        Whole,
+        Started,
+        StartedInChunks,
+        Upgraded,
+    }
+
+    private ReadOnlySequence<byte> _buffer; // received, and not used yet
+    private bool _inputEnded;
+    private long _scanned;                  // of the head that has not come whole
+
+    // The request
+    private long _length;        // of its body, -1: not given
+    private long _bodyLeft;
+    private bool _isChunked, _keepsAlive, _awaitsContinue, _isOld;
+    private Chunks _chunks;
+    private PooledBuffer? _body; // out of its chunks
+    private long _held;          // of the buffer, what the last read gave to the handler
+
+    // The response
+    private Stage _stage;
+    private long _toWrite;       // of a response whose length was told
+    private PooledBuffer? _fields;
+    private bool _unflushed;
+
+    public override long? ContentLength => _isChunked ? null : _length < 0 ? 0 : _length;
+
+    public override bool HasStarted => _stage != Stage.Nothing;
+
+    public async Task RunAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                ValueTask<ReadResult> reading = input.ReadAsync();
+                if (!reading.IsCompleted)
+                    watch.Waits(_buffer.IsEmpty ? ConnectionWatch.For.Request : ConnectionWatch.For.Head);
+                ReadResult read = await reading.ConfigureAwait(false);
+                _buffer = read.Buffer;
+                _inputEnded = read.IsCompleted;
+                if (read.IsCanceled)
+                    return; // the server stops
+                while (!_buffer.IsEmpty)
+                {
+                    if (!TryTakeHead())
+                        break;
+                    ValueTask served = Serve();
+                    if (!served.IsCompletedSuccessfully)
+                    {
+                        // A handler that waits: what was answered before it leaves meanwhile. Awaited here, where the connection has its state
+                        // already, rather than in a method of its own, which would allocate one for each request that waits
+                        watch.Waits(ConnectionWatch.For.Nothing);
+                        if (!served.IsCompleted && _unflushed && _stage == Stage.Nothing)
+                        {
+                            _unflushed = false;
+                            await output.FlushAsync().ConfigureAwait(false);
+                        }
+
+                        try
+                        {
+                            await served.ConfigureAwait(false);
+                        }
+                        catch (Exception e) when (e is not RequestException && _stage == Stage.Nothing)
+                        {
+                            _keepsAlive = false;
+                            Respond(500);
+                        }
+                    }
+
+                    if (_stage == Stage.Upgraded)
+                        return;
+                    if (_stage == Stage.Whole && !_isChunked && _bodyLeft == _held)
+                        TakeHeld(); // the usual end
+                    else
+                        await End().ConfigureAwait(false);
+                    ReturnHead();
+                    if (!_keepsAlive)
+                    {
+                        await output.FlushAsync().ConfigureAwait(false);
+                        return;
+                    }
+
+                    // Many that came together: a client that does not read their responses is not to make us hold them all
+                    if (!_buffer.IsEmpty && output.UnflushedBytes >= MostUnflushed && !await Flush().ConfigureAwait(false))
+                        return;
+                }
+
+                input.AdvanceTo(_buffer.Start, _buffer.End);
+                if (_unflushed && !await Flush().ConfigureAwait(false))
+                    return;
+                if (_inputEnded || watch.IsStopping)
+                    return;
+            }
+        }
+        catch (RequestException e)
+        {
+            await Refuse(e.Status).ConfigureAwait(false);
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+        }
+        finally
+        {
+            watch.Waits(ConnectionWatch.For.Nothing);
+            if (_stage != Stage.Upgraded)
+                ReturnHead();
+        }
+    }
+
+    /// <summary>What a handler throws at once is told as what it throws later.</summary>
+    private ValueTask Serve()
+    {
+        try
+        {
+            return router.Serve(this);
+        }
+        catch (Exception e) when (e is not RequestException)
+        {
+            return ValueTask.FromException(e);
+        }
+    }
+
+    /// <summary>The end of a response that was written in pieces, and of a body that was not read.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask End()
+    {
+        if (_stage == Stage.Nothing)
+            Respond(404);
+        if (_stage == Stage.StartedInChunks && Verb != Verb.Head)
+            Write("0\r\n\r\n"u8);
+        else if (_stage == Stage.Started && _toWrite > 0 && Verb != Verb.Head)
+            _keepsAlive = false; // shorter than was told: the client sees it by the end of the connection
+        long drained = 0;
+        if (_awaitsContinue && BodyIsLeft)
+            _keepsAlive = false; // it was not told to send it
+        while (_keepsAlive && BodyIsLeft)
+        {
+            ReadOnlySequence<byte> piece = await ReadAsync().ConfigureAwait(false);
+            if ((drained += piece.Length) > MostDrained)
+                _keepsAlive = false;
+        }
+
+        if (_keepsAlive)
+            await ReadAsync().ConfigureAwait(false); // gives the last piece back
+        _body?.Release();
+    }
+
+    private bool BodyIsLeft => _isChunked ? !_chunks.IsOver : _bodyLeft > 0;
+
+    private void ReturnHead()
+    {
+        Head?.Return();
+        Head = null!;
+    }
+
+    private void TakeHeld()
+    {
+        if (_held == 0)
+            return;
+        _buffer = _buffer.Slice(_held);
+        _bodyLeft -= _held;
+        _held = 0;
+    }
+
+    // ---- The head of a request ------------------------------------------------------------------------------
+
+    private bool TryTakeHead()
+    {
+        ReadOnlySpan<byte> first = _buffer.FirstSpan;
+        int end = first.IndexOf("\r\n\r\n"u8);
+        int length;
+        if (end > 0 && first[0] > ' ')
+        {
+            length = end + 4;
+        }
+        else
+        {
+            length = FindHead();
+            if (length == 0)
+                return false;
+            first = _buffer.FirstSpan;
+        }
+
+        if (length > Head.MostBytes)
+            RequestException.Throw(431, "The head of the request is too large.");
+        Head head = Head = Head.Rent();
+        head.Ensure(length);
+        if (first.Length >= length)
+            first[..length].CopyTo(head.Bytes);
+        else
+            _buffer.Slice(0, length).CopyTo(head.Bytes);
+        head.Used = length;
+        _buffer = _buffer.Slice(length);
+        _scanned = 0;
+        Parse(head.Bytes.AsSpan(0, length));
+        return true;
+    }
+
+    /// <summary>
+    /// The length of a head that is not whole in the first segment, or 0: more has to come. What can already be told to be no request is refused
+    /// at once, rather than when its client gives up.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int FindHead()
+    {
+        // An empty line or two before a request are ignored (RFC 9112, 2.2)
+        Span<byte> two = stackalloc byte[2];
+        for (int skipped = 0; ; skipped++)
+        {
+            ReadOnlySpan<byte> start = _buffer.FirstSpan;
+            if (_buffer.IsEmpty || start[0] is not ((byte)'\r'))
+                break;
+            if (_buffer.Length < 2)
+                return 0;
+            _buffer.Slice(0, 2).CopyTo(two);
+            if (two[1] != '\n' || skipped == 4)
+                RequestException.Throw(400, "This is no request.");
+            _buffer = _buffer.Slice(2);
+        }
+
+        if (_buffer.IsEmpty)
+            return 0;
+        int most = (int)Math.Min(_buffer.Length, Head.MostBytes + 4);
+        byte[] rented = ArrayPool<byte>.Shared.Rent(most);
+        try
+        {
+            Span<byte> text = rented.AsSpan(0, most);
+            _buffer.Slice(0, most).CopyTo(text);
+            int from = (int)Math.Max(0, Math.Min(_scanned, most) - 3);
+            int end = text[from..].IndexOf("\r\n\r\n"u8);
+            if (end >= 0)
+                return from + end + 4;
+            if (most > Head.MostBytes)
+                RequestException.Throw(431, "The head of the request is too large.");
+            int line = text.IndexOf((byte)'\r');
+            ReadOnlySpan<byte> request = line < 0 ? text : text[..line];
+            int method = request.IndexOf((byte)' ');
+            if (!Grammar.IsToken(method < 0 ? request : request[..method]) || method == 0)
+                RequestException.Throw(400, "This is no request.");
+            if (request.Length > Head.MostTarget + 64)
+                RequestException.Throw(414, "The target is too long.");
+            for (int at = from; text[at..].IndexOf((byte)'\n') is >= 0 and var found; at += found + 1)
+            {
+                if (at + found == 0 || text[at + found - 1] != '\r')
+                    RequestException.Throw(400, "A line ends without CR.");
+            }
+
+            _scanned = most;
+            return 0;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private void Parse(ReadOnlySpan<byte> text)
+    {
+        ResetRequest();
+        _stage = Stage.Nothing;
+        _length = -1;
+        _bodyLeft = _held = 0;
+        _isChunked = _awaitsContinue = _isOld = false;
+        _keepsAlive = true;
+
+        int line = text.IndexOf((byte)'\r');
+        ReadOnlySpan<byte> request = text[..line];
+        int target = TakeVerb(request);
+        int targetEnd = request[target..].IndexOf((byte)' ');
+        if (targetEnd <= 0)
+            RequestException.Throw(400, "The request line is not valid.");
+        targetEnd += target;
+        ReadOnlySpan<byte> version = request[(targetEnd + 1)..];
+        if (!version.SequenceEqual("HTTP/1.1"u8))
+            OldVersion(version);
+        TakeTarget(request[target..targetEnd], target);
+
+        int hosts = 0;
+        for (int at = line + 2; at < text.Length - 2;)
+        {
+            ReadOnlySpan<byte> rest = text[at..];
+            int end = rest.IndexOf((byte)'\r');
+            ReadOnlySpan<byte> field = rest[..end];
+            if (text[at - 1] != '\n' || rest[end + 1] != '\n')
+                RequestException.Throw(400, "A line ends without LF.");
+            int colon = field.IndexOf((byte)':');
+            if (colon <= 0 || !Grammar.IsToken(field[..colon]) || !Grammar.IsValue(field[(colon + 1)..]))
+                RequestException.Throw(400, "A header field is not valid.");
+            int value = colon + 1, valueEnd = end;
+            while (value < valueEnd && field[value] is (byte)' ' or (byte)'\t')
+                value++;
+            while (valueEnd > value && field[valueEnd - 1] is (byte)' ' or (byte)'\t')
+                valueEnd--;
+            Head.Add(at, colon, at + value, valueEnd - value);
+            if (colon is 4 or 6 or 10 or 14 or 17)
+                Known(field[..colon], field[value..valueEnd], ref hosts);
+            at += end + 2;
+        }
+
+        if (hosts != 1 && !(_isOld && hosts == 0))
+            RequestException.Throw(400, "A request names one host.");
+        if (_isChunked)
+        {
+            if (_length >= 0 || _isOld)
+                RequestException.Throw(400, "The length of the body is told twice.");
+            _chunks = default;
+        }
+        else if (_length > 0)
+        {
+            _bodyLeft = _length;
+        }
+    }
+
+    private int TakeVerb(ReadOnlySpan<byte> request)
+    {
+        if (request.StartsWith("GET "u8))
+        {
+            Verb = Verb.Get;
+            return 4;
+        }
+
+        if (request.StartsWith("POST "u8))
+        {
+            Verb = Verb.Post;
+            return 5;
+        }
+
+        int end = request.IndexOf((byte)' ');
+        if (end <= 0 || !Grammar.IsToken(request[..end]))
+            RequestException.Throw(400, "The request line is not valid.");
+        Verb = Verbs.Parse(request[..end]);
+        return end + 1;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void OldVersion(ReadOnlySpan<byte> version)
+    {
+        if (version.SequenceEqual("HTTP/1.0"u8))
+        {
+            _isOld = true;
+            _keepsAlive = false;
+            return;
+        }
+
+        if (version.Length == 8 && version.StartsWith("HTTP/"u8) && char.IsAsciiDigit((char)version[5]) && version[6] == '.' && char.IsAsciiDigit((char)version[7]))
+            RequestException.Throw(505, "This version of HTTP is not served.");
+        RequestException.Throw(400, "The request line is not valid.");
+    }
+
+    private void TakeTarget(ReadOnlySpan<byte> target, int at)
+    {
+        if (target.Length > Head.MostTarget)
+            RequestException.Throw(414, "The target is too long.");
+        if (!Grammar.IsTarget(target))
+            RequestException.Throw(400, "The target is not valid.");
+        if (target[0] != '/')
+        {
+            if (Verb == Verb.Options && target.Length == 1 && target[0] == '*')
+            {
+                SetTarget(at, 1);
+                return;
+            }
+
+            if (Verb == Verb.Connect)
+                RequestException.Throw(501, "This server is no proxy.");
+            int scheme = Ascii.EqualsIgnoreCase(target[..Math.Min(7, target.Length)], "http://"u8) ? 7 : Ascii.EqualsIgnoreCase(target[..Math.Min(8, target.Length)], "https://"u8) ? 8 : 0;
+            if (scheme == 0)
+                RequestException.Throw(400, "The target is not valid.");
+            int end = target[scheme..].IndexOfAny((byte)'/', (byte)'?');
+            ReadOnlySpan<byte> authority = end < 0 ? target[scheme..] : target.Slice(scheme, end);
+            if (authority.IsEmpty || !Grammar.IsAuthority(authority))
+                RequestException.Throw(400, "The target is not valid.");
+            if (end < 0 || target[scheme + end] == '?')
+            {
+                // No path: it is that of the root. The byte before is no more read
+                int from = end < 0 ? target.Length : scheme + end;
+                Head.Bytes[at + from - 1] = (byte)'/';
+                SetTarget(at + from - 1, target.Length - from + 1);
+                return;
+            }
+
+            at += scheme + end;
+            target = target[(scheme + end)..];
+        }
+
+        SetTarget(at, target.Length);
+    }
+
+    private void Known(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value, ref int hosts)
+    {
+        switch (name.Length)
+        {
+            case 4 when Ascii.EqualsIgnoreCase(name, "host"u8):
+                hosts++;
+                if (!Grammar.IsAuthority(value))
+                    RequestException.Throw(400, "The host is not valid.");
+                break;
+            case 6 when Ascii.EqualsIgnoreCase(name, "expect"u8):
+                if (!Ascii.EqualsIgnoreCase(value, "100-continue"u8))
+                    RequestException.Throw(417, "This expectation is not met.");
+                _awaitsContinue = !_isOld;
+                break;
+            case 10 when Ascii.EqualsIgnoreCase(name, "connection"u8):
+                if (Grammar.Has(value, "close"u8))
+                    _keepsAlive = false;
+                else if (_isOld && Grammar.Has(value, "keep-alive"u8))
+                    _keepsAlive = true;
+                break;
+            case 14 when Ascii.EqualsIgnoreCase(name, "content-length"u8):
+                if (_length >= 0 || !Grammar.TryParseLength(value, out _length))
+                    RequestException.Throw(400, "The length of the body is not valid.");
+                break;
+            case 17 when Ascii.EqualsIgnoreCase(name, "transfer-encoding"u8):
+                if (_isChunked)
+                    RequestException.Throw(400, "The transfer encoding is told twice.");
+                if (!Ascii.EqualsIgnoreCase(value, "chunked"u8))
+                    RequestException.Throw(value.IsEmpty ? 400 : 501, "This transfer encoding is not known.");
+                _isChunked = true;
+                break;
+        }
+    }
+
+    // ---- The body of a request ------------------------------------------------------------------------------
+
+    public override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
+    {
+        if (_isChunked)
+            return ReadWholeChunked(most);
+        if (_bodyLeft > most)
+            RequestException.Throw(413, "The body is too large.");
+        if (_buffer.Length < _bodyLeft)
+            return ReadWholeSlowly();
+        _held = _bodyLeft;
+        return new ValueTask<ReadOnlySequence<byte>>(_buffer.Slice(0, _held));
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<ReadOnlySequence<byte>> ReadWholeSlowly()
+    {
+        while (_buffer.Length < _bodyLeft)
+            await ReadMore().ConfigureAwait(false);
+        _held = _bodyLeft;
+        return _buffer.Slice(0, _held);
+    }
+
+    private ValueTask<ReadOnlySequence<byte>> ReadWholeChunked(int most)
+    {
+        _body ??= new PooledBuffer();
+        Unchunk(most + 1L - _body.Length);
+        if (!_chunks.IsOver)
+            return ReadWholeChunkedSlowly(most);
+        if (_body.Length > most)
+            RequestException.Throw(413, "The body is too large.");
+        return new ValueTask<ReadOnlySequence<byte>>(new ReadOnlySequence<byte>(_body.WrittenMemory));
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<ReadOnlySequence<byte>> ReadWholeChunkedSlowly(int most)
+    {
+        while (true)
+        {
+            if (_body!.Length > most)
+                RequestException.Throw(413, "The body is too large.");
+            if (_chunks.IsOver)
+                return new ReadOnlySequence<byte>(_body.WrittenMemory);
+            await ReadMore().ConfigureAwait(false);
+            Unchunk(most + 1L - _body.Length);
+        }
+    }
+
+    private void Unchunk(long room)
+    {
+        while (!_buffer.IsEmpty && !_chunks.IsOver)
+        {
+            ReadOnlySpan<byte> piece = _buffer.FirstSpan;
+            int before = _body!.Length;
+            int used = _chunks.Read(piece, _body, room);
+            room -= _body.Length - before;
+            _buffer = _buffer.Slice(used);
+            if (used < piece.Length)
+                return; // no more room, or over
+        }
+    }
+
+    public override ValueTask<ReadOnlySequence<byte>> ReadAsync()
+    {
+        const int Piece = 64 * 1024;
+        if (_isChunked)
+        {
+            _body ??= new PooledBuffer();
+            _body.Clear();
+            Unchunk(Piece);
+            return _body.Length > 0 || _chunks.IsOver ? new ValueTask<ReadOnlySequence<byte>>(new ReadOnlySequence<byte>(_body.WrittenMemory)) : ReadSlowly();
+        }
+
+        TakeHeld();
+        if (_bodyLeft == 0)
+            return default;
+        if (_buffer.IsEmpty)
+            return ReadSlowly();
+        _held = Math.Min(_buffer.Length, _bodyLeft);
+        return new ValueTask<ReadOnlySequence<byte>>(_buffer.Slice(0, _held));
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<ReadOnlySequence<byte>> ReadSlowly()
+    {
+        await ReadMore().ConfigureAwait(false);
+        return await ReadAsync().ConfigureAwait(false);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask ReadMore()
+    {
+        if (_awaitsContinue && _stage == Stage.Nothing)
+        {
+            _awaitsContinue = false;
+            Write("HTTP/1.1 100 Continue\r\n\r\n"u8);
+        }
+
+        if (_unflushed && !await Flush().ConfigureAwait(false))
+            throw new IOException("The client is gone.");
+        input.AdvanceTo(_buffer.Start, _buffer.End);
+        long had = _buffer.Length;
+        _buffer = default;
+        ValueTask<ReadResult> reading = input.ReadAsync();
+        if (!reading.IsCompleted)
+            watch.Waits(ConnectionWatch.For.Body);
+        ReadResult read = await reading.ConfigureAwait(false);
+        _buffer = read.Buffer;
+        watch.Received(_buffer.Length - had);
+        if (read.IsCanceled || (read.IsCompleted && _buffer.Length <= had))
+        {
+            _keepsAlive = false;
+            throw new IOException("The body ended before its end.");
+        }
+    }
+
+    // ---- The response ---------------------------------------------------------------------------------------
+
+    public override void AddHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    {
+        PooledBuffer fields = _fields ??= new PooledBuffer();
+        fields.Write(name);
+        fields.Write(": "u8);
+        fields.Write(value);
+        fields.Write("\r\n"u8);
+    }
+
+    public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    {
+        bool inOne = body.Length <= 16 * 1024 && Verb != Verb.Head;
+        Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0) + (inOne ? body.Length : 0));
+        int at = WriteHead(span, contentType, body.Length);
+        if (inOne)
+        {
+            body.CopyTo(span[at..]);
+            at += body.Length;
+        }
+
+        output.Advance(at);
+        if (!inOne && Verb != Verb.Head)
+            WriteLarge(body);
+        _stage = Stage.Whole;
+        _unflushed = true;
+    }
+
+    private const int MostHead = 320;
+
+    /// <summary>The head of a response. A length of -1: it comes in chunks, or lasts as long as the connection for a client that knows none.</summary>
+    private int WriteHead(Span<byte> span, ReadOnlySpan<byte> contentType, long length)
+    {
+        Clock.Stamp now = Clock.Now;
+        int at;
+        if (Status == 200)
+        {
+            now.Ok.CopyTo(span);
+            at = now.Ok.Length;
+        }
+        else
+        {
+            at = Put(span, 0, "HTTP/1.1 "u8);
+            Utf8Formatter.TryFormat(Status, span[at..], out int digits);
+            at += digits;
+            span[at++] = (byte)' ';
+            at = Put(span, at, Reasons.Of(Status));
+            at = Put(span, at, "\r\nDate: "u8);
+            at = Put(span, at, now.Date);
+            at = Put(span, at, "\r\n"u8);
+        }
+
+        if (!contentType.IsEmpty)
+        {
+            at = Put(span, at, "Content-Type: "u8);
+            at = Put(span, at, contentType);
+            at = Put(span, at, "\r\n"u8);
+        }
+
+        if (_fields is { Length: > 0 } fields)
+        {
+            at = Put(span, at, fields.Written);
+            fields.Release();
+        }
+
+        if (length >= 0)
+        {
+            if (Status is not (204 or 304))
+            {
+                at = Put(span, at, "Content-Length: "u8);
+                Utf8Formatter.TryFormat(length, span[at..], out int digits);
+                at += digits;
+                at = Put(span, at, "\r\n"u8);
+            }
+        }
+        else if (_isOld)
+        {
+            _keepsAlive = false;
+        }
+        else
+        {
+            at = Put(span, at, "Transfer-Encoding: chunked\r\n"u8);
+        }
+
+        if (!_keepsAlive || watch.IsStopping)
+        {
+            _keepsAlive = false;
+            at = Put(span, at, "Connection: close\r\n"u8);
+        }
+        else if (_isOld)
+        {
+            at = Put(span, at, "Connection: keep-alive\r\n"u8);
+        }
+
+        return Put(span, at, "\r\n"u8);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Put(Span<byte> span, int at, ReadOnlySpan<byte> text)
+    {
+        text.CopyTo(span[at..]);
+        return at + text.Length;
+    }
+
+    private void WriteLarge(ReadOnlySpan<byte> bytes)
+    {
+        if (output is IWritesWhole whole)
+            whole.WriteWhole(bytes);
+        else
+            output.Write(bytes);
+    }
+
+    private void Write(ReadOnlySpan<byte> bytes)
+    {
+        output.Write(bytes);
+        _unflushed = true;
+    }
+
+    public override void Start(ReadOnlySpan<byte> contentType, long length)
+    {
+        Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0));
+        output.Advance(WriteHead(span, contentType, length));
+        _toWrite = length;
+        _stage = length < 0 && !_isOld ? Stage.StartedInChunks : Stage.Started;
+        _unflushed = true;
+    }
+
+    public override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
+    {
+        if (piece.IsEmpty || Verb == Verb.Head)
+            return default;
+        if (_stage == Stage.StartedInChunks)
+        {
+            Span<byte> size = output.GetSpan(20);
+            Utf8Formatter.TryFormat(piece.Length, size, out int digits, 'X');
+            "\r\n"u8.CopyTo(size[digits..]);
+            output.Advance(digits + 2);
+        }
+        else if (_toWrite >= 0 && (_toWrite -= piece.Length) < 0)
+        {
+            throw new InvalidOperationException("The response is longer than was told.");
+        }
+
+        foreach (ReadOnlyMemory<byte> one in piece)
+        {
+            if (one.Length >= 4096)
+                WriteLarge(one.Span);
+            else
+                output.Write(one.Span);
+        }
+
+        if (_stage == Stage.StartedInChunks)
+            output.Write("\r\n"u8);
+        _unflushed = true;
+        return output.UnflushedBytes < 32 * 1024 ? default : FlushOrThrow();
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask FlushOrThrow()
+    {
+        if (!await Flush().ConfigureAwait(false))
+            throw new IOException("The client is gone.");
+    }
+
+    /// <summary>False once the client is gone.</summary>
+    private ValueTask<bool> Flush()
+    {
+        _unflushed = false;
+        ValueTask<FlushResult> flushing = output.FlushAsync();
+        return flushing.IsCompletedSuccessfully ? new ValueTask<bool>(!flushing.Result.IsCompleted) : FlushSlowly(flushing);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing)
+    {
+        watch.Waits(ConnectionWatch.For.Room);
+        FlushResult flushed = await flushing.ConfigureAwait(false);
+        watch.Waits(ConnectionWatch.For.Nothing);
+        return !flushed.IsCompleted;
+    }
+
+    /// <summary>What is no request, or cannot be served: the client is told, and the connection ends.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask Refuse(int status)
+    {
+        if (_stage is not Stage.Nothing and not Stage.Whole)
+            return; // the response had begun: only the end of the connection says that it is not whole
+        _keepsAlive = false;
+        Head ??= Head.Rent();
+        _fields?.Release();
+        if (Verb == Verb.Head)
+            Verb = Verb.Get;
+        Status = status;
+        Respond(default, default(ReadOnlySpan<byte>));
+        await output.FlushAsync().ConfigureAwait(false);
+    }
+
+    // ---- WebSockets -----------------------------------------------------------------------------------------
+
+    public override WebSocketLink? AcceptWebSocket()
+    {
+        if (Verb != Verb.Get || _isOld || _isChunked || _length > 0 || _stage != Stage.Nothing
+            || !TryGetHeader("upgrade"u8, out ReadOnlySpan<byte> upgrade) || !Grammar.Has(upgrade, "websocket"u8)
+            || !TryGetHeader("connection"u8, out ReadOnlySpan<byte> connection) || !Grammar.Has(connection, "upgrade"u8)
+            || !TryGetHeader("sec-websocket-key"u8, out ReadOnlySpan<byte> key) || !WebSocketLink.IsKey(key))
+        {
+            return null;
+        }
+
+        if (!TryGetHeader("sec-websocket-version"u8, out ReadOnlySpan<byte> version) || !version.SequenceEqual("13"u8))
+        {
+            AddHeader("sec-websocket-version"u8, "13"u8);
+            Respond(426);
+            return null;
+        }
+
+        Span<byte> span = output.GetSpan(192);
+        int at = Put(span, 0, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "u8);
+        at += WebSocketLink.WriteAccept(key, span[at..]);
+        output.Advance(Put(span, at, "\r\n\r\n"u8));
+        _stage = Stage.Upgraded;
+        ReturnHead(); // a connection of WebSockets lasts: it holds nothing of the request that began it
+        return new WebSocketLink(input, output, _buffer, watch);
+    }
+}

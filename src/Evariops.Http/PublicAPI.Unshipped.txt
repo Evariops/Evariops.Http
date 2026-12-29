@@ -1,0 +1,64 @@
+#nullable enable
+Evariops.Http.Exchange
+Evariops.Http.Exchange.GetHeader(int index, out System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> void
+Evariops.Http.Exchange.HeaderCount.get -> int
+Evariops.Http.Exchange.Path.get -> System.ReadOnlySpan<byte>
+Evariops.Http.Exchange.Query.get -> System.ReadOnlySpan<byte>
+Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, in System.Buffers.ReadOnlySequence<byte> body) -> void
+Evariops.Http.Exchange.Respond(int status) -> void
+Evariops.Http.Exchange.RespondCompressed(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
+Evariops.Http.Exchange.RespondNumber(long value) -> void
+Evariops.Http.Exchange.Rest.get -> System.ReadOnlySpan<byte>
+Evariops.Http.Exchange.Status.get -> int
+Evariops.Http.Exchange.Status.set -> void
+Evariops.Http.Exchange.TryGetHeader(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
+Evariops.Http.Exchange.TryGetQuery(System.ReadOnlySpan<byte> name, out long value) -> bool
+Evariops.Http.Exchange.Verb.get -> Evariops.Http.Verb
+Evariops.Http.Files.StaticFiles
+Evariops.Http.Handler
+Evariops.Http.Hosting.ConnectionWatch
+Evariops.Http.Hosting.ConnectionWatch.ConnectionWatch(System.IO.Pipelines.PipeReader! received, System.Threading.CancellationToken stopping) -> void
+Evariops.Http.Hosting.ConnectionWatch.Look() -> void
+Evariops.Http.Hosting.HttpEngine
+Evariops.Http.RequestException
+Evariops.Http.RequestException.RequestException(int status, string! reason) -> void
+Evariops.Http.RequestException.Status.get -> int
+Evariops.Http.Router
+Evariops.Http.Router.Map(Evariops.Http.Verb verb, string! path, Evariops.Http.Handler! handler) -> Evariops.Http.Router!
+Evariops.Http.Router.Router() -> void
+Evariops.Http.Tls.TlsContext
+Evariops.Http.Tls.TlsContext.TlsContext(string! certificate, string! key, bool offersHttp2) -> void
+Evariops.Http.Verb
+Evariops.Http.Verb.Connect = 8 -> Evariops.Http.Verb
+Evariops.Http.Verb.Delete = 5 -> Evariops.Http.Verb
+Evariops.Http.Verb.Get = 1 -> Evariops.Http.Verb
+Evariops.Http.Verb.Head = 2 -> Evariops.Http.Verb
+Evariops.Http.Verb.Options = 6 -> Evariops.Http.Verb
+Evariops.Http.Verb.Other = 0 -> Evariops.Http.Verb
+Evariops.Http.Verb.Patch = 7 -> Evariops.Http.Verb
+Evariops.Http.Verb.Post = 3 -> Evariops.Http.Verb
+Evariops.Http.Verb.Put = 4 -> Evariops.Http.Verb
+Evariops.Http.Verb.Trace = 9 -> Evariops.Http.Verb
+Evariops.Http.WebSockets.MessageKind
+Evariops.Http.WebSockets.MessageKind.Binary = 2 -> Evariops.Http.WebSockets.MessageKind
+Evariops.Http.WebSockets.MessageKind.Text = 1 -> Evariops.Http.WebSockets.MessageKind
+Evariops.Http.WebSockets.WebSocketLink
+Evariops.Http.WebSockets.WebSocketLink.Dispose() -> void
+Evariops.Http.WebSockets.WebSocketLink.TryRead(out Evariops.Http.WebSockets.MessageKind kind, out System.ReadOnlySpan<byte> message) -> bool
+Evariops.Http.WebSockets.WebSocketLink.WaitAsync() -> System.Threading.Tasks.ValueTask<bool>
+Evariops.Http.WebSockets.WebSocketLink.Write(Evariops.Http.WebSockets.MessageKind kind, System.ReadOnlySpan<byte> message) -> void
+abstract Evariops.Http.Exchange.AddHeader(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
+abstract Evariops.Http.Exchange.ContentLength.get -> long?
+abstract Evariops.Http.Exchange.HasStarted.get -> bool
+abstract Evariops.Http.Exchange.ReadAsync() -> System.Threading.Tasks.ValueTask<System.Buffers.ReadOnlySequence<byte>>
+abstract Evariops.Http.Exchange.ReadWholeAsync(int most) -> System.Threading.Tasks.ValueTask<System.Buffers.ReadOnlySequence<byte>>
+abstract Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
+abstract Evariops.Http.Exchange.Start(System.ReadOnlySpan<byte> contentType, long length) -> void
+abstract Evariops.Http.Exchange.WriteAsync(System.Buffers.ReadOnlySequence<byte> piece) -> System.Threading.Tasks.ValueTask
+abstract Evariops.Http.Hosting.ConnectionWatch.Abort(string! reason) -> void
+static Evariops.Http.Files.StaticFiles.Of(string! directory) -> Evariops.Http.Handler!
+static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, Evariops.Http.Tls.TlsContext! tls) -> System.Threading.Tasks.Task!
+static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
+virtual Evariops.Http.Exchange.AcceptWebSocket() -> Evariops.Http.WebSockets.WebSocketLink?
+virtual Evariops.Http.Exchange.RespondWith(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
+virtual Evariops.Http.Handler.Invoke(Evariops.Http.Exchange! exchange) -> System.Threading.Tasks.ValueTask

@@ -1,0 +1,83 @@
+using System.IO.Pipelines;
+using Evariops.Http.Http1;
+using Evariops.Http.Http2;
+using Evariops.Http.Protocol;
+using Evariops.Http.Tls;
+
+namespace Evariops.Http.Hosting;
+
+/// <summary>
+/// HTTP/1.1, HTTP/2 and WebSockets over the bytes of a connection, wherever they come from. The host listens, accepts, counts its connections and
+/// ends them; this serves each of them until it is over.
+/// </summary>
+public static class HttpEngine
+{
+    private static readonly TimeSpan s_forHandshake = TimeSpan.FromSeconds(10); // as Kestrel
+
+    static HttpEngine() => Clock.Start();
+
+    /// <summary>Serves a connection in clear, until it is over.</summary>
+    /// <param name="transport">The bytes of the connection. The host ends it once this has.</param>
+    /// <param name="router">What serves its requests.</param>
+    /// <param name="watch">The watch of this connection.</param>
+    /// <param name="isHttp2">Whether the client speaks HTTP/2 from its first byte on, rather than HTTP/1.1.</param>
+    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, bool isHttp2)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(router);
+        ArgumentNullException.ThrowIfNull(watch);
+        return Serve(transport, router, watch, isHttp2);
+    }
+
+    /// <summary>Serves a connection over TLS, until it is over. The client and the server agree on the version of HTTP.</summary>
+    /// <param name="transport">The bytes of the connection. The host ends it once this has.</param>
+    /// <param name="router">What serves its requests.</param>
+    /// <param name="watch">The watch of this connection.</param>
+    /// <param name="tls">The certificate, and what is offered to the client.</param>
+    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsContext tls)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(router);
+        ArgumentNullException.ThrowIfNull(watch);
+        ArgumentNullException.ThrowIfNull(tls);
+        return ServeTls(transport, router, watch, tls);
+    }
+
+    private static async Task ServeTls(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsContext context)
+    {
+        using var late = new CancellationTokenSource(s_forHandshake);
+        TlsPipe? tls;
+        await using (late.Token.UnsafeRegister(static w => ((ConnectionWatch)w!).Abort("The TLS handshake took too long."), watch))
+        {
+            try
+            {
+                tls = await TlsPipe.AcceptAsync(transport, context).ConfigureAwait(false);
+            }
+            catch (Exception e) when (IsEnd(e))
+            {
+                return;
+            }
+        }
+
+        if (tls is null)
+            return;
+        try
+        {
+            await Serve(tls, router, watch, tls.IsHttp2).ConfigureAwait(false);
+        }
+        finally
+        {
+            await tls.EndAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static Task Serve(IDuplexPipe transport, Router router, ConnectionWatch watch, bool isHttp2)
+    {
+        PipeReader input = transport.Input;
+        PipeWriter output = transport.Output;
+        return isHttp2 ? new Http2Connection(input, output, router, watch).RunAsync() : new Http1Connection(input, output, router, watch).RunAsync();
+    }
+
+    /// <summary>The client is gone: that is how most connections end.</summary>
+    internal static bool IsEnd(Exception e) => e is IOException or OperationCanceledException;
+}

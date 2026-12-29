@@ -1,0 +1,64 @@
+namespace Evariops.Http;
+
+/// <summary>
+/// Routes by the first segment of the path. One that ends with a slash serves whatever follows (<see cref="Exchange.Rest"/>), any other one the
+/// path itself.
+/// </summary>
+public sealed class Router
+{
+    private sealed record Route(byte[] Path, Verb Verb, Handler Handler);
+
+    private readonly Route[][] _places = [.. Enumerable.Repeat<Route[]>([], 64)];
+
+    /// <summary>Adds a route.</summary>
+    /// <param name="verb">The method it serves. One of GET serves HEAD too.</param>
+    /// <param name="path">The path it serves, or what the path starts with when this ends with a slash.</param>
+    /// <param name="handler">What serves it.</param>
+    /// <returns>This router.</returns>
+    public Router Map(Verb verb, string path, Handler handler)
+    {
+        byte[] bytes = System.Text.Encoding.ASCII.GetBytes(path);
+        int place = PlaceOf(FirstSegment(bytes));
+        _places[place] = [.. _places[place], new Route(bytes, verb, handler)];
+        return this;
+    }
+
+    private static ReadOnlySpan<byte> FirstSegment(ReadOnlySpan<byte> path)
+    {
+        int end = path.Length > 1 ? path[1..].IndexOf((byte)'/') : -1;
+        return end < 0 ? path : path[..(end + 1)];
+    }
+
+    private static int PlaceOf(ReadOnlySpan<byte> segment) => (segment.Length * 7 + segment[^1] * 3 + segment[segment.Length / 2]) & 63;
+
+    internal ValueTask Serve(Exchange exchange)
+    {
+        ReadOnlySpan<byte> path = exchange.Path;
+        bool isPathKnown = false;
+        foreach (Route route in _places[PlaceOf(FirstSegment(path))])
+        {
+            ReadOnlySpan<byte> known = route.Path;
+            if (known[^1] == '/' && known.Length > 1 ? !path.StartsWith(known) : !path.SequenceEqual(known))
+                continue;
+            isPathKnown = true;
+            if (route.Verb != exchange.Verb && !(exchange.Verb == Verb.Head && route.Verb == Verb.Get))
+                continue;
+            exchange.RestAt = known.Length;
+            return route.Handler(exchange);
+        }
+
+        if (path.Contains((byte)'%') && TryServeUnescaped(exchange, path))
+            return default;
+        exchange.Respond(isPathKnown ? 405 : 404);
+        return default;
+    }
+
+    /// <summary>A path with escapes names no route here but as it is written: refused like one that is not known.</summary>
+    private static bool TryServeUnescaped(Exchange exchange, ReadOnlySpan<byte> path)
+    {
+        if (Exchange.TryUnescape(path, new byte[path.Length], out _))
+            return false;
+        exchange.Respond(400);
+        return true;
+    }
+}

@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>A small and fast HTTP server engine for .NET: HTTP/1.1, HTTP/2, WebSockets and TLS over any connection, with static files and compression.</Description>
+    <PackageTags>http;http2;websocket;tls;server;performance;linux</PackageTags>
+  </PropertyGroup>
+
+  <!-- TLS is the system's OpenSSL, and the cache of files asks the kernel (statx) -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <!-- No reference to ASP.NET Core here: a host does that (Evariops.Http.Kestrel) -->
+  <ItemGroup>
+    <PackageReference Include="ManagedCompressions.Brotli" />
+    <PackageReference Include="ManagedCompressions.Zlib" />
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Evariops.Http.Tests" />
+  </ItemGroup>
+
+</Project>

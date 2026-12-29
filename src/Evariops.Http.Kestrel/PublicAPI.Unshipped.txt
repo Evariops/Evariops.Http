@@ -1,0 +1,3 @@
+#nullable enable
+Microsoft.AspNetCore.Hosting.EngineListenOptionsExtensions
+static Microsoft.AspNetCore.Hosting.EngineListenOptionsExtensions.UseEngine(this Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions! endpoint, Evariops.Http.Router! router, Evariops.Http.Tls.TlsContext? tls = null) -> void

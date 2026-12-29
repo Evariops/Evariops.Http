@@ -1,0 +1,186 @@
+using System.Buffers;
+using System.Buffers.Text;
+using Evariops.Http.Compression;
+using Evariops.Http.Protocol;
+using Evariops.Http.WebSockets;
+
+namespace Evariops.Http;
+
+/// <summary>A request and its response, the same to a handler whatever the version of HTTP. It is the handler's until what it returned has ended.</summary>
+public abstract class Exchange
+{
+    private protected Head Head = null!;
+    private int _target, _pathLength, _queryLength; // of the target, in the head
+
+    private protected Exchange()
+    {
+    }
+
+    /// <summary>The method of the request.</summary>
+    public Verb Verb { get; private protected set; }
+
+    /// <summary>The path as it was sent, escapes included.</summary>
+    public ReadOnlySpan<byte> Path => Head.Bytes.AsSpan(_target, _pathLength);
+
+    /// <summary>What follows the question mark.</summary>
+    public ReadOnlySpan<byte> Query => _queryLength == 0 ? default : Head.Bytes.AsSpan(_target + _pathLength + 1, _queryLength);
+
+    /// <summary>What the route left of the path to its handler.</summary>
+    public ReadOnlySpan<byte> Rest => Path[RestAt..];
+
+    internal int RestAt;
+
+    private protected void SetTarget(int at, int length)
+    {
+        ReadOnlySpan<byte> target = Head.Bytes.AsSpan(at, length);
+        int question = target.IndexOf((byte)'?');
+        _target = at;
+        _pathLength = question < 0 ? length : question;
+        _queryLength = question < 0 ? 0 : length - question - 1;
+    }
+
+    /// <summary>The first field of the request that has this name, whatever its case.</summary>
+    public bool TryGetHeader(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => Head.TryGet(name, out value);
+
+    /// <summary>How many fields the head of the request has.</summary>
+    public int HeaderCount => Head.Count;
+
+    /// <summary>A field of the request, by its place among them.</summary>
+    public void GetHeader(int index, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        name = Head.NameOf(Head.Fields[index]);
+        value = Head.ValueOf(Head.Fields[index]);
+    }
+
+    /// <summary>A number of the query. The last one of that name counts.</summary>
+    public bool TryGetQuery(ReadOnlySpan<byte> name, out long value)
+    {
+        ReadOnlySpan<byte> query = Query;
+        bool found = false;
+        value = 0;
+        while (!query.IsEmpty)
+        {
+            int end = query.IndexOf((byte)'&');
+            ReadOnlySpan<byte> pair = end < 0 ? query : query[..end];
+            query = end < 0 ? default : query[(end + 1)..];
+            if (pair.Length <= name.Length || pair[name.Length] != '=' || !pair.StartsWith(name))
+                continue;
+            ReadOnlySpan<byte> text = pair[(name.Length + 1)..];
+            if (text.Contains((byte)'%'))
+                text = Unescape(text);
+            if (!Utf8Parser.TryParse(text, out value, out int used) || used != text.Length)
+                return false;
+            found = true;
+        }
+
+        return found;
+    }
+
+    private static ReadOnlySpan<byte> Unescape(ReadOnlySpan<byte> text)
+    {
+        var into = new byte[text.Length];
+        return TryUnescape(text, into, out int length) ? into.AsSpan(0, length) : default;
+    }
+
+    /// <summary>False for a percent sign that no two hexadecimal digits follow.</summary>
+    internal static bool TryUnescape(ReadOnlySpan<byte> text, Span<byte> into, out int length)
+    {
+        length = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            byte c = text[i];
+            if (c == '%')
+            {
+                if (i + 2 >= text.Length || !char.IsAsciiHexDigit((char)text[i + 1]) || !char.IsAsciiHexDigit((char)text[i + 2]))
+                    return false;
+                c = (byte)((Convert.FromHexString([(char)text[i + 1], (char)text[i + 2]]))[0]);
+                i += 2;
+            }
+
+            into[length++] = c;
+        }
+
+        return true;
+    }
+
+    // ---- The body of the request ----------------------------------------------------------------------------
+
+    /// <summary>The length the client gave to the body, or null: it did not say.</summary>
+    public abstract long? ContentLength { get; }
+
+    /// <summary>The whole body, once it has come: it stays as it is until the exchange ends. One longer than <paramref name="most"/> bytes is refused.</summary>
+    public abstract ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most);
+
+    /// <summary>What has come of the body since the last call, which it takes the place of. Empty: the body is over.</summary>
+    public abstract ValueTask<ReadOnlySequence<byte>> ReadAsync();
+
+    // ---- The response ---------------------------------------------------------------------------------------
+
+    /// <summary>The status of the response, 200 unless it is told another.</summary>
+    public int Status { get; set; } = 200;
+
+    /// <summary>One more field, named in lower case.</summary>
+    public abstract void AddHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value);
+
+    /// <summary>The whole response.</summary>
+    public abstract void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body);
+
+    /// <summary>The same, of a body in several pieces.</summary>
+    public void Respond(ReadOnlySpan<byte> contentType, in ReadOnlySequence<byte> body)
+    {
+        if (body.IsSingleSegment)
+        {
+            Respond(contentType, body.FirstSpan);
+            return;
+        }
+
+        int length = checked((int)body.Length);
+        byte[] whole = ArrayPool<byte>.Shared.Rent(length);
+        body.CopyTo(whole);
+        Respond(contentType, whole.AsSpan(0, length));
+        ArrayPool<byte>.Shared.Return(whole);
+    }
+
+    /// <summary>The same, from memory that nobody changes any more: it may be read after this returns.</summary>
+    public virtual void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body) => Respond(contentType, body.Span);
+
+    /// <summary>The whole response, compressed for a client that accepts it.</summary>
+    public void RespondCompressed(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    {
+        TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted);
+        ResponseCompression.Respond(this, contentType, body, accepted);
+    }
+
+    /// <summary>Starts a response whose body is written piece by piece. A <paramref name="length"/> of -1: it is not known.</summary>
+    public abstract void Start(ReadOnlySpan<byte> contentType, long length);
+
+    /// <summary>A piece of the body. Over once the connection has room for the next.</summary>
+    public abstract ValueTask WriteAsync(ReadOnlySequence<byte> piece);
+
+    /// <summary>Whether a response was given or started.</summary>
+    public abstract bool HasStarted { get; }
+
+    /// <summary>A response without a body.</summary>
+    public void Respond(int status)
+    {
+        Status = status;
+        Respond(default, default(ReadOnlySpan<byte>));
+    }
+
+    /// <summary>A number as text.</summary>
+    public void RespondNumber(long value)
+    {
+        Span<byte> text = stackalloc byte[20];
+        Utf8Formatter.TryFormat(value, text, out int length);
+        Respond("text/plain"u8, text[..length]);
+    }
+
+    /// <summary>The connection as one of WebSockets, once the client has asked for it; null when it has not.</summary>
+    public virtual WebSocketLink? AcceptWebSocket() => null;
+
+    private protected void ResetRequest()
+    {
+        Status = 200;
+        RestAt = 0;
+    }
+}

@@ -1,0 +1,177 @@
+using Evariops.Http.Protocol;
+
+namespace Evariops.Http.Http2;
+
+/// <summary>
+/// The headers of a connection's responses. Its table holds the date and the types of what is served, told once, then named by one byte; the
+/// client's decoder does the same as this counts.
+/// </summary>
+internal sealed class HpackEncoder
+{
+    private const int TableSize = 4096, Overhead = 32, MostTypes = 8;
+    private const int ContentLength = 28, ContentType = 31, Date = 33, StaticEntries = 61;
+
+    private struct Known
+    {
+        public byte[] Value;
+        public int Number;
+    }
+
+    private readonly int[] _sizes = new int[TableSize / Overhead]; // of the entries in the table, by number
+    private int _added, _oldest, _size;                            // entries are numbered from 0 as they are added
+    private long _dateOf = -1;
+    private int _date;
+    private readonly Known[] _types = new Known[MostTypes];
+    private int _typeCount;
+    private bool _isOff, _tellsSize;
+
+    /// <summary>The client's table is smaller than usual: nothing is put into it.</summary>
+    public void SetClientTable(uint size)
+    {
+        if (size >= TableSize || _isOff)
+            return;
+        _isOff = _tellsSize = true;
+        _oldest = _added; // the client drops them all
+        _size = 0;
+        _dateOf = -1;
+    }
+
+    /// <summary>The bytes this takes at most, with a type of <paramref name="contentType"/> bytes.</summary>
+    public static int MostBytes(int contentType) => 96 + contentType;
+
+    public int Write(Span<byte> span, int status, ReadOnlySpan<byte> contentType, long length)
+    {
+        int at = 0;
+        if (_tellsSize)
+        {
+            _tellsSize = false;
+            span[at++] = 0x20;
+        }
+
+        if (status == 200)
+        {
+            span[at++] = 0x88;
+        }
+        else
+        {
+            span[at++] = 0x08;
+            span[at++] = 3;
+            span[at++] = (byte)('0' + status / 100);
+            span[at++] = (byte)('0' + status / 10 % 10);
+            span[at++] = (byte)('0' + status % 10);
+        }
+
+        Clock.Stamp now = Clock.Now;
+        if (_dateOf == now.Number && _date >= _oldest)
+        {
+            at = WriteIndex(span, at, _date);
+        }
+        else
+        {
+            at = WriteNew(span, at, Date, 4, now.Date, out _date);
+            _dateOf = _isOff ? -1 : now.Number;
+        }
+
+        if (!contentType.IsEmpty)
+            at = WriteType(span, at, contentType);
+        if (length >= 0)
+        {
+            span[at] = 0x0F;
+            span[at + 1] = ContentLength - 15;
+            System.Buffers.Text.Utf8Formatter.TryFormat(length, span[(at + 3)..], out int digits);
+            span[at + 2] = (byte)digits;
+            at += 3 + digits;
+        }
+
+        return at;
+    }
+
+    private int WriteType(Span<byte> span, int at, ReadOnlySpan<byte> contentType)
+    {
+        for (int i = 0; i < _typeCount; i++)
+        {
+            ref Known known = ref _types[i];
+            if (!contentType.SequenceEqual(known.Value))
+                continue;
+            return known.Number >= _oldest ? WriteIndex(span, at, known.Number) : WriteNew(span, at, ContentType, 12, contentType, out known.Number);
+        }
+
+        if (_isOff || _typeCount == MostTypes)
+        {
+            span[at] = 0x0F;
+            span[at + 1] = ContentType - 15;
+            at = WriteLength(span, at + 2, contentType.Length);
+            contentType.CopyTo(span[at..]);
+            return at + contentType.Length;
+        }
+
+        ref Known added = ref _types[_typeCount++];
+        added.Value = contentType.ToArray();
+        return WriteNew(span, at, ContentType, 12, contentType, out added.Number);
+    }
+
+    /// <summary>One more field, not kept.</summary>
+    public static int WriteField(Span<byte> span, ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    {
+        span[0] = 0;
+        int at = WriteLength(span, 1, name.Length);
+        name.CopyTo(span[at..]);
+        at = WriteLength(span, at + name.Length, value.Length);
+        value.CopyTo(span[at..]);
+        return at + value.Length;
+    }
+
+    private static int WriteLength(Span<byte> span, int at, int length)
+    {
+        if (length < 0x7F)
+        {
+            span[at] = (byte)length;
+            return at + 1;
+        }
+
+        span[at++] = 0x7F;
+        for (length -= 0x7F; length >= 0x80; length >>= 7)
+            span[at++] = (byte)(length | 0x80);
+        span[at] = (byte)length;
+        return at + 1;
+    }
+
+    private int WriteIndex(Span<byte> span, int at, int number)
+    {
+        int index = StaticEntries + (_added - number);
+        if (index < 0x7F)
+        {
+            span[at] = (byte)(0x80 | index);
+            return at + 1;
+        }
+
+        span[at] = 0xFF;
+        span[at + 1] = (byte)(index - 0x7F); // 61 + 128 entries at most: one byte
+        return at + 2;
+    }
+
+    private int WriteNew(Span<byte> span, int at, int nameIndex, int nameLength, ReadOnlySpan<byte> value, out int number)
+    {
+        number = -1;
+        if (_isOff)
+        {
+            span[at] = 0x0F;
+            span[at + 1] = (byte)(nameIndex - 15);
+            at = WriteLength(span, at + 2, value.Length);
+        }
+        else
+        {
+            span[at] = (byte)(0x40 | nameIndex);
+            at = WriteLength(span, at + 1, value.Length);
+            int size = nameLength + value.Length + Overhead;
+            while (_size + size > TableSize)
+                _size -= _sizes[_oldest++ % _sizes.Length];
+            number = _added++;
+            _sizes[number % _sizes.Length] = size;
+            _size += size;
+        }
+
+        value.CopyTo(span[at..]);
+        return at + value.Length;
+    }
+}
