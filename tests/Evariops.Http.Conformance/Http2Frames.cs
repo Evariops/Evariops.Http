@@ -111,7 +111,7 @@ public sealed class Http2Frames
         (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(frames);
         (byte _, byte _, int stream, byte[] payload) = Assert.Single(got, static f => f.Type == GoAway);
         Assert.True((0, error) == (stream, ErrorOf(payload)), $"{what}: {ErrorOf(payload)}");
-        Assert.True(connection.Served.IsCompleted);
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); // once what it had to say was taken
     }
 
     // ---- Errors of a stream ------------------------------------------------------------------------------------
@@ -212,6 +212,20 @@ public sealed class Http2Frames
         Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8], Assert.Single(Read(connection.TakeAnswer()), static f => f is { Type: Ping, Flags: Ack }).Payload);
         await connection.SendAsync(Frame(Ping, Ack, 0, new byte[8]));
         Assert.Empty(connection.TakeAnswer());
+    }
+
+    /// <summary>RFC 9110, 10.1.1: a client that asks whether to send its body is told to when the body is wanted, and not when it is not.</summary>
+    [Fact]
+    public async Task A_client_that_waits_to_send_is_told_to()
+    {
+        byte[] expects = Literal("expect", "100-continue");
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(Begins(1, EndHeaders, [.. Request("POST"), expects]), Begins(3, EndHeaders, [.. Request("POST", "/none"), expects]));
+        Assert.Equal([0x08, 3, (byte)'1', (byte)'0', (byte)'0'], Assert.Single(got, static f => f is { Type: Headers, Stream: 1 }).Payload);
+        Assert.Equal("404", Encoding.ASCII.GetString(Assert.Single(got, static f => f is { Type: Headers, Stream: 3 }).Payload, 2, 3));
+        await connection.SendAsync(Frame(Data, EndStream, 1, [1, 2, 3]));
+        got = Read(connection.TakeAnswer());
+        Assert.Equal(0x88, Assert.Single(got, static f => f is { Type: Headers, Stream: 1 }).Payload[0]);
+        Assert.Contains(got, static f => f is { Type: Data, Stream: 1, Payload: [(byte)'3'] });
     }
 
     /// <summary>5.1.2: as many as the server said, which its settings tell.</summary>

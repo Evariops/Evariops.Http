@@ -2,24 +2,12 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
 using Evariops.Http.Protocol;
-using Evariops.Http.WebSockets;
 
 namespace Evariops.Http.Http2;
 
 /// <summary>A request of HTTP/2 and its response. Everything here is done by whoever holds the connection (<see cref="Http2Connection.Enter"/>).</summary>
-internal sealed class Http2Stream(Http2Connection connection) : Exchange, IFieldSink
+internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 {
-    [Flags]
-    private enum Seen : byte
-    {
-        Method = 1,
-        Path = 2,
-        Scheme = 4,
-        Authority = 8,
-        Regular = 16,
-        Protocol = 32,
-    }
-
     private const int MostWaiting = 64 * 1024; // of what is written before its writer waits
 
     public int Id;
@@ -27,15 +15,9 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
     public long ReceiveWindow;
     public int Credit;             // received and read, not told to the client yet
     public int Uncredited;         // received, and not read
-    public bool RemoteEnded, IsAborted, IsQueued, IsKept, IsServed;
+    public bool IsAborted, IsQueued, IsKept, IsServed;
 
     // The request
-    private Seen _seen;
-    private bool _malformed, _isTrailer;
-    private bool _asksForSocket;   // an extended CONNECT (RFC 8441)
-    private Http2Pipe? _socket;    // that was accepted
-    private int _listSize, _path, _pathSize, _cookies;
-    private long _length;          // of the body, -1: not told
     private long _bodyReceived;
     private PooledBuffer _receiving = new(), _reading = new();
     private bool _wantsWhole;
@@ -51,9 +33,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
     public override bool HasStarted => _started;
 
-    public override long? ContentLength => _length >= 0 ? _length : RemoteEnded && _bodyReceived == 0 ? 0 : null;
-
-    public bool TooLarge { get; private set; }
+    public override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _bodyReceived == 0 ? 0 : null;
 
     /// <summary>Whether all that the response is made of has left: the stream is over.</summary>
     public bool IsSent => _ended && Waiting == 0;
@@ -62,7 +42,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
     public bool IsBodyLarge => _bodyReceived > 256 * 1024;
 
     /// <summary>For the rest of its body, or for room to send what is written. A WebSocket may say nothing for as long as it likes.</summary>
-    public bool WaitsForClient => (_readable.IsAwaited && _socket is null) || Waiting > 0;
+    public bool WaitsForClient => (_readable.IsAwaited && !IsSocket) || Waiting > 0;
 
     /// <summary>The seconds since all of its response left, while its client has not ended its side.</summary>
     public int Lingered;
@@ -74,17 +54,11 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         Id = id;
         SendWindow = sendWindow;
         ReceiveWindow = receiveWindow;
-        RemoteEnded = isEnded;
         Credit = Uncredited = 0;
         IsAborted = IsQueued = IsKept = IsServed = false;
-        Head = Head.Rent();
-        ResetRequest();
-        Verb = Verb.Other;
-        _seen = 0;
-        _malformed = _isTrailer = TooLarge = _wantsWhole = _asksForSocket = IsToldToStop = false;
+        BeginHead(isEnded);
+        _wantsWhole = _hasTold = false;
         Lingered = 0;
-        _listSize = _cookies = 0;
-        _length = -1;
         _bodyReceived = 0;
         _started = _ended = false;
         _toWrite = -1;
@@ -92,176 +66,14 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
     public void Release()
     {
-        Head?.Return();
-        Head = null!;
+        ReleaseHead();
         _receiving.Release();
         _reading.Release();
         GiveUpRest();
         _fields?.Release();
         _trailers?.Release();
-        _socket?.Release();
-        _socket = null;
         _lent = default;
     }
-
-    // ---- The head of the request ----------------------------------------------------------------------------
-
-    Head IFieldSink.Head => Head;
-
-    public void ExpectTrailers()
-    {
-        _isTrailer = true;
-        _listSize = 0;
-    }
-
-    public bool Counts(int length)
-    {
-        if ((_listSize += length + 32) <= Head.MostBytes)
-            return true;
-        TooLarge = true;
-        return _listSize <= Head.MostBytes * 4 ? false : throw new Http2Exception(Http2Error.EnhanceYourCalm, "The headers are too large.");
-    }
-
-    public void Add(FieldKind kind, int name, int nameLength, int value, int valueLength, bool isValueValid)
-    {
-        if (!isValueValid || (_isTrailer && kind is > FieldKind.Other and < FieldKind.ContentLength))
-        {
-            _malformed = true;
-            return;
-        }
-
-        if (kind is FieldKind.Other or FieldKind.Cookie)
-        {
-            _seen |= Seen.Regular;
-            if (_isTrailer)
-            {
-                Head.AddTrailer(name, nameLength, value, valueLength);
-                return;
-            }
-
-            if (kind == FieldKind.Cookie)
-                _cookies++;
-            if (Head.Count >= Head.MostFields)
-                TooLarge = true;
-            else
-                Head.Add(name, nameLength, value, valueLength);
-            return;
-        }
-
-        ReadOnlySpan<byte> text = Head.Bytes.AsSpan(value, valueLength);
-        switch (kind)
-        {
-            case FieldKind.Method:
-                Once(Seen.Method);
-                Verb = Verbs.Parse(text);
-                _malformed |= !Grammar.IsToken(text);
-                break;
-            case FieldKind.Path:
-                Once(Seen.Path);
-                _path = value;
-                _pathSize = valueLength;
-                break;
-            case FieldKind.Scheme:
-                Once(Seen.Scheme);
-                _malformed |= valueLength == 0;
-                break;
-            case FieldKind.Authority:
-                Once(Seen.Authority);
-                _malformed |= !Grammar.IsAuthority(text);
-                SetAuthority(value, valueLength);
-                break;
-            case FieldKind.Protocol:
-                Once(Seen.Protocol);
-                _asksForSocket = text.SequenceEqual("websocket"u8);
-                break;
-            case FieldKind.ContentLength:
-                _seen |= Seen.Regular;
-                _malformed |= _isTrailer || !Grammar.TryParseLength(text, out long length) || (_length >= 0 && _length != length);
-                if (!_malformed)
-                {
-                    Grammar.TryParseLength(text, out _length);
-                    Head.Add(name, nameLength, value, valueLength);
-                }
-
-                break;
-            case FieldKind.Te when text.SequenceEqual("trailers"u8):
-                _seen |= Seen.Regular;
-                break;
-            default:
-                _malformed = true;
-                break;
-        }
-    }
-
-    private void Once(Seen what)
-    {
-        _malformed |= (_seen & (what | Seen.Regular)) != 0;
-        _seen |= what;
-    }
-
-    /// <summary>Whether what came is a request (RFC 9113, 8.3).</summary>
-    public bool IsValid()
-    {
-        if (_malformed)
-            return false;
-        if (_isTrailer)
-            return true;
-        const Seen Needed = Seen.Method | Seen.Path | Seen.Scheme;
-        if ((_seen & Needed) != Needed || (RemoteEnded && _length > 0))
-            return false;
-        if ((_seen & Seen.Protocol) != 0)
-        {
-            if (Verb != Verb.Connect || (_seen & Seen.Authority) == 0)
-                return false;
-            if (_asksForSocket)
-                Verb = Verb.Get; // that of the same request over HTTP/1.1
-        }
-
-        ReadOnlySpan<byte> target = Head.Bytes.AsSpan(_path, _pathSize);
-        if (_pathSize == 0 || !Grammar.IsTarget(target) || (target[0] != '/' && !(Verb == Verb.Options && _pathSize == 1 && target[0] == '*')))
-            return false;
-        SetTarget(_path, _pathSize);
-        if (_cookies > 1)
-            JoinCookies();
-        return true;
-    }
-
-    /// <summary>A client may cut its cookies into several fields, to compress each by itself; to a handler, they are one (RFC 9113, 8.2.3).</summary>
-    private void JoinCookies()
-    {
-        Head head = Head;
-        int start = head.Used, first = -1, count = 0;
-        for (int i = 0; i < head.Count; i++)
-        {
-            Head.Field field = head.Fields[i];
-            if (!head.NameOf(field).SequenceEqual("cookie"u8))
-            {
-                head.Fields[count++] = field;
-                continue;
-            }
-
-            head.Ensure(head.Used + 2 + field.ValueLength);
-            if (first < 0)
-            {
-                first = count++; // in the place of the first
-                head.Fields[first] = field;
-            }
-            else
-            {
-                "; "u8.CopyTo(head.Bytes.AsSpan(head.Used));
-                head.Used += 2;
-            }
-
-            head.Bytes.AsSpan(field.Value, field.ValueLength).CopyTo(head.Bytes.AsSpan(head.Used));
-            head.Used += field.ValueLength;
-        }
-
-        head.Count = count;
-        head.Fields[first].Value = start;
-        head.Fields[first].ValueLength = head.Used - start;
-    }
-
-    public bool IsTargetTooLong => _pathSize > Head.MostTarget;
 
     // ---- The body of the request ----------------------------------------------------------------------------
 
@@ -269,7 +81,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
     public bool Receive(ReadOnlySpan<byte> data, bool isLast)
     {
         _bodyReceived += data.Length;
-        if (_length >= 0 && (_bodyReceived > _length || (isLast && _bodyReceived != _length)))
+        if (Length >= 0 && (_bodyReceived > Length || (isLast && _bodyReceived != Length)))
             return false;
         if (IsServed)
         {
@@ -293,7 +105,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
     public override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
     {
-        if (_length > most)
+        if (Length > most)
             RequestException.Throw(413, "The body is too large.");
         if (RemoteEnded && _receiving.Length == 0)
             return default;
@@ -311,7 +123,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
             _most = most;
             connection.Read(this, Uncredited);
             if (!RemoteEnded && _receiving.Length <= most)
-                waiting = Wait(_readable);
+                waiting = WaitForBody();
         }
         finally
         {
@@ -343,7 +155,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
                 if (RemoteEnded || IsToldToStop)
                     return default;
-                waiting = Wait(_readable);
+                waiting = WaitForBody();
             }
             finally
             {
@@ -354,40 +166,20 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
         }
     }
 
-    /// <summary>Whether the WebSocket is to end, for the server stops: its reads give nothing more.</summary>
-    public bool IsToldToStop { get; private set; }
+    private protected override void WakeReader() => _readable.Set();
 
-    /// <summary>The server stops. A request is answered; a WebSocket would last.</summary>
-    public void TellStop()
+    private protected override Exception TooMuch() => new Http2Exception(Http2Error.EnhanceYourCalm, "The headers are too large.");
+
+    private bool _hasTold;
+
+    /// <summary>The body is waited for: a client that asked whether to send it is told to (RFC 9110, 10.1.1).</summary>
+    private ValueTask WaitForBody()
     {
-        if (_socket is null || IsToldToStop)
-            return;
-        IsToldToStop = true;
-        _readable.Set();
-    }
-
-    public override WebSocketLink? AcceptWebSocket(bool compresses = false)
-    {
-        if (!_asksForSocket || _started)
-            return null;
-        if (TryGetHeader("sec-websocket-version"u8, out ReadOnlySpan<byte> version) && !version.SequenceEqual("13"u8))
-        {
-            WriteField("sec-websocket-version"u8, "13"u8);
-            Respond(400);
-            return null;
-        }
-
-        int window = compresses ? MessageDeflate.Negotiate(this) : 0;
-        if (window != 0)
-        {
-            Span<byte> answer = stackalloc byte[MessageDeflate.MostAnswer];
-            WriteField("sec-websocket-extensions"u8, answer[..MessageDeflate.WriteAnswer(answer, window)]);
-        }
-
-        _socket = new Http2Pipe(this);
-        Status = 200;
-        Start(default, -1);
-        return new WebSocketLink(_socket, _socket.Output, default, watch: null, window);
+        ValueTask waiting = Wait(_readable);
+        if (!_hasTold && !_started && AsksWhetherToSend)
+            connection.WriteContinue(Id);
+        _hasTold = true;
+        return waiting;
     }
 
     private ValueTask Wait(Signal signal) => IsAborted ? throw Aborted() : signal.Wait();
@@ -426,9 +218,7 @@ internal sealed class Http2Stream(Http2Connection connection) : Exchange, IField
 
     private void WriteHead(ReadOnlySpan<byte> contentType, long length, bool isLast)
     {
-        // To a CONNECT, any 2xx says that it is open: a page that knows nothing of WebSockets does not say that
-        int status = _asksForSocket && _socket is null && Status < 300 ? 400 : Status;
-        connection.WriteHeaders(Id, status, contentType, Status is 204 or 304 ? -1 : length, _fields is null ? default : _fields.Written, isLast);
+        connection.WriteHeaders(Id, StatusToTell, contentType, Status is 204 or 304 ? -1 : length, _fields is null ? default : _fields.Written, isLast);
         _fields?.Release();
         _started = true;
         _ended = isLast;

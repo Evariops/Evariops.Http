@@ -2,20 +2,21 @@ using System.Buffers;
 using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
+using Evariops.Http.Protocol;
 
-namespace Evariops.Http.Http2;
+namespace Evariops.Http.WebSockets;
 
-/// <summary>A stream of HTTP/2 as two pipes, for a protocol that runs inside of it: the body of its request, and that of its response.</summary>
-internal sealed class Http2Pipe : PipeReader
+/// <summary>A stream of HTTP/2 or HTTP/3 as two pipes, for a protocol that runs inside of it: the body of its request, and that of its response.</summary>
+internal sealed class StreamPipe : PipeReader
 {
-    private readonly Http2Stream _stream;
+    private readonly StreamExchange _stream;
     private readonly PooledBuffer _held = new(); // read from the stream, and not used yet
     private ReadOnlySequence<byte> _given;
     private bool _isHeld;                        // what was given is that, rather than what the stream lent
     private int _examined;                       // of what is held: the reader wants more than that
     private bool _isEnded;
 
-    public Http2Pipe(Http2Stream stream)
+    public StreamPipe(StreamExchange stream)
     {
         _stream = stream;
         Output = new Writer(stream);
@@ -79,7 +80,7 @@ internal sealed class Http2Pipe : PipeReader
     {
     }
 
-    private sealed class Writer(Http2Stream stream) : PipeWriter
+    private sealed class Writer(StreamExchange stream) : PipeWriter
     {
         private readonly PooledBuffer _text = new();
 
@@ -98,6 +99,8 @@ internal sealed class Http2Pipe : PipeReader
             try
             {
                 writing = stream.WriteAsync(new ReadOnlySequence<byte>(_text.WrittenMemory));
+                if (writing.IsCompletedSuccessfully)
+                    writing = stream.FlushAsync();
             }
             catch (IOException)
             {

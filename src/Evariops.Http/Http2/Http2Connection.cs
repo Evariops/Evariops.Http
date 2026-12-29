@@ -833,6 +833,9 @@ internal sealed class Http2Connection
         WriteFrame(type, 0, id, payload);
     }
 
+    /// <summary>The client may send its body: the head that ends the request comes later.</summary>
+    public void WriteContinue(int id) => WriteFrame(Headers, EndHeaders, id, [0x08, 3, (byte)'1', (byte)'0', (byte)'0']);
+
     public void WriteHeaders(int id, int status, ReadOnlySpan<byte> contentType, long length, ReadOnlySpan<byte> others, bool isLast)
     {
         Span<byte> span = _out.GetSpan(FrameHeader + HpackEncoder.MostBytes(contentType.Length) + others.Length);
