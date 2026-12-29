@@ -1,0 +1,70 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+
+namespace Evariops.Http.Hosting;
+
+/// <summary>An address listened to by a socket of .NET.</summary>
+internal sealed class SocketListener : ServerListener
+{
+    private static readonly TimeSpan s_afterRefusal = TimeSpan.FromMilliseconds(100);
+
+    private readonly Socket _socket;
+    private readonly CancellationToken _stopping;
+    private readonly Action<Exception> _failed;
+
+    /// <exception cref="SocketException">The address cannot be listened to.</exception>
+    public SocketListener(IPEndPoint address, int backlog, CancellationToken stopping, Action<Exception> failed)
+    {
+        _stopping = stopping;
+        _failed = failed;
+        _socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            if (address.Address.Equals(IPAddress.IPv6Any))
+                _socket.DualMode = true;
+            _socket.Bind(address);
+            _socket.Listen(backlog);
+            Address = (IPEndPoint)_socket.LocalEndPoint!;
+        }
+        catch
+        {
+            _socket.Dispose();
+            throw;
+        }
+    }
+
+    public override IPEndPoint Address { get; }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    public override async ValueTask<ServerConnection?> AcceptAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                return SocketConnection.Of(await _socket.AcceptAsync().ConfigureAwait(false), _stopping);
+            }
+            catch (Exception e) when (e is ObjectDisposedException or SocketException { SocketErrorCode: SocketError.OperationAborted })
+            {
+                return null;
+            }
+            catch (SocketException e)
+            {
+                // Its client left before it was accepted; or the process has no descriptor left, which time alone gives back
+                if (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
+                    continue;
+                _failed(e);
+                await Task.Delay(s_afterRefusal).ConfigureAwait(false);
+            }
+        }
+    }
+
+    public override ValueTask UnbindAsync()
+    {
+        _socket.Dispose();
+        return default;
+    }
+
+    public override ValueTask DisposeAsync() => UnbindAsync();
+}

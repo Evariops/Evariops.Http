@@ -4,11 +4,12 @@ using System.Security.Cryptography.X509Certificates;
 using Evariops.Http.Files;
 using Evariops.Http.Tls;
 using Evariops.Http.WebSockets;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Tests.Server;
 
 /// <summary>A server on ports of its own: HTTP/1.1 and HTTP/2 in clear, and both over TLS, with a certificate made for the run.</summary>
-public sealed class ServerFixture : IAsyncLifetime
+public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("evariops-http-").FullName;
     private HttpServer? _server;
@@ -21,6 +22,8 @@ public sealed class ServerFixture : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
+        if (transport == HttpTransport.Rings && !RingTransport.IsAvailable())
+            return; // its tests are skipped
         string certificate = Path.Combine(_directory, "server.crt"), key = Path.Combine(_directory, "server.key"), files = Path.Combine(_directory, "files");
         using (var pair = ECDsa.Create(ECCurve.NamedCurves.nistP256))
         {
@@ -48,11 +51,12 @@ public sealed class ServerFixture : IAsyncLifetime
             .Map(Verb.Get, "/ws", Echo);
 
         var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(router)
+        _server = new HttpServer(router, new HttpServerOptions { Transport = transport })
             .Listen(any)
             .ListenHttp2(any)
             .Listen(any, new TlsContext(certificate, key, offersHttp2: true));
         _server.Start();
+        Assert.Equal(transport == HttpTransport.Rings, _server.IsOnRings);
         (Http1Port, Http2Port, TlsPort) = (_server.Addresses[0].Port, _server.Addresses[1].Port, _server.Addresses[2].Port);
     }
 
@@ -71,8 +75,15 @@ public sealed class ServerFixture : IAsyncLifetime
 
     public async ValueTask DisposeAsync()
     {
+        GC.SuppressFinalize(this);
         if (_server is not null)
             await _server.DisposeAsync();
         Directory.Delete(_directory, recursive: true);
     }
 }
+
+/// <summary>The same server on io_uring.</summary>
+public sealed class RingsFixture() : ServerFixture(HttpTransport.Rings);
+
+/// <summary>The same server on the sockets of .NET.</summary>
+public sealed class SocketsFixture() : ServerFixture(HttpTransport.Sockets);

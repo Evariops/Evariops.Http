@@ -2,12 +2,55 @@ using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Tests.Server;
 
-/// <summary>What the server does of its connections: how many, how they end, and what a client does to them. Each test has a server of its own.</summary>
-public sealed class HttpServerTests
+public sealed class HttpServerOnRingsTests() : HttpServerTests(HttpTransport.Rings)
 {
+    /// <summary>
+    /// The first request may come before its connection waits: it is the thread pool's then. So are those that follow one that held the ring for long, as
+    /// the first does while its code is compiled: the ring takes them back a little later.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_ring_serves_the_requests_it_receives_unless_they_may_block(bool mayBlock)
+    {
+        await using HttpServer server = new HttpServer(new Router().Map(Verb.Get, "/", static exchange =>
+        {
+            exchange.Respond("text/plain"u8, Thread.CurrentThread.IsThreadPoolThread ? "pool"u8 : "ring"u8);
+            return default;
+        }), new HttpServerOptions { HandlersMayBlock = mayBlock }).Listen(new IPEndPoint(IPAddress.Loopback, 0));
+        server.Start();
+        Assert.True(server.IsOnRings); // without being told: io_uring is there
+        using var client = new HttpClient();
+        var uri = new Uri($"http://{server.Addresses[0]}/");
+        var servedBy = new List<string>();
+        long end = Environment.TickCount64 + 10_000;
+        while (servedBy.Count < 50 || (!mayBlock && !servedBy.Contains("ring") && Environment.TickCount64 < end))
+        {
+            servedBy.Add(await client.GetStringAsync(uri, TestContext.Current.CancellationToken));
+            await Task.Delay(1, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(!mayBlock, servedBy.Contains("ring"));
+    }
+}
+
+public sealed class HttpServerOnSocketsTests() : HttpServerTests(HttpTransport.Sockets);
+
+/// <summary>What the server does of its connections: how many, how they end, and what a client does to them. Each test has a server of its own.</summary>
+public abstract class HttpServerTests
+{
+    private readonly HttpTransport _transport;
+
+    protected HttpServerTests(HttpTransport transport)
+    {
+        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        _transport = transport;
+    }
+
     private const string Hello = "GET /hello HTTP/1.1\r\nHost: a\r\n\r\n";
     private static readonly TimeSpan s_guard = TimeSpan.FromSeconds(20);
 
@@ -50,9 +93,9 @@ public sealed class HttpServerTests
         return bytes;
     }
 
-    private static HttpServer Started(Router router, HttpServerOptions? options = null)
+    private HttpServer Started(Router router, HttpServerOptions? options = null)
     {
-        HttpServer server = new HttpServer(router, options).Listen(new IPEndPoint(IPAddress.Loopback, 0));
+        HttpServer server = new HttpServer(router, options ?? new HttpServerOptions { Transport = _transport }).Listen(new IPEndPoint(IPAddress.Loopback, 0));
         server.Start();
         return server;
     }
@@ -118,7 +161,7 @@ public sealed class HttpServerTests
     [Fact]
     public async Task A_connection_that_waits_does_not_hold_the_server()
     {
-        await using HttpServer server = Started(s_router, new HttpServerOptions { StopTimeout = s_guard });
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, StopTimeout = s_guard });
         using Socket client = await ConnectAsync(server, Hello);
         Assert.EndsWith("hello", await ReadOnceAsync(client));
         Task stopping = server.StopAsync(Cancelled);
@@ -131,10 +174,15 @@ public sealed class HttpServerTests
     [Fact]
     public async Task What_does_not_end_in_time_is_cut()
     {
-        await using HttpServer server = Started(new Router().Map(Verb.Get, "/", static _ => new ValueTask(new TaskCompletionSource().Task)),
-            new HttpServerOptions { StopTimeout = TimeSpan.FromMilliseconds(100) });
+        var begun = new TaskCompletionSource();
+        await using HttpServer server = Started(new Router().Map(Verb.Get, "/", _ =>
+        {
+            begun.SetResult();
+            return new ValueTask(new TaskCompletionSource().Task);
+        }),
+            new HttpServerOptions { Transport = _transport, StopTimeout = TimeSpan.FromMilliseconds(100) });
         using Socket client = await ConnectAsync(server, "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
-        await UntilAsync(() => server.ConnectionCount == 1);
+        await begun.Task.WaitAsync(s_guard, Cancelled); // before that, the connection waits for a request, and just ends
         await server.StopAsync(Cancelled).WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
         await Assert.ThrowsAnyAsync<IOException>(() => ReadToEndAsync(client));
     }
@@ -144,7 +192,7 @@ public sealed class HttpServerTests
     [Fact]
     public async Task One_connection_too_many_is_closed_and_the_next_has_its_place()
     {
-        await using HttpServer server = Started(s_router, new HttpServerOptions { MaxConnections = 1 });
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, MaxConnections = 1 });
         using Socket first = await ConnectAsync(server, Hello);
         Assert.EndsWith("hello", await ReadOnceAsync(first));
         using (Socket second = await ConnectAsync(server))
@@ -160,7 +208,7 @@ public sealed class HttpServerTests
     public async Task A_client_that_resets_its_connection_is_no_failure()
     {
         var failures = new List<Exception>();
-        await using HttpServer server = Started(s_router, new HttpServerOptions { Failed = e => { lock (failures) failures.Add(e); } });
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Failed = e => { lock (failures) failures.Add(e); } });
         foreach (string sent in new[] { "", "GET /hel", Hello, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\nabc" })
         {
             Socket client = await ConnectAsync(server, sent);
@@ -176,11 +224,48 @@ public sealed class HttpServerTests
     public async Task A_handler_that_fails_once_its_response_began_is_told_and_the_response_has_no_end()
     {
         var failure = new TaskCompletionSource<Exception>();
-        await using HttpServer server = Started(s_router, new HttpServerOptions { Failed = failure.SetResult });
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Failed = failure.SetResult });
         using Socket client = await ConnectAsync(server, "GET /fails HTTP/1.1\r\nHost: a\r\n\r\n");
         Assert.IsType<NotSupportedException>(await failure.Task.WaitAsync(s_guard, Cancelled));
         string answer = Encoding.Latin1.GetString(await ReadToEndAsync(client));
         Assert.EndsWith("5\r\nbegun\r\n", answer); // and not the last chunk, of no byte
+    }
+
+    /// <summary>Each handler blocks until the other request has come: on one thread that serves both, neither would end.</summary>
+    [Fact]
+    public async Task Handlers_that_may_block_do_not_keep_the_others_waiting()
+    {
+        const int Requests = 4;
+        using var all = new CountdownEvent(Requests);
+        await using HttpServer server = Started(new Router().Map(Verb.Get, "/", exchange =>
+        {
+            all.Signal();
+            exchange.Respond(all.Wait(s_guard) ? 200 : 503);
+            return default;
+        }), new HttpServerOptions { Transport = _transport, HandlersMayBlock = true });
+        string[] answers = await Task.WhenAll(Enumerable.Range(0, Requests).Select(async _ =>
+        {
+            using Socket client = await ConnectAsync(server, "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+            return await ReadOnceAsync(client);
+        }));
+        Assert.All(answers, static a => Assert.StartsWith("HTTP/1.1 200 ", a));
+    }
+
+    [Fact]
+    public async Task Many_connections_are_served_at_once()
+    {
+        const int Connections = 200, Requests = 20;
+        await using HttpServer server = Started(s_router);
+        await Task.WhenAll(Enumerable.Range(0, Connections).Select(async _ =>
+        {
+            using Socket client = await ConnectAsync(server);
+            for (int i = 0; i < Requests; i++)
+            {
+                await client.SendAsync(Encoding.Latin1.GetBytes(Hello), Cancelled);
+                Assert.EndsWith("\r\n\r\nhello", await ReadOnceAsync(client));
+            }
+        }));
+        await UntilAsync(() => server.ConnectionCount == 0);
     }
 
     // ---- Bodies ---------------------------------------------------------------------------------------------
@@ -221,7 +306,7 @@ public sealed class HttpServerTests
     public async Task An_address_that_is_taken_is_told_at_once()
     {
         await using HttpServer server = Started(s_router);
-        await using HttpServer other = new HttpServer(s_router).Listen(new IPEndPoint(IPAddress.Loopback, 0)).Listen(server.Addresses[0]);
+        await using HttpServer other = new HttpServer(s_router, new HttpServerOptions { Transport = _transport }).Listen(new IPEndPoint(IPAddress.Loopback, 0)).Listen(server.Addresses[0]);
         Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(other.Start).SocketErrorCode);
         Assert.Empty(other.Addresses);
     }
@@ -230,7 +315,7 @@ public sealed class HttpServerTests
     public async Task Any_address_of_IPv6_takes_IPv4_too()
     {
         Assert.SkipUnless(Socket.OSSupportsIPv6, "No IPv6 here.");
-        await using HttpServer server = new HttpServer(s_router).Listen(new IPEndPoint(IPAddress.IPv6Any, 0));
+        await using HttpServer server = new HttpServer(s_router, new HttpServerOptions { Transport = _transport }).Listen(new IPEndPoint(IPAddress.IPv6Any, 0));
         server.Start();
         using var client = new HttpClient();
         Assert.Equal("hello", await client.GetStringAsync($"http://127.0.0.1:{server.Addresses[0].Port}/hello", Cancelled));
@@ -240,7 +325,7 @@ public sealed class HttpServerTests
     [Fact]
     public async Task It_runs_until_it_is_asked_to_stop()
     {
-        await using HttpServer server = new HttpServer(s_router).Listen(new IPEndPoint(IPAddress.Loopback, 0));
+        await using HttpServer server = new HttpServer(s_router, new HttpServerOptions { Transport = _transport }).Listen(new IPEndPoint(IPAddress.Loopback, 0));
         using var stop = new CancellationTokenSource();
         Task running = server.RunAsync(stop.Token);
         using Socket client = await ConnectAsync(server, Hello);

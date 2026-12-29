@@ -25,6 +25,7 @@ Evariops.Http.HttpServer.Addresses.get -> System.Collections.Generic.IReadOnlyLi
 Evariops.Http.HttpServer.ConnectionCount.get -> int
 Evariops.Http.HttpServer.DisposeAsync() -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpServer.HttpServer(Evariops.Http.Router! router, Evariops.Http.HttpServerOptions? options = null) -> void
+Evariops.Http.HttpServer.IsOnRings.get -> bool
 Evariops.Http.HttpServer.Listen(System.Net.IPEndPoint! address, Evariops.Http.Tls.TlsContext? tls = null) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.ListenHttp2(System.Net.IPEndPoint! address) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.RunAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
@@ -35,11 +36,19 @@ Evariops.Http.HttpServerOptions.Backlog.get -> int
 Evariops.Http.HttpServerOptions.Backlog.init -> void
 Evariops.Http.HttpServerOptions.Failed.get -> System.Action<System.Exception!>?
 Evariops.Http.HttpServerOptions.Failed.init -> void
+Evariops.Http.HttpServerOptions.HandlersMayBlock.get -> bool
+Evariops.Http.HttpServerOptions.HandlersMayBlock.init -> void
 Evariops.Http.HttpServerOptions.HttpServerOptions() -> void
 Evariops.Http.HttpServerOptions.MaxConnections.get -> int
 Evariops.Http.HttpServerOptions.MaxConnections.init -> void
 Evariops.Http.HttpServerOptions.StopTimeout.get -> System.TimeSpan
 Evariops.Http.HttpServerOptions.StopTimeout.init -> void
+Evariops.Http.HttpServerOptions.Transport.get -> Evariops.Http.HttpTransport
+Evariops.Http.HttpServerOptions.Transport.init -> void
+Evariops.Http.HttpTransport
+Evariops.Http.HttpTransport.Automatic = 0 -> Evariops.Http.HttpTransport
+Evariops.Http.HttpTransport.Rings = 1 -> Evariops.Http.HttpTransport
+Evariops.Http.HttpTransport.Sockets = 2 -> Evariops.Http.HttpTransport
 Evariops.Http.RequestException
 Evariops.Http.RequestException.RequestException(int status, string! reason) -> void
 Evariops.Http.RequestException.Status.get -> int

@@ -3,6 +3,16 @@ namespace Evariops.Http;
 /// <summary>What a server may be told beside its endpoints.</summary>
 public sealed class HttpServerOptions
 {
+    /// <summary>What carries the connections: io_uring where the system has it, unless it is told otherwise.</summary>
+    public HttpTransport Transport { get; init; }
+
+    /// <summary>
+    /// Whether handlers may block their thread, on a lock, a <c>Task.Result</c> or a synchronous call. False, the default: on io_uring, they are run by the
+    /// ring that received their request, and one that blocks keeps every other connection of that ring waiting. True: by the thread pool, which is
+    /// slower. Over .NET's sockets, they always are.
+    /// </summary>
+    public bool HandlersMayBlock { get; init; }
+
     /// <summary>The connections served at once, all endpoints together. One more is closed as it comes. No limit unless it is told one.</summary>
     public int MaxConnections { get; init; } = int.MaxValue;
 

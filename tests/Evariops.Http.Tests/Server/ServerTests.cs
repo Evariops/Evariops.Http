@@ -4,9 +4,21 @@ using System.Text;
 
 namespace Evariops.Http.Tests.Server;
 
+public sealed class ServerOnRingsTests(RingsFixture server) : ServerTests(server), IClassFixture<RingsFixture>;
+
+public sealed class ServerOnSocketsTests(SocketsFixture server) : ServerTests(server), IClassFixture<SocketsFixture>;
+
 /// <summary>The whole server, asked by .NET's own clients over the loopback.</summary>
-public sealed class ServerTests(ServerFixture server) : IClassFixture<ServerFixture>
+public abstract class ServerTests
 {
+    private readonly ServerFixture _server;
+
+    protected ServerTests(ServerFixture server)
+    {
+        Assert.SkipUnless(server.Http1Port != 0, "io_uring is not available here.");
+        _server = server;
+    }
+
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
     public enum Endpoint
@@ -21,10 +33,10 @@ public sealed class ServerTests(ServerFixture server) : IClassFixture<ServerFixt
     {
         (string origin, Version version) = endpoint switch
         {
-            Endpoint.Http1 => ($"http://127.0.0.1:{server.Http1Port}", HttpVersion.Version11),
-            Endpoint.Http2 => ($"http://127.0.0.1:{server.Http2Port}", HttpVersion.Version20),
-            Endpoint.Http1OverTls => ($"https://127.0.0.1:{server.TlsPort}", HttpVersion.Version11),
-            _ => ($"https://127.0.0.1:{server.TlsPort}", HttpVersion.Version20),
+            Endpoint.Http1 => ($"http://127.0.0.1:{_server.Http1Port}", HttpVersion.Version11),
+            Endpoint.Http2 => ($"http://127.0.0.1:{_server.Http2Port}", HttpVersion.Version20),
+            Endpoint.Http1OverTls => ($"https://127.0.0.1:{_server.TlsPort}", HttpVersion.Version11),
+            _ => ($"https://127.0.0.1:{_server.TlsPort}", HttpVersion.Version20),
         };
         using var handler = new SocketsHttpHandler();
         handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made by the fixture, for this run
@@ -87,7 +99,7 @@ public sealed class ServerTests(ServerFixture server) : IClassFixture<ServerFixt
     public async Task A_WebSocket_gets_its_messages_back()
     {
         using var client = new ClientWebSocket();
-        await client.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Http1Port}/ws"), Cancelled);
+        await client.ConnectAsync(new Uri($"ws://127.0.0.1:{_server.Http1Port}/ws"), Cancelled);
         await client.SendAsync(Encoding.UTF8.GetBytes("one"), WebSocketMessageType.Text, endOfMessage: true, Cancelled);
         var buffer = new byte[16];
         WebSocketReceiveResult got = await client.ReceiveAsync(buffer, Cancelled);

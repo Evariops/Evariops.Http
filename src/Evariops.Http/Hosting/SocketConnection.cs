@@ -9,32 +9,20 @@ namespace Evariops.Http.Hosting;
 /// bound, past which the client waits, or the engine does. A request is served by the thread that received it, and its response is sent by the
 /// thread that wrote it.
 /// </summary>
-internal sealed class SocketConnection : ConnectionWatch, IDuplexPipe
+internal sealed class SocketConnection : ServerConnection, IDuplexPipe
 {
     private const int MostReceived = 256 * 1024; // and not read yet
     private const int MostToSend = 64 * 1024;
     private const int LeastRoom = 2048;          // to receive into
-    private const int ForLastBytes = 60;         // seconds, for a client to take the end of the last response
-    private const int ForItsEnd = 5;             // and then to end its side
 
     private static readonly PipeOptions s_received = Bounded(MostReceived), s_sent = Bounded(MostToSend);
 
     private static PipeOptions Bounded(int most) =>
         new(readerScheduler: PipeScheduler.Inline, writerScheduler: PipeScheduler.Inline, pauseWriterThreshold: most, resumeWriterThreshold: most / 2, useSynchronizationContext: false);
 
-    private enum Phase
-    {
-        Served,
-        Ending,    // the engine has done with it, and its last bytes leave
-        HasEnded,  // they have, and the client is to end its side
-    }
-
     private readonly Socket _socket;
     private readonly Pipe _received, _sent = new(s_sent);
     private Task _receiving = Task.CompletedTask, _sending = Task.CompletedTask;
-    private volatile Phase _phase;
-    private Phase _seen; // these two are the timer's
-    private int _seconds;
 
     private SocketConnection(Socket socket, Pipe received, CancellationToken stopping)
         : base(received.Reader, stopping)
@@ -46,12 +34,14 @@ internal sealed class SocketConnection : ConnectionWatch, IDuplexPipe
     /// <summary>The connection of a socket that was accepted, and is its own from here on.</summary>
     public static SocketConnection Of(Socket socket, CancellationToken stopping) => new(socket, new Pipe(s_received), stopping);
 
+    public override IDuplexPipe Transport => this;
+
     PipeReader IDuplexPipe.Input => _received.Reader;
 
     PipeWriter IDuplexPipe.Output => _sent.Writer;
 
     /// <summary>Receives and sends from here on. Called before the engine reads: what these two begin is known to them then.</summary>
-    public void Begin()
+    public override void Begin()
     {
         try
         {
@@ -131,16 +121,15 @@ internal sealed class SocketConnection : ConnectionWatch, IDuplexPipe
         }
     }
 
-    /// <summary>The engine has done with the connection: what it wrote leaves, then the connection ends.</summary>
-    public async Task EndAsync()
+    public override async Task EndAsync()
     {
-        _phase = Phase.Ending;
+        Enter(Phase.Ending);
         await _received.Reader.CompleteAsync().ConfigureAwait(false);
         await _sent.Writer.CompleteAsync().ConfigureAwait(false);
         await _sending.ConfigureAwait(false);
         if (ClientStillSends)
         {
-            _phase = Phase.HasEnded;
+            Enter(Phase.HasEnded);
             await _receiving.ConfigureAwait(false);
         }
 
@@ -148,28 +137,8 @@ internal sealed class SocketConnection : ConnectionWatch, IDuplexPipe
         await _receiving.ConfigureAwait(false);
     }
 
-    /// <summary>Once a second, by the server's timer.</summary>
-    public void Tick()
-    {
-        Phase phase = _phase;
-        if (phase == Phase.Served)
-        {
-            Look();
-            return;
-        }
-
-        if (phase != _seen)
-        {
-            _seen = phase;
-            _seconds = 0;
-        }
-
-        if (++_seconds > (phase == Phase.Ending ? ForLastBytes : ForItsEnd))
-            Cut();
-    }
+    public override void Refuse() => _socket.Dispose();
 
     /// <summary>What receives and what sends end by themselves, and the engine after them.</summary>
-    protected internal override void Abort(string reason) => Cut();
-
-    private void Cut() => _socket.Close(0); // resets it: what was not sent is not
+    protected internal override void Abort(string reason) => _socket.Close(0); // resets it: what was not sent is not
 }

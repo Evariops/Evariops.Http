@@ -4,7 +4,9 @@ A small and very fast HTTP server for .NET: HTTP/1.1, HTTP/2, WebSockets and TLS
 
 > **Status: alpha.** Nothing is released yet, and the API will change.
 
-It stands alone: no ASP.NET Core, no framework, .NET itself and two managed codecs.
+It stands alone: no ASP.NET Core and no framework, but .NET itself, the io_uring of
+[Evariops.IO](https://github.com/Evariops/Evariops.IO), and two managed codecs. Where io_uring is refused, as in a container by default, .NET's sockets
+take over.
 
 ```csharp
 Router router = new Router()
@@ -25,7 +27,8 @@ await server.RunAsync(); // until Ctrl+C or SIGTERM, then the requests that run 
 
 ## Building and testing
 
-You need Linux, OpenSSL 3, the .NET 11 SDK (see `global.json`) and the .NET 10 runtime.
+You need Linux, OpenSSL 3, the .NET 11 SDK (see `global.json`) and the .NET 10 runtime. Until Evariops.IO.Rings.Transport is published, you also
+need a clone of Evariops.IO that has it, beside this one or where `-p:RingsSource=...` says.
 
 ```sh
 dotnet build Evariops.Http.slnx -c Release

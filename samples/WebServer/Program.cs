@@ -15,6 +15,7 @@ Router router = new Router()
 
 await using HttpServer server = new HttpServer(router, new HttpServerOptions { Failed = Console.Error.WriteLine })
     .Listen(new IPEndPoint(IPAddress.Loopback, 8080));
+Console.WriteLine("http://localhost:8080, until Ctrl+C");
 await server.RunAsync();
 
 static async ValueTask Echo(Exchange exchange)

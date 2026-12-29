@@ -7,11 +7,11 @@ public sealed class ArchitectureTests
 {
     private static readonly Assembly s_engine = typeof(Exchange).Assembly;
 
-    /// <summary>No web framework, no transport, no container of dependencies: .NET itself, and the codecs of the responses.</summary>
+    /// <summary>No web framework and no container of dependencies: .NET itself, io_uring, and the codecs of the responses.</summary>
     [Fact]
-    public void The_server_needs_nothing_but_dotNET_and_its_codecs() =>
+    public void The_server_needs_nothing_but_dotNET_its_rings_and_its_codecs() =>
         Assert.All(s_engine.GetReferencedAssemblies(), static a =>
-            Assert.True(a.Name!.StartsWith("System.", StringComparison.Ordinal) || a.Name is "ManagedCompressions.Brotli" or "ManagedCompressions.Zlib" or "Microsoft.Win32.Primitives", a.Name));
+            Assert.True(a.Name!.StartsWith("System.", StringComparison.Ordinal) || a.Name is "Evariops.IO.Rings" or "Evariops.IO.Rings.Transport" or "ManagedCompressions.Brotli" or "ManagedCompressions.Zlib" or "Microsoft.Win32.Primitives", a.Name));
 
     /// <summary>What is of the wire is nobody's to use: only these namespaces are public.</summary>
     [Fact]

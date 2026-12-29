@@ -1,5 +1,13 @@
 <Project>
 
+  <!-- What is of this machine alone, and not in the repository -->
+  <Import Project="Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
+
+  <!-- Evariops.IO, whose libraries are not published yet: a clone beside this one -->
+  <PropertyGroup>
+    <RingsSource Condition="'$(RingsSource)' == ''">$(MSBuildThisFileDirectory)../Evariops.IO</RingsSource>
+  </PropertyGroup>
+
   <PropertyGroup>
     <!-- C# 14, .NET 10's, for every project: a released language, whose rules a newer SDK does not change under the
          code, as `latest` would. -->

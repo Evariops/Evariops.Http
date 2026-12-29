@@ -23,9 +23,18 @@ await server.RunAsync();
 
 Everything else is internal: `Http1`, `Http2`, `Compression`, `Protocol` (what the versions of HTTP share) and `Buffers`.
 
+## Handlers do not block
+
+On io_uring, a request is served by the ring that received it, which serves other connections too. A handler that awaits is fine; one that blocks its
+thread (`Task.Result`, a contended lock, a synchronous call) keeps them all waiting. For such code, set `HttpServerOptions.HandlersMayBlock`: the thread
+pool runs it, a little slower.
+
+`HttpServer.IsOnRings` tells what carries the connections, and `HttpServerOptions.Transport` decides it. The default profiles of Docker and Podman refuse
+io_uring: allow `io_uring_setup`, `io_uring_enter` and `io_uring_register` in one of your own, or the server runs on .NET's sockets.
+
 ## Stopping
 
 `RunAsync` stops on Ctrl+C or SIGTERM; `StopAsync` does the same on demand. Nothing more is accepted, the connections that wait for a request
 end, and the requests that run are answered. What still runs after `HttpServerOptions.StopTimeout`, 30 seconds by default, is cut.
 
-Requirements: Linux, .NET 10 or 11, OpenSSL 3 for TLS.
+Requirements: Linux, 6.1 or later for io_uring; .NET 10 or 11; OpenSSL 3 for TLS.

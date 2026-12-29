@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Evariops.Http.Hosting;
 using Evariops.Http.Tls;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http;
 
@@ -21,12 +22,12 @@ public sealed class HttpServer : IAsyncDisposable
     private readonly HttpServerOptions _options;
     private readonly List<Endpoint> _endpoints = [];
     private readonly Lock _hold = new(); // of what follows, up to the connections
-    private Socket[] _listeners = [];
+    private ServerListener[] _listeners = [];
     private Task[] _accepting = [];
     private Timer? _timer;
     private Task? _stopped;
 
-    private readonly ConcurrentDictionary<SocketConnection, Endpoint> _connections = new();
+    private readonly ConcurrentDictionary<ServerConnection, Endpoint> _connections = new();
     private readonly CancellationTokenSource _stopping = new();
     private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _open = 1; // the connections, and the server itself until it stops
@@ -87,90 +88,70 @@ public sealed class HttpServer : IAsyncDisposable
                 throw new InvalidOperationException("The server has started.");
             if (_endpoints.Count == 0)
                 throw new InvalidOperationException("The server has nowhere to listen.");
-            var listeners = new List<Socket>();
+            RingTransport? rings = RingsToUse();
+            var listeners = new List<ServerListener>();
             try
             {
                 foreach (Endpoint endpoint in _endpoints)
-                    listeners.Add(Bind(endpoint.Address));
-                foreach (Socket listener in listeners)
-                    listener.Listen(_options.Backlog);
+                {
+                    listeners.Add(rings is not null
+                        ? new RingListener(rings.Listen(endpoint.Address), _stopping.Token)
+                        : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell));
+                }
             }
             catch
             {
-                listeners.ForEach(static l => l.Dispose());
+                foreach (ServerListener listener in listeners)
+                    _ = listener.DisposeAsync().AsTask(); // nobody waits for its connections: it refuses them
                 throw;
             }
 
+            IsOnRings = rings is not null;
             _listeners = [.. listeners];
-            Addresses = [.. listeners.Select(static l => (IPEndPoint)l.LocalEndPoint!)];
+            Addresses = [.. listeners.Select(static l => l.Address)];
             _timer = new Timer(static s => ((HttpServer)s!).Look(), this, 1000, 1000);
             _accepting = [.. listeners.Zip(_endpoints, (listener, endpoint) => Task.Run(() => AcceptAsync(listener, endpoint)))];
         }
     }
 
-    private static Socket Bind(IPEndPoint address)
+    /// <summary>Whether the connections are io_uring's (<see cref="HttpServerOptions.Transport"/>). Known once the server has started.</summary>
+    public bool IsOnRings { get; private set; }
+
+    private RingTransport? RingsToUse() =>
+        _options.Transport == HttpTransport.Sockets || (_options.Transport == HttpTransport.Automatic && !RingTransport.IsAvailable()) ? null
+        : new RingTransport(new RingTransportOptions
+        {
+            Backlog = _options.Backlog,
+            MaxReadBufferSize = 256 * 1024, // and not 1 MiB: what a client that sends faster than it is served makes the server hold
+            ResumeOnThreadPool = _options.HandlersMayBlock,
+            Failed = Tell,
+        });
+
+    /// <summary>It may go on on a ring that accepts: each connection is handed to the thread pool, and goes to its own ring as soon as it waits.</summary>
+    private async Task AcceptAsync(ServerListener listener, Endpoint endpoint)
     {
-        var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-        try
+        while (await listener.AcceptAsync().ConfigureAwait(false) is { } connection)
         {
-            if (address.Address.Equals(IPAddress.IPv6Any))
-                socket.DualMode = true;
-            socket.Bind(address);
-            return socket;
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
-    }
-
-    private async Task AcceptAsync(Socket listener, Endpoint endpoint)
-    {
-        while (true)
-        {
-            Socket socket;
-            try
-            {
-                socket = await listener.AcceptAsync().ConfigureAwait(false);
-            }
-            catch (Exception e) when (e is ObjectDisposedException or SocketException { SocketErrorCode: SocketError.OperationAborted })
-            {
-                return; // the server stops
-            }
-            catch (SocketException e)
-            {
-                // Its client left before it was accepted; or the process has no descriptor left, which time alone gives back
-                if (e.SocketErrorCode is not (SocketError.ConnectionReset or SocketError.ConnectionAborted))
-                {
-                    Tell(e);
-                    await Task.Delay(100).ConfigureAwait(false);
-                }
-
-                continue;
-            }
-
             if (Interlocked.Increment(ref _open) - 1 > _options.MaxConnections)
             {
-                socket.Dispose();
+                connection.Refuse();
                 Release();
                 continue;
             }
 
-            SocketConnection connection = SocketConnection.Of(socket, _stopping.Token);
             _connections[connection] = endpoint;
             ThreadPool.UnsafeQueueUserWorkItem(static c => _ = c.Server.ServeAsync(c.Connection, c.Endpoint), (Server: this, Connection: connection, Endpoint: endpoint), preferLocal: false);
         }
     }
 
-    private async Task ServeAsync(SocketConnection connection, Endpoint endpoint)
+    private async Task ServeAsync(ServerConnection connection, Endpoint endpoint)
     {
         try
         {
             connection.Begin();
             await (endpoint.Tls is { } tls
-                ? HttpEngine.ServeAsync(connection, _router, connection, tls)
-                : HttpEngine.ServeAsync(connection, _router, connection, endpoint.IsHttp2)).ConfigureAwait(false);
+                ? HttpEngine.ServeAsync(connection.Transport, _router, connection, tls)
+                : HttpEngine.ServeAsync(connection.Transport, _router, connection, endpoint.IsHttp2)).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -215,7 +196,7 @@ public sealed class HttpServer : IAsyncDisposable
             return; // so many that a second was not enough
         try
         {
-            foreach (KeyValuePair<SocketConnection, Endpoint> one in _connections)
+            foreach (KeyValuePair<ServerConnection, Endpoint> one in _connections)
             {
                 try
                 {
@@ -248,9 +229,11 @@ public sealed class HttpServer : IAsyncDisposable
 
     private async Task StopOnceAsync(CancellationToken cancellationToken)
     {
-        foreach (Socket listener in _listeners)
-            listener.Dispose();
+        foreach (ServerListener listener in _listeners)
+            await listener.UnbindAsync().ConfigureAwait(false);
         await Task.WhenAll(_accepting).ConfigureAwait(false);
+        foreach (ServerListener listener in _listeners)
+            await listener.DisposeAsync().ConfigureAwait(false);
         _stopping.Cancel();
         Look(); // those that wait for a request end now, and not at the next second
         Release();
@@ -262,7 +245,7 @@ public sealed class HttpServer : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            foreach (KeyValuePair<SocketConnection, Endpoint> one in _connections)
+            foreach (KeyValuePair<ServerConnection, Endpoint> one in _connections)
                 one.Key.Abort("The server stops.");
             await Task.WhenAny(_over.Task, Task.Delay(1000, CancellationToken.None)).ConfigureAwait(false); // a handler that never ends is left behind
         }
