@@ -8,7 +8,7 @@ internal static unsafe partial class OpenSsl
     private const string Ssl = "libssl.so.3", Crypto = "libcrypto.so.3";
 
     public const int WantRead = 2, ZeroReturn = 6;
-    public const int Tls12 = 0x0303;
+    public const int Tls13 = 0x0304;
 
     [LibraryImport(Ssl)] public static partial nint TLS_server_method();
     [LibraryImport(Ssl)] public static partial nint SSL_CTX_new(nint method);

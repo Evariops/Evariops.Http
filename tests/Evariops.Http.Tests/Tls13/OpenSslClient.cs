@@ -1,0 +1,112 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Evariops.Http.Tls;
+
+namespace Evariops.Http.Tests.Tls13;
+
+/// <summary>
+/// A client that is not ours, to agree with: the system's OpenSSL, over bytes in memory. .NET's own client is the same library, and does not let its groups be
+/// chosen. It checks the certificate and its name.
+/// </summary>
+internal sealed class OpenSslClient : IDisposable
+{
+    private const string Ssl = "libssl.so.3", Crypto = "libcrypto.so.3";
+    private const int SetGroups = 92, SetSchemes = 98, SetMinimum = 123, SetName = 55, Verify = 1;
+
+    [DllImport(Ssl)] private static extern nint TLS_client_method();
+    [DllImport(Ssl)] private static extern void SSL_CTX_free(nint context);
+    [DllImport(Ssl)] private static extern int SSL_CTX_set_ciphersuites(nint context, byte[] names);
+    [DllImport(Ssl)] private static extern int SSL_CTX_load_verify_locations(nint context, byte[] file, nint directory);
+    [DllImport(Ssl)] private static extern void SSL_CTX_set_verify(nint context, int mode, nint callback);
+    [DllImport(Ssl)] private static extern nint SSL_CTX_ctrl(nint context, int command, nint number, byte[] text);
+    [DllImport(Ssl)] private static extern nint SSL_ctrl(nint ssl, int command, nint number, byte[] text);
+    [DllImport(Ssl)] private static extern int SSL_set1_host(nint ssl, byte[] name);
+    [DllImport(Ssl)] private static extern int SSL_set_alpn_protos(nint ssl, byte[] names, uint length);
+    [DllImport(Ssl)] private static extern void SSL_get0_alpn_selected(nint ssl, out nint name, out uint length);
+    [DllImport(Ssl)] private static extern void SSL_set_connect_state(nint ssl);
+    [DllImport(Ssl)] private static extern int SSL_read(nint ssl, byte[] into, int length);
+    [DllImport(Ssl)] private static extern int SSL_write(nint ssl, byte[] from, int length);
+    [DllImport(Crypto)] private static extern nint BIO_s_mem();
+    [DllImport(Crypto)] private static extern int BIO_read(nint bio, byte[] into, int length);
+    [DllImport(Crypto)] private static extern int BIO_write(nint bio, byte[] from, int length);
+
+    private readonly nint _context, _ssl, _in, _out;
+
+    /// <param name="certificateFile">The one that the client trusts.</param>
+    /// <param name="groups">Its groups, as OpenSSL names them. It has a key for the first alone, or for those that a star begins.</param>
+    /// <param name="suites">Its suites.</param>
+    /// <param name="protocols">The protocols above.</param>
+    /// <param name="schemes">How it lets a server sign.</param>
+    public OpenSslClient(string certificateFile, string groups = "MLKEM1024", string suites = "TLS_AES_128_GCM_SHA256", string[]? protocols = null, string? schemes = null)
+    {
+        _context = OpenSsl.SSL_CTX_new(TLS_client_method());
+        Check(SSL_CTX_ctrl(_context, SetMinimum, 0x0304, null!) == 1);
+        Check(SSL_CTX_ctrl(_context, SetGroups, 0, Text(groups)) == 1);
+        Check(SSL_CTX_set_ciphersuites(_context, Text(suites)) == 1);
+        if (schemes is not null)
+            Check(SSL_CTX_ctrl(_context, SetSchemes, 0, Text(schemes)) == 1);
+        Check(SSL_CTX_load_verify_locations(_context, Text(certificateFile), 0) == 1);
+        SSL_CTX_set_verify(_context, Verify, 0);
+        _ssl = OpenSsl.SSL_new(_context);
+        Check(SSL_ctrl(_ssl, SetName, 0, Text("localhost")) == 1);
+        Check(SSL_set1_host(_ssl, Text("localhost")) == 1);
+        if (protocols is not null)
+        {
+            byte[] names = [.. protocols.SelectMany(static p => (byte[])[(byte)p.Length, .. Encoding.ASCII.GetBytes(p)])];
+            Check(SSL_set_alpn_protos(_ssl, names, (uint)names.Length) == 0);
+        }
+
+        (_in, _out) = (OpenSsl.BIO_new(BIO_s_mem()), OpenSsl.BIO_new(BIO_s_mem()));
+        OpenSsl.SSL_set_bio(_ssl, _in, _out);
+        SSL_set_connect_state(_ssl);
+    }
+
+    private static byte[] Text(string text) => Encoding.UTF8.GetBytes(text + "\0");
+
+    private static void Check(bool isDone)
+    {
+        if (!isDone)
+            throw new InvalidOperationException($"OpenSSL: {OpenSsl.LastError()}.");
+    }
+
+    public string Protocol
+    {
+        get
+        {
+            SSL_get0_alpn_selected(_ssl, out nint name, out uint length);
+            return length == 0 ? "" : Marshal.PtrToStringAnsi(name, (int)length);
+        }
+    }
+
+    /// <summary>Goes on with the handshake. False: it waits for the server.</summary>
+    public bool Shake()
+    {
+        OpenSsl.ERR_clear_error();
+        int result = OpenSsl.SSL_do_handshake(_ssl);
+        return result == 1 || (OpenSsl.SSL_get_error(_ssl, result) == OpenSsl.WantRead ? false : throw new IOException($"The client refuses: {OpenSsl.LastError()}."));
+    }
+
+    public void Receive(byte[] records) => Check(records.Length == 0 || BIO_write(_in, records, records.Length) == records.Length);
+
+    public byte[] Take()
+    {
+        var bytes = new byte[64 * 1024];
+        int length = BIO_read(_out, bytes, bytes.Length);
+        return length > 0 ? bytes[..length] : [];
+    }
+
+    public void Write(string text) => Check(SSL_write(_ssl, Encoding.ASCII.GetBytes(text), text.Length) == text.Length);
+
+    public string Read()
+    {
+        var bytes = new byte[64 * 1024];
+        int length = SSL_read(_ssl, bytes, bytes.Length);
+        return length > 0 ? Encoding.ASCII.GetString(bytes, 0, length) : "";
+    }
+
+    public void Dispose()
+    {
+        OpenSsl.SSL_free(_ssl);
+        SSL_CTX_free(_context);
+    }
+}

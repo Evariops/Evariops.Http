@@ -23,7 +23,8 @@ server slower than it was is not taken.
 | HTTP/3, over .NET's QUIC | there, where the native library libmsquic is installed; its table of headers is not used, and its speed was not looked at yet |
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
-| TLS 1.2 and 1.3 with ALPN, by the system's OpenSSL | there |
+| TLS 1.3 with ALPN, by the system's OpenSSL. No version before it | there |
+| TLS 1.3 in C#, post-quantum alone (see below) | its handshake is there and tested, and no connection uses it yet: records, `KeyUpdate` and sessions to resume are to come |
 | Routing by path and method | there, minimal |
 | Static files, with precompressed Brotli variants | there; no `ETag`, `Last-Modified`, `Range` nor conditional requests |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
@@ -61,16 +62,32 @@ server slower than it was is not taken.
 | What | For | How it goes |
 |:--|:--|:--|
 | libmsquic, by System.Net.Quic | HTTP/3 | A QUIC of our own over Evariops.IO.Rings, behind `IQuicConnection`: all that the engine asks of one. System.Net.Quic is there until then |
-| OpenSSL 3, called directly | TLS | A TLS that is .NET's or ours, below |
+| OpenSSL 3, called directly | TLS | The TLS in C#, below |
 | libc (`statx`) | the cache of files | nothing: it is Linux itself |
 
-QUIC does its handshake by TLS 1.3, and needs the secrets that come out of it. OpenSSL gives them from 3.5 on, which would trade a native library for
-a newer one. A handshake of TLS 1.3 in C#, over `System.Security.Cryptography`, needs none, and could serve TCP too: it is the first thing to write.
-.NET still calls the system's OpenSSL for its cryptography on Linux, but that is a dependency of .NET, and whatever version it finds will do.
+## The TLS in C#
 
-For TLS over TCP, .NET 11 has `TlsBufferSession`, which works on bytes as `TlsPipe` does. It is experimental, .NET 10 does not have it, and it gives no
-secret to QUIC. TLS 1.2 stays with one of the two for as long as clients need it. Whatever takes the place of the direct calls is to be measured against
-them first.
+`Tls13` is a handshake of TLS 1.3 (RFC 9846) that does no input nor output: it takes the messages of a client, gives those of the server and the
+secrets, and serves QUIC (RFC 9001) as well as TCP. QUIC needs those secrets, which neither `SslStream` nor the `TlsBufferSession` of .NET 11 gives.
+The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later: to have them in C# is another project.
+
+**What is asymmetric is post-quantum, and nothing else is taken**: no X25519 nor P-256, alone or beside ML-KEM; no certificate of RSA or of a curve. That
+is so of this TLS. The one that connections use until it takes over, by OpenSSL, still agrees on `X25519MLKEM768`, X25519 or P-384, and takes any
+certificate; that of HTTP/3 is msquic's.
+
+| | Taken | Why |
+|:--|:--|:--|
+| Key exchange | `MLKEM1024` | The one size of ML-KEM by itself that BoringSSL, NSS, Go, OpenSSL, AWS-LC, s2n, rustls and GnuTLS all have: the first three have no other. |
+| Signature | ML-DSA-44, -65, -87 | Who has one has the three. The certificate decides, and the server signs with it. |
+| Records | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | Nothing in them is asymmetric. |
+
+`MLKEM1024`, ML-DSA-87 and AES-256-GCM together are the CNSA 2.0 of the NSA. What follows from the rule, in December 2026:
+
+- **No browser connects as it is installed.** They offer `X25519MLKEM768`, which has X25519 in it. Firefox has `MLKEM1024` behind `security.tls.enable_mlkem1024`,
+  and Chrome behind its setting for CNSA 2.0, without a key at first: it takes the second round trip of a `HelloRetryRequest`.
+- **No public authority gives a certificate of ML-DSA**, and Chrome does not mean to take such: it waits for Merkle Tree Certificates. An authority of one's
+  own does.
+- **ANSSI and BSI advise the hybrid**, for as long as ML-KEM is young: a flaw found in it alone would be enough here.
 
 ## Layout of the repository
 

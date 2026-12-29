@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace Evariops.Http.Tls;
 
-/// <summary>The certificate of an endpoint, and what its connections agree on with it: the versions of TLS, and the protocols above it.</summary>
+/// <summary>The certificate of an endpoint, and what its connections agree on with it: TLS 1.3, and the protocols above it.</summary>
 public sealed unsafe class TlsCertificate
 {
     private const int SetMinimum = 123, SetGroups = 92, SetMode = 33;
@@ -31,7 +31,7 @@ public sealed unsafe class TlsCertificate
         Check(OpenSsl.SSL_CTX_use_certificate_chain_file(Handle, certificate) == 1);
         Check(OpenSsl.SSL_CTX_use_PrivateKey_file(Handle, key, 1) == 1);
         Check(OpenSsl.SSL_CTX_check_private_key(Handle) == 1);
-        Check(OpenSsl.SSL_CTX_ctrl(Handle, SetMinimum, OpenSsl.Tls12, 0) == 1);
+        Check(OpenSsl.SSL_CTX_ctrl(Handle, SetMinimum, OpenSsl.Tls13, 0) == 1);
         fixed (byte* groups = "X25519MLKEM768:X25519:secp384r1\0"u8)
             Check(OpenSsl.SSL_CTX_ctrl(Handle, SetGroups, 0, (nint)groups) == 1);
         OpenSsl.SSL_CTX_ctrl(Handle, SetMode, ModeMovingBuffer | ModePartial, 0);
