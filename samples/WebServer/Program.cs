@@ -1,3 +1,4 @@
+using System.Net;
 using Evariops.Http;
 using Evariops.Http.Files;
 using Evariops.Http.WebSockets;
@@ -12,9 +13,9 @@ Router router = new Router()
     .Map(Verb.Get, "/files/", StaticFiles.Of(args is [var directory, ..] ? directory : Directory.GetCurrentDirectory()))
     .Map(Verb.Get, "/ws", Echo);
 
-WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
-builder.WebHost.ConfigureKestrel(kestrel => kestrel.ListenLocalhost(8080, endpoint => endpoint.UseEngine(router)));
-builder.Build().Run();
+await using HttpServer server = new HttpServer(router, new HttpServerOptions { Failed = Console.Error.WriteLine })
+    .Listen(new IPEndPoint(IPAddress.Loopback, 8080));
+await server.RunAsync();
 
 static async ValueTask Echo(Exchange exchange)
 {

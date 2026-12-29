@@ -5,8 +5,8 @@ server slower than it was is not taken.
 
 ## Rules
 
-- **The engine stands alone.** `Evariops.Http` references neither ASP.NET Core nor a transport; hosts are packages of their own. A test holds it
-  to that.
+- **It stands alone.** `Evariops.Http` is one library, that references .NET itself and the codecs of its responses: no ASP.NET Core, no framework.
+  A test holds it to that.
 - **Everything is .NET.** The tests, conformance suites, load tools and scripts of this repository are C#. None of them needs a container, another
   language or another repository.
 - **Only what an application or a host needs is public**, and each change to it is declared (`PublicAPI.Unshipped.txt`).
@@ -23,7 +23,8 @@ server slower than it was is not taken.
 | Routing by path and method | there, minimal |
 | Static files, with precompressed Brotli variants | there; no `ETag`, `Last-Modified`, `Range` nor conditional requests |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
-| Host on Kestrel | there |
+| Listening, accepting, limits of connections, stopping without cutting a request | there, over .NET's sockets |
+| Connections on io_uring | to do, with Evariops.IO.Rings.Sockets once it is published. Until then the server is slower than its engine allows |
 | Trailers in both directions, and with them gRPC | to do: they are read, then dropped |
 | WebSockets over HTTP/2 (RFC 8441) | to do |
 | `permessage-deflate` (RFC 7692) | to do |
@@ -38,8 +39,9 @@ server slower than it was is not taken.
 
 ## What production needs, and is missing
 
-- **Observability**: no log, metric nor trace. A handler that throws gives a 500, and nobody knows why.
-- **Settings**: every limit and delay is a constant.
+- **Observability**: no log, metric nor trace. `HttpServerOptions.Failed` tells of a handler that fails once its response has begun; one that fails
+  before gives a 500, and nobody knows why.
+- **Settings**: the connections, the backlog and the time to stop can be set; every other limit and delay is a constant.
 - **The end of a request**: a handler is not told that its client has left.
 - **HTTP/2 as applications expect it**: `:authority` is not given to handlers, and the pieces of a `cookie` are not joined.
 - **Paths**: percent signs and dot segments are not normalized before routing.
@@ -65,10 +67,8 @@ Found by reading the code. None has been reproduced yet.
 
 | Path | Contents |
 |:--|:--|
-| `src/Evariops.Http` | the engine, one folder for each namespace |
-| `src/Evariops.Http.Kestrel` | the host on Kestrel |
-| `tests/Evariops.Http.Tests` | the engine alone: connections in memory, and a clock that the tests move |
-| `tests/Evariops.Http.Kestrel.Tests` | the whole server over the loopback, asked by .NET's own clients |
+| `src/Evariops.Http` | the server, one folder for each namespace |
+| `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`) |
 | `samples/WebServer` | the smallest server that shows each part |
 
 Still to come, each of them in C#:

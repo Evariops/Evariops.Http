@@ -1,19 +1,31 @@
 # Evariops.Http
 
-The engine of a small and very fast HTTP server for .NET: HTTP/1.1, HTTP/2, WebSockets and TLS over the bytes of any connection, with
-static files and compression.
+A small and very fast HTTP server for .NET, without ASP.NET Core: HTTP/1.1, HTTP/2, WebSockets and TLS, with static files and compression.
 
-It does not listen: a host gives it connections. [Evariops.Http.Kestrel](https://github.com/Evariops/Evariops.Http/blob/main/src/Evariops.Http.Kestrel/README.md)
-is one, on Kestrel. For another, call `HttpEngine.ServeAsync` with an `IDuplexPipe` and a `ConnectionWatch` for each connection.
+```csharp
+Router router = new Router().Map(Verb.Get, "/hello", static exchange =>
+{
+    exchange.Respond("text/plain"u8, "hello"u8);
+    return default;
+});
 
-| Namespace | For whom | Contents |
-|:--|:--|:--|
-| `Evariops.Http` | applications | `Router`, `Handler`, `Exchange`: a request and its response, the same whatever the version of HTTP |
-| `Evariops.Http.Files` | applications | static files |
-| `Evariops.Http.WebSockets` | applications | the server's side of a WebSocket |
-| `Evariops.Http.Tls` | applications and hosts | the certificate of an endpoint, and TLS by the system's OpenSSL |
-| `Evariops.Http.Hosting` | hosts | what serves a connection, and what watches over it |
+await using HttpServer server = new HttpServer(router).Listen(new IPEndPoint(IPAddress.IPv6Any, 8080));
+await server.RunAsync();
+```
+
+| Namespace | Contents |
+|:--|:--|
+| `Evariops.Http` | `HttpServer`; `Router`, `Handler` and `Exchange`: a request and its response, the same whatever the version of HTTP |
+| `Evariops.Http.Files` | static files |
+| `Evariops.Http.WebSockets` | the server's side of a WebSocket |
+| `Evariops.Http.Tls` | the certificate of an endpoint, and TLS by the system's OpenSSL |
+| `Evariops.Http.Hosting` | for the connections of another transport: `HttpEngine.ServeAsync` serves any `IDuplexPipe`, with a `ConnectionWatch` |
 
 Everything else is internal: `Http1`, `Http2`, `Compression`, `Protocol` (what the versions of HTTP share) and `Buffers`.
+
+## Stopping
+
+`RunAsync` stops on Ctrl+C or SIGTERM; `StopAsync` does the same on demand. Nothing more is accepted, the connections that wait for a request
+end, and the requests that run are answered. What still runs after `HttpServerOptions.StopTimeout`, 30 seconds by default, is cut.
 
 Requirements: Linux, .NET 10 or 11, OpenSSL 3 for TLS.

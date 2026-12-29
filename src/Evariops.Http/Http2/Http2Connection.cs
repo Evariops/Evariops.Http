@@ -233,6 +233,7 @@ internal sealed class Http2Connection
     private void Fail(Http2Error error)
     {
         WriteGoAway(error);
+        _watch.ClientStillSends = true;
         _isOver = true;
     }
 

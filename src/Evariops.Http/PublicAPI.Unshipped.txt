@@ -20,6 +20,26 @@ Evariops.Http.Hosting.ConnectionWatch
 Evariops.Http.Hosting.ConnectionWatch.ConnectionWatch(System.IO.Pipelines.PipeReader! received, System.Threading.CancellationToken stopping) -> void
 Evariops.Http.Hosting.ConnectionWatch.Look() -> void
 Evariops.Http.Hosting.HttpEngine
+Evariops.Http.HttpServer
+Evariops.Http.HttpServer.Addresses.get -> System.Collections.Generic.IReadOnlyList<System.Net.IPEndPoint!>!
+Evariops.Http.HttpServer.ConnectionCount.get -> int
+Evariops.Http.HttpServer.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Evariops.Http.HttpServer.HttpServer(Evariops.Http.Router! router, Evariops.Http.HttpServerOptions? options = null) -> void
+Evariops.Http.HttpServer.Listen(System.Net.IPEndPoint! address, Evariops.Http.Tls.TlsContext? tls = null) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.ListenHttp2(System.Net.IPEndPoint! address) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.RunAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Evariops.Http.HttpServer.Start() -> void
+Evariops.Http.HttpServer.StopAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Evariops.Http.HttpServerOptions
+Evariops.Http.HttpServerOptions.Backlog.get -> int
+Evariops.Http.HttpServerOptions.Backlog.init -> void
+Evariops.Http.HttpServerOptions.Failed.get -> System.Action<System.Exception!>?
+Evariops.Http.HttpServerOptions.Failed.init -> void
+Evariops.Http.HttpServerOptions.HttpServerOptions() -> void
+Evariops.Http.HttpServerOptions.MaxConnections.get -> int
+Evariops.Http.HttpServerOptions.MaxConnections.init -> void
+Evariops.Http.HttpServerOptions.StopTimeout.get -> System.TimeSpan
+Evariops.Http.HttpServerOptions.StopTimeout.init -> void
 Evariops.Http.RequestException
 Evariops.Http.RequestException.RequestException(int status, string! reason) -> void
 Evariops.Http.RequestException.Status.get -> int

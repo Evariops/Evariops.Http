@@ -60,6 +60,12 @@ public abstract class ConnectionWatch
     /// <summary>Whether the server stops: a connection ends after the request that it serves.</summary>
     internal bool IsStopping => _stopping.IsCancellationRequested;
 
+    /// <summary>
+    /// Whether the engine ends the connection on what its client may still be sending. A socket that is closed on such bytes resets the connection,
+    /// and the client may lose a response that it has not read yet: the one that refuses its body, for instance.
+    /// </summary>
+    internal bool ClientStillSends { get; set; }
+
     internal void Waits(For what)
     {
         if (what is For.Head or For.Body && _for == what)

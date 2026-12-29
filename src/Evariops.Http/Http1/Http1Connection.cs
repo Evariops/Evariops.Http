@@ -100,6 +100,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                     ReturnHead();
                     if (!_keepsAlive)
                     {
+                        watch.ClientStillSends = BodyIsLeft || !_buffer.IsEmpty;
                         await output.FlushAsync().ConfigureAwait(false);
                         return;
                     }
@@ -749,6 +750,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         if (_stage is not Stage.Nothing and not Stage.Whole)
             return; // the response had begun: only the end of the connection says that it is not whole
         _keepsAlive = false;
+        watch.ClientStillSends = true;
         Head ??= Head.Rent();
         _fields?.Release();
         if (Verb == Verb.Head)

@@ -7,12 +7,12 @@ using Evariops.Http.Tls;
 namespace Evariops.Http.Hosting;
 
 /// <summary>
-/// HTTP/1.1, HTTP/2 and WebSockets over the bytes of a connection, wherever they come from. The host listens, accepts, counts its connections and
-/// ends them; this serves each of them until it is over.
+/// HTTP/1.1, HTTP/2 and WebSockets over the bytes of a connection, wherever they come from. <see cref="HttpServer"/> serves its own so; another host
+/// may do the same with the connections of a transport of its own: it listens, accepts and ends them, and this serves each until it is over.
 /// </summary>
 public static class HttpEngine
 {
-    private static readonly TimeSpan s_forHandshake = TimeSpan.FromSeconds(10); // as Kestrel
+    private static readonly TimeSpan s_forHandshake = TimeSpan.FromSeconds(10);
 
     static HttpEngine() => Clock.Start();
 

@@ -4,10 +4,7 @@ A small and very fast HTTP server for .NET: HTTP/1.1, HTTP/2, WebSockets and TLS
 
 > **Status: alpha.** Nothing is released yet, and the API will change.
 
-| Library | What it does |
-|:--|:--|
-| [Evariops.Http](src/Evariops.Http/README.md) | The server's engine, over the bytes of any connection. No reference to ASP.NET Core |
-| [Evariops.Http.Kestrel](src/Evariops.Http.Kestrel/README.md) | The engine on the connections of Kestrel, which listens, accepts and stops them |
+It stands alone: no ASP.NET Core, no framework, .NET itself and two managed codecs.
 
 ```csharp
 Router router = new Router()
@@ -18,9 +15,10 @@ Router router = new Router()
     })
     .Map(Verb.Get, "/files/", StaticFiles.Of("/srv/www"));
 
-WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(args);
-builder.WebHost.ConfigureKestrel(kestrel => kestrel.ListenAnyIP(8080, endpoint => endpoint.UseEngine(router)));
-builder.Build().Run();
+await using HttpServer server = new HttpServer(router)
+    .Listen(new IPEndPoint(IPAddress.IPv6Any, 8080))
+    .Listen(new IPEndPoint(IPAddress.IPv6Any, 8443), new TlsContext("server.crt", "server.key", offersHttp2: true));
+await server.RunAsync(); // until Ctrl+C or SIGTERM, then the requests that run are answered
 ```
 
 [docs/scope.md](docs/scope.md) says what the project covers, what it leaves out, and what is still missing.

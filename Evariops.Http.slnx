@@ -1,11 +1,9 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Evariops.Http/Evariops.Http.csproj" />
-    <Project Path="src/Evariops.Http.Kestrel/Evariops.Http.Kestrel.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Evariops.Http.Tests/Evariops.Http.Tests.csproj" />
-    <Project Path="tests/Evariops.Http.Kestrel.Tests/Evariops.Http.Kestrel.Tests.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/WebServer/WebServer.csproj" />

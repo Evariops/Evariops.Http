@@ -5,7 +5,7 @@
     <IsPackable>true</IsPackable>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>A small and fast HTTP server engine for .NET: HTTP/1.1, HTTP/2, WebSockets and TLS over any connection, with static files and compression.</Description>
+    <Description>A small and fast HTTP server for .NET, without ASP.NET Core: HTTP/1.1, HTTP/2, WebSockets and TLS, with static files and compression.</Description>
     <PackageTags>http;http2;websocket;tls;server;performance;linux</PackageTags>
   </PropertyGroup>
 
@@ -16,7 +16,7 @@
     </AssemblyAttribute>
   </ItemGroup>
 
-  <!-- No reference to ASP.NET Core here: a host does that (Evariops.Http.Kestrel) -->
+  <!-- .NET itself, and the codecs of the responses: nothing else, and ArchitectureTests holds it to that -->
   <ItemGroup>
     <PackageReference Include="ManagedCompressions.Brotli" />
     <PackageReference Include="ManagedCompressions.Zlib" />

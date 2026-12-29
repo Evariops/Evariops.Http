@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 
-namespace Evariops.Http.Kestrel.Tests;
+namespace Evariops.Http.Tests.Server;
 
 /// <summary>The whole server, asked by .NET's own clients over the loopback.</summary>
 public sealed class ServerTests(ServerFixture server) : IClassFixture<ServerFixture>
