@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Numerics;
 
 namespace Evariops.Http.Quic;
 
@@ -23,8 +24,11 @@ internal sealed class Outgoing
 
     public long Acknowledged { get; private set; }
 
-    /// <summary>The bytes of the copies.</summary>
+    /// <summary>The memory that the copies take (<see cref="CostOf"/>).</summary>
     public int Copied { get; private set; }
+
+    /// <summary>What a copy of so many bytes takes: arrays of the pool are of a power of 2.</summary>
+    public static int CostOf(int bytes) => bytes == 0 ? 0 : (int)BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(bytes, 16, 1 << 30));
 
     /// <summary>Whether there is anything to send, up to a limit that the client gives for what it has not seen yet.</summary>
     public bool HasToSend(long limit) => _lost.Count > 0 || Sent < Math.Min(Written, limit);
@@ -38,7 +42,7 @@ internal sealed class Outgoing
         bytes.CopyTo(copy);
         _pieces.Enqueue(new Piece(Written, copy.AsMemory(0, bytes.Length), copy, null));
         Written += bytes.Length;
-        Copied += bytes.Length;
+        Copied += CostOf(bytes.Length);
     }
 
     /// <summary>Adds the bytes from where they are.</summary>
@@ -119,7 +123,7 @@ internal sealed class Outgoing
         if (piece.Copy is not null)
         {
             ArrayPool<byte>.Shared.Return(piece.Copy);
-            Copied -= piece.Bytes.Length;
+            Copied -= CostOf(piece.Bytes.Length);
         }
 
         piece.IsOver?.Invoke();

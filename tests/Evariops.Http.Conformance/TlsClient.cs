@@ -240,7 +240,7 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
         for (int at = 0, length; at < records.Length; at += length)
         {
             length = 5 + BinaryPrimitives.ReadUInt16BigEndian(records.AsSpan(at + 3));
-            Assert.InRange(length, 5 + 1, 5 + 16_384 + 1 + 16);
+            Assert.InRange(length, 5 + 1, 16_384); // it may have some bytes more, which would cost an array of twice that
             Assert.Equal([3, 3], records[(at + 1)..(at + 3)]);
             byte[] record = records[at..(at + length)];
             (byte type, byte[] text) = record[0] == 23 ? _theirs!.Open(record) : (record[0], record[5..]);

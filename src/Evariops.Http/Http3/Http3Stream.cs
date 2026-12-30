@@ -17,7 +17,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private const int MostBlock = 64 * 1024;    // of headers
     private const int MostWaiting = 64 * 1024;  // of what is written before its writer waits
     private const int MostAtOnce = 256 * 1024;  // of a body that is lent: a client has that long to take each
-    private const int MostWithHead = 16 * 1024; // of the same, that leaves with the head
+    private const int MostWithHead = 15 * 1024; // of the same, that leaves with the head: both fit in an array of 16 KB
     private const int MostDrained = 256 * 1024; // of a body that nobody read
     private const int LeastRoom = 2048, MostRoom = 64 * 1024; // to read into
 

@@ -703,18 +703,20 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             Queue(stream);
     }
 
-    /// <summary>Whether what is written may be copied, for its writer to go on.</summary>
+    /// <summary>Whether so many bytes that are written may be copied, for their writer to go on.</summary>
     public bool TryCopy(int bytes)
     {
-        if (_copied + bytes > MostCopied || !Holds(bytes))
+        int cost = Outgoing.CostOf(bytes);
+        if (_copied + cost > MostCopied || !Holds(cost))
             return false;
-        _copied += bytes;
+        _copied += cost;
         return true;
     }
 
-    public void Uncopy(int bytes)
+    /// <summary>So much of what the copies cost is there no more.</summary>
+    public void Uncopy(int cost)
     {
-        _copied -= bytes;
+        _copied -= cost;
         Holds(0);
     }
 

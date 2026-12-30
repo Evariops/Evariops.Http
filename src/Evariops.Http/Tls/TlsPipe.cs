@@ -13,6 +13,7 @@ namespace Evariops.Http.Tls;
 /// <remarks>What reads and what writes may be two threads: each has its own keys, and the first tells the second what it has to say.</remarks>
 internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 {
+    private const int MostSent = 16 * 1024 - RecordKeys.Overhead; // of text in a record: what it makes has 16 KB, and not some bytes more, for which pools give twice that
     private const int MostSilent = 32;                       // records in a row that say nothing to the reader
     private const int ForEarly = 64 * 1024, LeastEarly = 1024; // bytes sent before the handshake that are skipped, and what a record counts for at least
 
@@ -455,7 +456,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
                     _ours!.Update();
                 }
 
-                length = Math.Min(text.Length, RecordKeys.MostText);
+                length = Math.Min(text.Length, MostSent);
                 Send(RecordType.Application, text[..length]);
             }
         }
@@ -561,7 +562,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
             if (_text.Length > 0)
             {
                 // The head of the response and the beginning of its body in one record
-                int first = Math.Min(Math.Max(RecordKeys.MostText - _text.Length, 0), bytes.Length);
+                int first = Math.Min(Math.Max(MostSent - _text.Length, 0), bytes.Length);
                 _text.Write(bytes[..first]);
                 bytes = bytes[first..];
                 pipe.Encrypt(_text.Written);
