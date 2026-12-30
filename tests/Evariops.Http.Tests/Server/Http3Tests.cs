@@ -245,15 +245,27 @@ public abstract class Http3Tests : IAsyncDisposable
     [Fact]
     public async Task Every_version_is_served_on_one_port()
     {
-        var address = new IPEndPoint(IPAddress.IPv6Any, 0);
-        await using (HttpServer first = NewServer().Listen(address, Certificates))
+        IPEndPoint address;
+        for (int attempt = 1; ; attempt++)
         {
-            first.Start();
-            address = new IPEndPoint(IPAddress.IPv6Any, first.Addresses[0].Port); // which is free once it has stopped
+            await using (HttpServer first = NewServer().Listen(new IPEndPoint(IPAddress.IPv6Any, 0), Certificates))
+            {
+                first.Start();
+                address = new IPEndPoint(IPAddress.IPv6Any, first.Addresses[0].Port); // which is free once it has stopped
+            }
+
+            _server = NewServer().Listen(address, Certificates).ListenHttp3(address, Certificates);
+            try
+            {
+                _server.Start();
+                break;
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse && attempt < 10)
+            {
+                await _server.DisposeAsync(); // somebody else has that port, of UDP or of TCP by now
+            }
         }
 
-        _server = NewServer().Listen(address, Certificates).ListenHttp3(address, Certificates);
-        _server.Start();
         foreach (IPAddress host in (IPAddress[])[IPAddress.Loopback, IPAddress.IPv6Loopback])
         {
             var there = new IPEndPoint(host, address.Port);
