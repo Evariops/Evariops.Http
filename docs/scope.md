@@ -118,16 +118,18 @@ HTTP/3 has the same, by the same two profiles.
 Each connection has bounds of its own: how large a head, a body or a message may be, how many requests run at once, how much of their responses waits. A thousand clients that each stay
 below them could still fill the memory, so there is a bound for all of them together.
 
-- **What is not whole, and what is not taken, counts for all**: bodies and messages on their way, responses that their client does not read, requests of HTTP/2 and HTTP/3 that run.
+- **What is not whole, and what is not taken, counts for all**: hellos, heads, bodies and messages on their way, responses that their client does not read, requests of HTTP/2 and HTTP/3 that run.
   Together they have a quarter of the memory that the process may use, and 16 MB at the least. In a container, .NET takes that memory to be three quarters of the limit.
 - **Past it, who asks for more is refused, and the others are served.** Over HTTP/1.1 that is a 503, and the connection ends; over HTTP/2 a 503, `REFUSED_STREAM` or
-  `ENHANCE_YOUR_CALM`; over HTTP/3 a 503 or `H3_EXCESSIVE_LOAD`; on a WebSocket the code 1013. A response that has begun is cut. The first 16 KB of a connection are not counted: whoever asks for little does not feel it.
+  `ENHANCE_YOUR_CALM`; over HTTP/3 a 503 or `H3_EXCESSIVE_LOAD`; on a WebSocket the code 1013; in a handshake `internal_error`. A response that has begun is cut. The first 16 KB of a connection are not counted: whoever asks for little does not feel it.
 - **Once three quarters of it are taken, patience is short**: a client that takes nothing of its response, or sends nothing of its body, has 5 seconds in the place of 60.
 - **A body has to come at 240 bytes a second**, over each version of HTTP, after its first 5 seconds.
-- **The kernel holds little for who does not read**: 128 KB of a connection that are not on their way yet (`TCP_NOTSENT_LOWAT`), where it would take megabytes. A container pays for that memory too.
+- **The kernel holds little for who does not read**: 128 KB of a connection that are not on their way yet (`TCP_NOTSENT_LOWAT`), where it would take megabytes. A container pays for that memory too, so a
+  connection whose client does not read counts for 128 KB more than its response.
+- **What comes and is not looked at stops at 64 KB** for each connection, and the kernel makes its client wait. What a client sent is forgotten as soon as its last response is written.
 - **Who abuses the protocol is cut at once.** Who only got something wrong has the time to read why.
 
-`HttpServerOptions.MaxConnections` is one for each 256 KB of that same memory, and 1024 at the least, unless it is told otherwise. Many more are fine where clients say little, as on WebSockets.
+`HttpServerOptions.MaxConnections` is one for each 512 KB of that same memory, and 1024 at the least, unless it is told otherwise. Many more are fine where clients say little, as on WebSockets.
 A large `Backlog` is not: what a connection sends before it is accepted stays in the kernel, where nothing here can count it. In a box of 1 GB, 4096 of them were too many, and the 512 of the
 default are not.
 
