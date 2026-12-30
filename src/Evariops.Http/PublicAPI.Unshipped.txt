@@ -7,6 +7,7 @@ Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 Evariops.Http.Exchange.ClientLeft.get -> System.Threading.CancellationToken
 Evariops.Http.Exchange.GetHeader(int index, out System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.HeaderCount.get -> int
+Evariops.Http.Exchange.IsHttps.get -> bool
 Evariops.Http.Exchange.Json<T>(System.Collections.Generic.IEnumerable<T>? values) -> void
 Evariops.Http.Exchange.Json<T>(System.ReadOnlySpan<T> values) -> void
 Evariops.Http.Exchange.Json<T>(T? value) -> void
@@ -70,6 +71,8 @@ Evariops.Http.HttpServer.Listen(System.Net.IPEndPoint! address, params Evariops.
 Evariops.Http.HttpServer.Listen(string! url, params Evariops.Http.Tls.TlsCertificate![]! tls) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.ListenHttp2(System.Net.IPEndPoint! address) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.ListenHttp2(string! url) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.ListenProxyProtocol(System.Net.IPEndPoint! address, params Evariops.Http.Tls.TlsCertificate![]! tls) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.ListenProxyProtocol(string! url, params Evariops.Http.Tls.TlsCertificate![]! tls) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.RunAsync() -> System.Threading.Tasks.Task!
 Evariops.Http.HttpServer.RunAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
 Evariops.Http.HttpServer.RunAsync(string! url) -> System.Threading.Tasks.Task!

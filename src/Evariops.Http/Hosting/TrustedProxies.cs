@@ -27,9 +27,13 @@ internal sealed class TrustedProxies(IReadOnlyList<IPNetwork> networks)
     public static IPAddress Plain(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
     /// <summary>Whom the request is of, that came from the proxy <paramref name="peer"/>. As far as it can be told: the last proxy that did not say, or said what is no address, otherwise.</summary>
-    public IPEndPoint ClientOf(Exchange exchange, IPEndPoint peer)
+    /// <param name="exchange">The request.</param>
+    /// <param name="peer">Where it came from.</param>
+    /// <param name="count">How many of ours it went through, this one included.</param>
+    public IPEndPoint ClientOf(Exchange exchange, IPEndPoint peer, out int count)
     {
         IPEndPoint known = peer;
+        count = 1;
         for (int i = exchange.HeaderCount - 1; i >= 0; i--)
         {
             exchange.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
@@ -43,6 +47,7 @@ internal sealed class TrustedProxies(IReadOnlyList<IPNetwork> networks)
                 known = one;
                 if (!Has(one.Address))
                     return known;
+                count++;
                 if (comma < 0)
                     break;
                 value = value[..comma];
@@ -50,6 +55,31 @@ internal sealed class TrustedProxies(IReadOnlyList<IPNetwork> networks)
         }
 
         return known;
+    }
+
+    /// <summary>
+    /// Whether the client of the request came over TLS, by what the first of our proxies saw. Each adds what it saw itself, or puts it in the place of what it was told: of many, that proxy's is as far from the end as there
+    /// are of ours. Null when none says it.
+    /// </summary>
+    public bool? IsHttps(Exchange exchange, IPEndPoint peer)
+    {
+        ClientOf(exchange, peer, out int count);
+        ReadOnlySpan<byte> scheme = default;
+        for (int i = exchange.HeaderCount - 1; i >= 0 && count > 0; i--)
+        {
+            exchange.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
+            if (!Ascii.EqualsIgnoreCase(name, "x-forwarded-proto"u8))
+                continue;
+            for (int comma = value.Length; comma >= 0 && count > 0; count--)
+            {
+                value = value[..comma];
+                comma = value.LastIndexOf((byte)',');
+                scheme = Protocol.Grammar.Trim(value[(comma + 1)..]);
+            }
+        }
+
+        return Ascii.EqualsIgnoreCase(scheme, "https"u8) || Ascii.EqualsIgnoreCase(scheme, "wss"u8) ? true // some say it so of a WebSocket
+            : Ascii.EqualsIgnoreCase(scheme, "http"u8) || Ascii.EqualsIgnoreCase(scheme, "ws"u8) ? false : null;
     }
 
     private static bool TryParse(ReadOnlySpan<byte> text, out IPEndPoint address)

@@ -43,7 +43,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     private int _isForgotten, _isCut;
 
     /// <summary>Where its client is now: it may go elsewhere.</summary>
-    public override IPEndPoint? Client => _client.Path.RemoteAddress;
+    protected override IPEndPoint? Peer => _client.Path.RemoteAddress;
 
     /// <summary>Before anything else.</summary>
     public void Begin(QuicLink link)

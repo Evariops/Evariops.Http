@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Net;
+using System.Runtime.CompilerServices;
 using Evariops.Http.Tls;
 
 namespace Evariops.Http.Hosting;
@@ -32,6 +33,15 @@ internal abstract class ServerConnection : ConnectionWatch
         : base(stopping)
     {
     }
+
+    /// <summary>Where the client is, or the proxy that carries its bytes and has said so.</summary>
+    public sealed override IPEndPoint? Client => Proxied ?? Peer;
+
+    /// <summary>Where what connected is, or null: it has left already.</summary>
+    protected abstract IPEndPoint? Peer { get; }
+
+    /// <summary>Where the client is by what a proxy has said as the connection began (<see cref="ProxyHeader"/>), or null: nothing was said of one.</summary>
+    public IPEndPoint? Proxied { get; protected set; }
 
     /// <summary>The address that it counts for, once it does (<see cref="ClientCounts"/>).</summary>
     public ulong? CountsFor { get; set; }
@@ -79,9 +89,49 @@ internal abstract class ByteConnection(PipeReader received, CancellationToken st
     {
     }
 
-    public override Task ServeAsync(Router router, TlsOffer? tls, bool isHttp2)
+    private bool _hasBegun;
+
+    /// <summary>Reads what a proxy says before the bytes of its client. <see cref="ProxyHeader.Answer.More"/>: the connection is over, without it. A silent one waits as long as for a first request.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    public async ValueTask<ProxyHeader.Answer> ReadProxyHeaderAsync()
     {
         Begin();
+        _hasBegun = true;
+        PipeReader input = Transport.Input;
+        try
+        {
+            for (bool isSilent = true; ;)
+            {
+                ValueTask<ReadResult> reading = input.ReadAsync();
+                if (!reading.IsCompleted)
+                    Waits(isSilent ? For.Request : For.Head);
+                ReadResult read = await reading.ConfigureAwait(false);
+                ProxyHeader.Answer answer = ProxyHeader.Read(read.Buffer, out ProxyHeader header);
+                if (answer == ProxyHeader.Answer.Whole)
+                {
+                    input.AdvanceTo(read.Buffer.GetPosition(header.Length));
+                    Waits(For.Nothing);
+                    Proxied = header.Client;
+                    IsTls = header.IsTls;
+                    return answer;
+                }
+
+                isSilent = read.Buffer.IsEmpty;
+                input.AdvanceTo(read.Buffer.Start, read.Buffer.End);
+                if (answer == ProxyHeader.Answer.Wrong || read.IsCompleted || read.IsCanceled)
+                    return answer;
+            }
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+            return ProxyHeader.Answer.More; // it was cut
+        }
+    }
+
+    public override Task ServeAsync(Router router, TlsOffer? tls, bool isHttp2)
+    {
+        if (!_hasBegun)
+            Begin();
         return tls is null ? HttpEngine.ServeAsync(Transport, router, this, isHttp2) : HttpEngine.ServeTls(Transport, router, this, tls);
     }
 }

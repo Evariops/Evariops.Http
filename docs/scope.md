@@ -33,6 +33,7 @@ server slower than it was is not taken.
 | Responses of another status, and errors that say what is wrong, in JSON (RFC 9457): `Reply`, `Exchange.Problem` | there. The server explains what a client can put right, as a parameter or a body; a 404, a 405 or a 500 of its own is a status alone |
 | JSON, both ways, by Evariops.Formats.SimdJson | there, for whole bodies: neither a response that is written as its values come, nor lines of JSON |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
+| Clients behind proxies: who they are and whether they asked over TLS, by `X-Forwarded-For` and `X-Forwarded-Proto`, or by the PROXY protocol, versions 1 and 2 | there, from the proxies that the server is told to trust. Tried with HAProxy 3.4 and nginx 1.31. `Forwarded` (RFC 7239) is left out by choice: most proxies know nothing of it, and it would come as a client wrote it |
 | Telling clients that HTTP/3 is there (`alt-svc`) | there with `UseHttp3`: the first response of each connection over TLS does, and not the others, which would cost its bytes each time |
 | Telling a handler that its client has left, or was cut (`Exchange.ClientLeft`) | there, over each version. Over HTTP/1.1, a client that ends its side is taken to have left, and answered all the same if the handler goes on |
 | A bound to what all clients together make the server hold | there (see below) |
@@ -52,7 +53,7 @@ server slower than it was is not taken.
 
 ## What production needs, and is missing
 
-- **Proxies that carry TCP**: the protocol that is named PROXY is not read, nor is `Forwarded` (RFC 7239). `X-Forwarded-For` is, from the proxies that the server is told to trust.
+- **Behind proxies**: the PROXY protocol is for HTTP/1.1, and for what a client chooses over TLS; not for HTTP/2 in clear, nor for HTTP/3. What a proxy tells beside the address of the client, as its certificate, goes no further.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
 - **OpenAPI**: nothing describes the routes. The generator sees what their handlers take and return, and most statuses by the `Reply` that they make; attributes could say the rest.
 - **WebSockets**: no subprotocol.
@@ -213,8 +214,9 @@ A large `Backlog` is not: what a connection sends before it is accepted stays in
 default are not.
 
 One address has three quarters of those connections at the most, or as many as `MaxConcurrentConnectionsPerAddress` says. One of IPv6 counts with all those of its network of 64 bits. That leaves places to the others when a
-client wants them all, and does nothing against one that has many addresses. **Behind a proxy, all clients come from one address**: name it in
-`TrustedProxies`, and it may have as many as there are.
+client wants them all, and does nothing against one that has many addresses. **Behind a proxy, all clients come from one address**. One that speaks
+HTTP is to be named in `TrustedProxies`, and may have as many as there are. One that carries TCP says whose each connection is at an endpoint of its own (`ListenProxyProtocol`), and those of each client are counted. One
+that carries TCP and says nothing is not to be named, for then its clients could say what they like: `MaxConcurrentConnectionsPerAddress` may be raised.
 
 ## The QUIC in C#
 

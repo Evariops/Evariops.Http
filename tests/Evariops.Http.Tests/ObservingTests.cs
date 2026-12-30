@@ -233,7 +233,7 @@ public sealed class ObservingTests
         await AskAsync(version, path);
         Dictionary<string, object?>[] mine = [.. measured.Where(m => route is null ? !m.ContainsKey("http.route") && Equals(m["http.response.status_code"], status) : Equals(m.GetValueOrDefault("http.route"), _root + route))];
         Assert.NotEmpty(mine);
-        Assert.Equal(("GET", "http", version == 1 ? "1.1" : $"{version}", (object)status), (mine[0]["http.request.method"], mine[0]["url.scheme"], mine[0]["network.protocol.version"], mine[0]["http.response.status_code"]!));
+        Assert.Equal(("GET", version == 3 ? "https" : "http", version == 1 ? "1.1" : $"{version}", (object)status), (mine[0]["http.request.method"], mine[0]["url.scheme"], mine[0]["network.protocol.version"], mine[0]["http.response.status_code"]!));
         Assert.Equal(error, mine[0].GetValueOrDefault("error.type"));
     }
 

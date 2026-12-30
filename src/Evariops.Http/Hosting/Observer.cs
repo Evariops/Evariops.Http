@@ -28,7 +28,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
 
     private static readonly UpDownCounter<long> s_active = s_meter.CreateUpDownCounter<long>("http.server.active_requests", "{request}", "Number of active HTTP server requests.");
     private static readonly UpDownCounter<long> s_connections = s_meter.CreateUpDownCounter<long>("evariops.http.active_connections", "{connection}", "Connections that are served now.");
-    private static readonly Counter<long> s_refused = s_meter.CreateCounter<long>("evariops.http.refused_connections", "{connection}", "Connections closed as they came: there were too many, of all or of one address.");
+    private static readonly Counter<long> s_refused = s_meter.CreateCounter<long>("evariops.http.refused_connections", "{connection}", "Connections closed as they came: there were too many, of all or of one address, or no proxy said whose they were where one has to.");
     private static readonly Counter<long> s_handshakes = s_meter.CreateCounter<long>("evariops.http.failed_handshakes", "{handshake}", "TLS handshakes that failed, by reason: a client that has nothing in common with the server, for one.");
     private static readonly Counter<long> s_cut = s_meter.CreateCounter<long>("evariops.http.cut_connections", "{connection}", "Connections that the server cut, by reason.");
 
@@ -44,7 +44,12 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
     private readonly ServedHandler? _served = options?.Served;
     private readonly bool _logsRequests = options is { LogsRequests: true }, _isTold = options is { LogsRequests: true } or { Served: not null };
     private readonly Journal _journal = journal ?? (options is null ? Journal.None : new Journal(options.Logger));
-    private readonly KeyValuePair<string, object?> _scheme = new("url.scheme", isTls ? "https" : "http");
+    private static readonly KeyValuePair<string, object?> s_http = new("url.scheme", "http"), s_https = new("url.scheme", "https");
+
+    /// <summary>That of the connections. A request may be of another, by what a proxy says.</summary>
+    private readonly KeyValuePair<string, object?> _scheme = isTls ? s_https : s_http;
+
+    private static KeyValuePair<string, object?> SchemeOf(Exchange exchange) => exchange.IsWatchedAsHttps ? s_https : s_http;
 
     // ---- Requests -----------------------------------------------------------------------------------------------
 
@@ -64,10 +69,11 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
         exchange.IsWatched = true;
         exchange.BeganAt = Stopwatch.GetTimestamp();
         exchange.Route = null;
+        exchange.IsWatchedAsHttps = exchange.IsHttps;
         exchange.IsActive = s_active.Enabled;
         if (exchange.IsActive)
-            s_active.Add(1, MethodOf(exchange), _scheme);
-        RequestLog? log = exchange.Log = _logsRequests && _journal.WantsRequests ? new RequestLog(exchange, (string)_scheme.Value!) : null;
+            s_active.Add(1, MethodOf(exchange), SchemeOf(exchange));
+        RequestLog? log = exchange.Log = _logsRequests && _journal.WantsRequests ? new RequestLog(exchange, (string)SchemeOf(exchange).Value!) : null;
         if (log is null && !s_source.HasListeners())
             return router.Serve(exchange);
         Activity? before = Activity.Current;
@@ -110,10 +116,10 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
         TimeSpan elapsed = Stopwatch.GetElapsedTime(exchange.BeganAt);
         string? failure = error is ClientGoneException ? "client_gone" : error is not null and not RequestException ? error.GetType().FullName : exchange.Status >= 500 ? StatusText(exchange.Status) : null;
         if (exchange.IsActive)
-            s_active.Add(-1, MethodOf(exchange), _scheme);
+            s_active.Add(-1, MethodOf(exchange), SchemeOf(exchange));
         if (s_duration.Enabled)
         {
-            var tags = new TagList { MethodOf(exchange), _scheme, { "http.response.status_code", exchange.Status }, { "network.protocol.version", VersionOf(exchange) } };
+            var tags = new TagList { MethodOf(exchange), SchemeOf(exchange), { "http.response.status_code", exchange.Status }, { "network.protocol.version", VersionOf(exchange) } };
             if (exchange.Route?.Name is { } route)
                 tags.Add("http.route", route);
             if (failure is not null)
@@ -163,7 +169,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
         string method = (string)MethodOf(exchange).Value!;
         if (s_source.StartActivity(method == "_OTHER" ? "HTTP" : method, ActivityKind.Server, parent) is not { } activity)
             return null;
-        activity.SetTag("http.request.method", method).SetTag("url.scheme", _scheme.Value).SetTag("url.path", Encoding.ASCII.GetString(exchange.Path)).SetTag("network.protocol.version", VersionOf(exchange));
+        activity.SetTag("http.request.method", method).SetTag("url.scheme", SchemeOf(exchange).Value).SetTag("url.path", Encoding.ASCII.GetString(exchange.Path)).SetTag("network.protocol.version", VersionOf(exchange));
         if (exchange.Client is { } client)
             activity.SetTag("client.address", client.Address.ToString());
         if (exchange.TryGetHeader("user-agent"u8, out ReadOnlySpan<byte> agent))
@@ -197,11 +203,31 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
 
     public void Closed() => s_connections.Add(-1, _scheme);
 
-    /// <summary>One too many, of all or of its address.</summary>
-    public void Refused(bool isOfAddress, IPEndPoint? client)
+    /// <summary>Why a connection is not served.</summary>
+    public enum Refusal
     {
-        s_refused.Add(1, new KeyValuePair<string, object?>("reason", isOfAddress ? "address" : "all"));
-        _journal.OfClient(Journal.Of.Refusal, isOfAddress ? "Its address has all the connections that one may have (MaxConcurrentConnectionsPerAddress)." : "There are as many as the server takes (MaxConcurrentConnections).", client);
+        TooMany,
+        TooManyOfAddress,
+        NoProxy,
+        NoHeader,
+
+        /// <summary>It was over before it was accepted, and nobody knows whose it was: so does a proxy that only looks whether the server is there. There is nothing to tell.</summary>
+        HasLeft,
+    }
+
+    public void Refused(Refusal why, IPEndPoint? client)
+    {
+        if (why == Refusal.HasLeft)
+            return;
+        (string name, string reason) = why switch
+        {
+            Refusal.TooMany => ("all", "There are as many as the server takes (MaxConcurrentConnections)."),
+            Refusal.TooManyOfAddress => ("address", "Its address has all the connections that one may have (MaxConcurrentConnectionsPerAddress)."),
+            Refusal.NoProxy => ("not_a_proxy", "It came where the PROXY protocol is spoken, and is none of TrustedProxies."),
+            _ => ("no_proxy_header", "It came where the PROXY protocol is spoken, and does not begin with it: the proxy is to be told to send it."),
+        };
+        s_refused.Add(1, new KeyValuePair<string, object?>("reason", name));
+        _journal.OfClient(Journal.Of.Refusal, reason, client);
     }
 
     /// <summary>Why the connections that are left are cut in the end. That is told once, and not of each.</summary>

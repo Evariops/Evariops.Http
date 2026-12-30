@@ -39,7 +39,7 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
         _received = received;
         try
         {
-            Client = (IPEndPoint?)socket.RemoteEndPoint;
+            Peer = (IPEndPoint?)socket.RemoteEndPoint;
         }
         catch (SocketException)
         {
@@ -52,7 +52,7 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
 
     protected override IDuplexPipe Transport => this;
 
-    public override IPEndPoint? Client { get; }
+    protected override IPEndPoint? Peer { get; }
 
     private Departure _departure;
 

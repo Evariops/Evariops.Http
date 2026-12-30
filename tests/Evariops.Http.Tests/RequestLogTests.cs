@@ -108,7 +108,7 @@ public sealed partial class RequestLogTests
         if (version == 2)
         {
             var connection = new EngineConnection(_router, isHttp2: true);
-            connection.Clock.Observer = observer;
+            (connection.Clock.Observer, connection.Clock.IsTls) = (observer, true);
             await connection.SendAsync([.. Preface, .. Get(1, "/text?a=b"), .. Get(3, "/none")]);
             connection.TakeAnswer();
         }
@@ -191,6 +191,22 @@ public sealed partial class RequestLogTests
         Assert.NotEqual(connection, _book.Lines[0].Within["ConnectionId"]);
         ((ILogger)_book).Log(LogLevel.Information, 100, "of nobody", null, static (text, _) => text);
         Assert.Empty(_book.Lines[^1].Within);
+    }
+
+    /// <summary>By what a proxy says that is trusted: the server itself was asked in clear.</summary>
+    [Theory]
+    [InlineData("10.0.0.1:9", "https")]
+    [InlineData("192.0.2.1:9", "http")]
+    public async Task A_line_has_the_scheme_that_the_client_used(string peer, string scheme)
+    {
+        var proxies = new TrustedProxies([System.Net.IPNetwork.Parse("10.0.0.0/8")]);
+        var connection = new EngineConnection(_router) { Client = System.Net.IPEndPoint.Parse(peer) };
+        connection.Clock.Observer = NewObserver();
+        connection.Clock.Proxies = proxies.Has(connection.Client.Address) ? proxies : null;
+        await connection.SendAsync("GET /text HTTP/1.1\r\nHost: a\r\nX-Forwarded-Proto: https\r\n\r\n");
+        await connection.EndAsync();
+        Assert.StartsWith($"Request starting HTTP/1.1 GET {scheme}://a/text ", _book.Named(RequestLog.Started)[0].Message, StringComparison.Ordinal);
+        Assert.StartsWith($"Request finished HTTP/1.1 GET {scheme}://a/text ", _book.Named(RequestLog.Finished)[0].Message, StringComparison.Ordinal);
     }
 
     // ---- When they are not wanted -----------------------------------------------------------------------------

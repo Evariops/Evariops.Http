@@ -51,6 +51,7 @@ public static class HttpEngine
 
     internal static async Task ServeTls(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsOffer offer)
     {
+        watch.IsTls = true;
         using var late = new CancellationTokenSource(s_forHandshake);
         TlsPipe? tls;
         await using (late.Token.UnsafeRegister(static w => ((ConnectionWatch)w!).Cut("The TLS handshake took too long."), watch))

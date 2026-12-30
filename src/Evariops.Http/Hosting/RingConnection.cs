@@ -10,7 +10,7 @@ internal sealed class RingConnection(IRingConnection connection, bool handlersMa
 {
     protected override IDuplexPipe Transport => connection;
 
-    public override IPEndPoint? Client => connection.RemoteAddress;
+    protected override IPEndPoint? Peer => connection.RemoteAddress;
 
     public override CancellationToken ClientLeft => connection.Closed;
 

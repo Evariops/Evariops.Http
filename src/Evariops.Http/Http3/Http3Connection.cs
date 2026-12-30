@@ -64,6 +64,7 @@ internal sealed class Http3Connection
         _quic = quic;
         _router = router;
         _watch = watch;
+        watch.IsTls = true; // there is no HTTP/3 without
         watch.WaitsFor = WaitsFor;
         watch.Ends = Stop;
     }

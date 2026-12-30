@@ -26,7 +26,7 @@ public abstract class Exchange
     }
 
     // For who watches over the server (Observer)
-    internal bool IsWatched, IsActive;
+    internal bool IsWatched, IsActive, IsWatchedAsHttps;
     internal long BeganAt;
     internal System.Diagnostics.Activity? Activity;
     internal Hosting.RequestLog? Log;
@@ -46,9 +46,15 @@ public abstract class Exchange
                 return null;
             if (peer.Address.IsIPv4MappedToIPv6)
                 peer = new IPEndPoint(Hosting.TrustedProxies.Plain(peer.Address), peer.Port);
-            return Watch.Proxies is { } proxies && Head is not null ? proxies.ClientOf(this, peer) : peer;
+            return Watch.Proxies is { } proxies && Head is not null ? proxies.ClientOf(this, peer, out _) : peer;
         }
     }
+
+    /// <summary>
+    /// Whether the client asked over TLS: that of the server, or that of a proxy that the server was told to trust (<see cref="HttpServerOptions.TrustedProxies"/>), which says so by <c>X-Forwarded-Proto</c>, or as the
+    /// connection began (<see cref="HttpServer.ListenProxyProtocol(string, Tls.TlsCertificate[])"/>). It is what a URL of the application begins with, for its clients: <c>https</c> or <c>http</c>.
+    /// </summary>
+    public bool IsHttps => (Watch.Proxies is { } proxies && Head is not null && Watch.Client is { } peer ? proxies.IsHttps(this, peer) : null) ?? Watch.IsTls;
 
     private Departure _departure;
     private CancellationTokenRegistration _transport; // which tells of it, over some versions

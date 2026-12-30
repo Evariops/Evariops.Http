@@ -81,6 +81,9 @@ public abstract class ConnectionWatch
     /// <summary>When its client is one of these: it says whom each request is of.</summary>
     internal TrustedProxies? Proxies { get; set; }
 
+    /// <summary>Whether the client came over TLS: that of the server, or that of a proxy which said so as the connection began.</summary>
+    internal bool IsTls { get; set; }
+
     /// <summary>Where HTTP/3 is, as the first response of the connection tells it (RFC 7838, 3), or null: it is nowhere, or that was told.</summary>
     internal byte[]? Announces { get; set; }
 

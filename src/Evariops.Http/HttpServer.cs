@@ -23,6 +23,9 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         /// <summary>Whether the server does without it on a machine that has no such address.</summary>
         public bool MayBeMissing { get; init; }
 
+        /// <summary>Whether each of its connections begins with what a proxy says of it (<see cref="ProxyHeader"/>).</summary>
+        public bool IsProxied { get; init; }
+
         /// <summary>Where HTTP/3 is, for its connections to tell.</summary>
         public byte[]? Announces;
 
@@ -98,17 +101,55 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     public HttpServer Listen(string url, params TlsCertificate[] tls)
     {
         ArgumentNullException.ThrowIfNull(tls);
-        ListenUrl where = ListenUrl.Parse(url);
-        if (where.IsHttps != tls.Length > 0)
-            throw new ArgumentException(where.IsHttps ? $"'{url}' takes a certificate." : $"'{url}' is in clear, and takes no certificate: https:// does.", nameof(tls));
-        return Add(where, where.IsHttps ? TlsOffer.Of(tls, _options.Cryptography) : null, isHttp2: false);
+        return Add(ListenUrl.Parse(url), url, tls, isProxied: false);
     }
 
-    private HttpServer Add(ListenUrl where, TlsOffer? tls, bool isHttp2)
+    private HttpServer Add(ListenUrl where, string url, TlsCertificate[] tls, bool isProxied) =>
+        where.IsHttps != tls.Length > 0
+            ? throw new ArgumentException(where.IsHttps ? $"'{url}' takes a certificate." : $"'{url}' is in clear, and takes no certificate: https:// does.", nameof(tls))
+            : Add(where, where.IsHttps ? TlsOffer.Of(tls, _options.Cryptography) : null, isHttp2: false, isProxied);
+
+    private HttpServer Add(ListenUrl where, TlsOffer? tls, bool isHttp2, bool isProxied = false)
     {
         for (int i = 0; i < where.Addresses.Length; i++)
-            Add(new Endpoint(where.Addresses[i], tls, isHttp2) { MayBeMissing = i > 0 });
+            Add(new Endpoint(where.Addresses[i], tls, isHttp2) { MayBeMissing = i > 0, IsProxied = isProxied });
         return this;
+    }
+
+    /// <summary>
+    /// Adds an endpoint for a proxy or a load balancer that carries TCP, and says as each connection begins whose it is: by the PROXY protocol of HAProxy, in either version. <see cref="Exchange.Client"/> is the client
+    /// then, and not that proxy, and the connections of one client are counted together (<see cref="HttpServerLimits.MaxConcurrentConnectionsPerAddress"/>).
+    /// </summary>
+    /// <remarks>
+    /// It is for such proxies alone: a connection of another than <see cref="HttpServerOptions.TrustedProxies"/> is closed, and so is one that does not begin with that protocol. What asks the server directly, as what looks
+    /// whether it is well, is to do it at another endpoint. HTTP/3 is not beside this one: it does not come over TCP.
+    /// </remarks>
+    /// <param name="url">Where to listen, as <see cref="Listen(string, TlsCertificate[])"/> takes it: <c>http://*:8080</c>.</param>
+    /// <param name="tls">For <c>https://</c>, and for it alone, the certificates: the proxy carries the TLS of the client as it is.</param>
+    /// <returns>This server.</returns>
+    /// <exception cref="ArgumentException">The URL does not say where to listen, or the certificates do not go with it, or not together.</exception>
+    /// <exception cref="InvalidOperationException">The server was told of no proxy to trust.</exception>
+    public HttpServer ListenProxyProtocol(string url, params TlsCertificate[] tls)
+    {
+        ArgumentNullException.ThrowIfNull(tls);
+        ThrowUnlessProxied();
+        return Add(ListenUrl.Parse(url), url, tls, isProxied: true);
+    }
+
+    /// <inheritdoc cref="ListenProxyProtocol(string, TlsCertificate[])"/>
+    /// <param name="address">Where to listen.</param>
+    /// <param name="tls">For TLS, the certificates, as <see cref="Listen(IPEndPoint, TlsCertificate[])"/> takes them. None: in clear.</param>
+    public HttpServer ListenProxyProtocol(IPEndPoint address, params TlsCertificate[] tls)
+    {
+        ArgumentNullException.ThrowIfNull(tls);
+        ThrowUnlessProxied();
+        return Add(new Endpoint(address, tls.Length == 0 ? null : TlsOffer.Of(tls, _options.Cryptography), isHttp2: false) { IsProxied = true });
+    }
+
+    private void ThrowUnlessProxied()
+    {
+        if (_proxies is null)
+            throw new InvalidOperationException("The proxies that speak the PROXY protocol are to be named (HttpServerOptions.TrustedProxies): any client could name another address than its own.");
     }
 
     /// <summary>Adds an endpoint of HTTP/1.1 in clear, or of TLS, over which each client chooses among the versions that this offers.</summary>
@@ -206,8 +247,8 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             ThrowIfStarted();
             if (_endpoints.Count == 0)
                 throw new InvalidOperationException("The server has nowhere to listen.");
-            if (_http3 is not null && (_endpoints.Exists(static e => e.Listens is not null) || !_endpoints.Exists(static e => e.Tls is not null)))
-                throw new InvalidOperationException("HTTP/3 goes beside endpoints of TLS: there is none, or it was given one of its own already.");
+            if (_http3 is not null && (_endpoints.Exists(static e => e.Listens is not null) || !_endpoints.Exists(static e => e.Tls is not null && !e.IsProxied)))
+                throw new InvalidOperationException("HTTP/3 goes beside endpoints of TLS that clients reach themselves: there is none, or it was given one of its own already.");
             foreach (Endpoint endpoint in _endpoints)
                 endpoint.Tls?.ThrowUnlessSupported();
             RingTransport? rings = RingsToUse();
@@ -253,7 +294,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             string protocols = endpoint.Tls is not { } tls ? endpoint.IsHttp2 ? "HTTP/2" : "HTTP/1.1"
                 : string.Join(", ", tls.Protocols.Reverse().Select(static p => p.AsSpan().SequenceEqual("h2"u8) ? "HTTP/2" : p.AsSpan().SequenceEqual("h3"u8) ? "HTTP/3" : "HTTP/1.1"))
                     + ", TLS " + string.Join(" and ", tls.Certificates.Select(static c => c.Profile == TlsProfile.Strict ? "strict" : "web").Distinct());
-            _journal.Listening($"{(endpoint.Tls is null ? "http" : "https")}://{listener.Address}", protocols);
+            _journal.Listening($"{(endpoint.Tls is null ? "http" : "https")}://{listener.Address}", endpoint.IsProxied ? protocols + ", PROXY protocol" : protocols);
         }
 
         LookAtCertificates();
@@ -286,7 +327,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
                 : context.Rings is not null
                 ? new RingListener(context.Rings.Listen(endpoint.Address), _options.HandlersMayBlock, _stopping.Token)
                 : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell);
-            if (_http3 is not null && endpoint.Tls is not null)
+            if (_http3 is not null && endpoint.Tls is not null && !endpoint.IsProxied)
             {
                 try
                 {
@@ -331,10 +372,12 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     {
         while (await listener.AcceptAsync().ConfigureAwait(false) is { } connection)
         {
-            bool isOneOfTooMany = Interlocked.Increment(ref _open) - 1 > _options.Limits.MaxConcurrentConnections;
-            if (isOneOfTooMany || !HasPlace(connection))
+            Observer.Refusal? refusal = Interlocked.Increment(ref _open) - 1 > _options.Limits.MaxConcurrentConnections ? Observer.Refusal.TooMany
+                : endpoint.IsProxied ? connection.Client is not { } proxy ? Observer.Refusal.HasLeft : _proxies!.Has(proxy.Address) ? null : Observer.Refusal.NoProxy
+                : HasPlace(connection) ? null : Observer.Refusal.TooManyOfAddress;
+            if (refusal is { } why)
             {
-                endpoint.Observer.Refused(isOfAddress: !isOneOfTooMany, connection.Client);
+                endpoint.Observer.Refused(why, connection.Client);
                 connection.Refuse();
                 Release();
                 continue;
@@ -365,11 +408,30 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         return true;
     }
 
+    /// <summary>Has the proxy say whose connection it is, and whether that one may have it. What it says of nobody is its own, or of somebody that it cannot name: nothing is counted, and nothing that comes is believed.</summary>
+    private async ValueTask<bool> IsLetInAsync(ByteConnection connection, Endpoint endpoint)
+    {
+        switch (await connection.ReadProxyHeaderAsync().ConfigureAwait(false))
+        {
+            case ProxyHeader.Answer.Whole when connection.Proxied is null || HasPlace(connection):
+                return true;
+            case ProxyHeader.Answer.Whole:
+                endpoint.Observer.Refused(Observer.Refusal.TooManyOfAddress, connection.Client);
+                return false;
+            case ProxyHeader.Answer.Wrong:
+                endpoint.Observer.Refused(Observer.Refusal.NoHeader, connection.Client);
+                return false;
+            default:
+                return false; // it is over
+        }
+    }
+
     private async Task ServeAsync(ServerConnection connection, Endpoint endpoint)
     {
         try
         {
-            await connection.ServeAsync(_router, endpoint.Tls, endpoint.IsHttp2).ConfigureAwait(false);
+            if (!endpoint.IsProxied || await IsLetInAsync((ByteConnection)connection, endpoint).ConfigureAwait(false))
+                await connection.ServeAsync(_router, endpoint.Tls, endpoint.IsHttp2).ConfigureAwait(false);
         }
         catch (Exception e)
         {

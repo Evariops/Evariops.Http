@@ -22,9 +22,14 @@ public sealed class HttpServerOptions
     public HttpServerLimits Limits { get; init; } = new();
 
     /// <summary>
-    /// The proxies that stand between the server and its clients, by their networks: what they say of whom a request is of is believed (<c>X-Forwarded-For</c>, which each has to add to), and
-    /// <see cref="Exchange.Client"/> tells it. None unless told: any client could say as much of itself.
+    /// The proxies that stand between the server and its clients, by their networks: what they say of whom a request is of is believed, and <see cref="Exchange.Client"/> and <see cref="Exchange.IsHttps"/> tell it. None
+    /// unless told: any client could say as much of itself.
     /// </summary>
+    /// <remarks>
+    /// Those that speak HTTP say it by <c>X-Forwarded-For</c>, which each has to add to, and <c>X-Forwarded-Proto</c>, which it has to set: nginx and HAProxy do so once they are told, and leave them as the client wrote
+    /// them otherwise. Those that carry TCP say it by the PROXY protocol, at an endpoint of theirs (<see cref="HttpServer.ListenProxyProtocol(string, TlsCertificate[])"/>). One that carries TCP and does not is not to be
+    /// named here: it does not see what its clients write in their requests.
+    /// </remarks>
     public IReadOnlyList<IPNetwork> TrustedProxies { get; init; } = [];
 
     /// <summary>

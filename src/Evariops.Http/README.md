@@ -298,11 +298,38 @@ The `ActivitySource` has an activity for each request, within that of its client
 ## Behind a proxy
 
 ```csharp
-var options = new HttpServerOptions { TrustedProxies = [IPNetwork.Parse("10.0.0.0/8")] };
+var app = new HttpServer(new HttpServerOptions { TrustedProxies = [IPNetwork.Parse("10.0.0.0/8")] });
+
+app.Listen("http://*:8080");              // for proxies that speak HTTP
+app.ListenProxyProtocol("http://*:8081"); // for those that carry TCP
 ```
 
-`Exchange.Client` tells then whom a request is of, and not which proxy it came by: the last address of `X-Forwarded-For` that is no proxy of yours. Name them all, and nobody else: a client could say
-anything of itself. Each of them has to add to that field what it was asked from, as they do unless told otherwise. These proxies may open as many connections as the server takes.
+`Exchange.Client` tells then whom a request is of, and not which proxy it came by, and `Exchange.IsHttps` whether that client asked over TLS, though the proxy may ask in clear. The log, the metrics and the traces say the same.
+
+| | A proxy that speaks HTTP | One that carries TCP |
+|:--|:--|:--|
+| Such as | nginx, HAProxy, Traefik, an ALB of AWS, a CDN | an NLB of AWS, HAProxy in TCP mode, the `stream` of nginx |
+| It says whose a request is | by `X-Forwarded-For` and `X-Forwarded-Proto` | as the connection begins, by the PROXY protocol, version 1 or 2: it has to be told to |
+| The connections of one address (`MaxConcurrentConnectionsPerAddress`) | the proxy may have as many as there are | those of each client are counted |
+
+- **Name all your proxies, and nobody else.** Any client could say as much of itself.
+- **A proxy that speaks HTTP has to be told to say it.** Out of the box, nginx and HAProxy leave both fields as the client wrote them, and a client is then whom it likes:
+
+  ```nginx
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  ```
+
+  ```haproxy
+  option forwardfor
+  http-request set-header X-Forwarded-Proto %[ssl_fc,iif(https,http)]
+  ```
+
+- **A proxy that carries TCP and does not speak the PROXY protocol is not to be named.** It does not see the requests: what a client writes in them of itself would be believed. If all its clients are too many for one address, raise
+  `MaxConcurrentConnectionsPerAddress`.
+- **Where the PROXY protocol is spoken, nothing else is.** A connection of anybody else is closed, and so is one that does not begin with it. What asks the server directly, as the probes of Kubernetes do, needs an endpoint of
+  its own.
+- `Forwarded` (RFC 7239) is not read: most proxies know nothing of it, and leave it as the client wrote it.
 
 ## TLS
 
