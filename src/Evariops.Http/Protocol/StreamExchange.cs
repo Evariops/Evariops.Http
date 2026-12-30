@@ -120,7 +120,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         {
             case FieldKind.Method:
                 Once(Seen.Method);
-                Verb = Verbs.Parse(text);
+                SetVerb(text);
                 _malformed |= !Grammar.IsToken(text);
                 break;
             case FieldKind.Path:

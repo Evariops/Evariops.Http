@@ -172,13 +172,14 @@ System.InvalidOperationException: ...
 var options = new HttpServerOptions
 {
     Logger = loggerFactory.CreateLogger("Evariops.Http"),
-    Served = (exchange, elapsed) => log.Write($"{exchange.Client} {exchange.Verb} {Encoding.ASCII.GetString(exchange.Path)} {exchange.Status} {elapsed.TotalMilliseconds} ms"),
+    LogsRequests = true, // see below
 };
 ```
 
 | | What | Level |
 |:--|:--|:--|
-| 1 to 5 | where it listens and that it stops; that io_uring is not to be had; the connections that had to be cut at the end | information, warning |
+| 1, 2 | each request, if `LogsRequests` is set | information |
+| 14 to 18 | where it listens and that it stops; that io_uring is not to be had; the connections that had to be cut at the end | information, warning |
 | 10 to 12 | a handler that failed, with the method and the path of its request and never the query, which may have secrets; a connection, or the server itself | error |
 | 20 to 23 | a certificate that was renewed, that cannot be, or that nobody renews: when a fifth of its time is left or a month, once a day | information to error |
 | 30 to 35 | clients that do not agree on TLS, that are one too many, or that were cut | information, warning |
@@ -187,7 +188,28 @@ Those of the last row are brought about by clients: the first of each reason has
 says nothing is not worth a line.
 
 The standard error is written by a thread of its own, and nobody waits for it: when more than a thousand lines wait for whoever reads them, those that follow are lost, and counted. A logger of yours is called where
-it happens, several at once: it is to be quick. So is `Served`, which is told of each request that a handler served.
+it happens, several at once: it is to be quick.
+
+### Requests
+
+With `LogsRequests`, each request has two lines, which are those of ASP.NET Core: the same words, the same names for what they are made of (`StatusCode`, `Path`, `ElapsedMilliseconds`...), and the numbers 1 and 2.
+
+```text
+2026-12-30T20:11:42.512Z info  Request starting HTTP/1.1 POST http://localhost:8080/users - application/json 21
+2026-12-30T20:11:42.513Z info  Request finished HTTP/1.1 POST http://localhost:8080/users - 201 21 application/json 0.4127ms
+```
+
+They are within a scope that has the `ConnectionId`, the `RequestId` and the `RequestPath`, and so is what a handler logs by the same factory. Three things to know:
+
+- The query is in them, as it is in those of ASP.NET Core. If your clients put secrets there, they are in your log.
+- A path keeps its escapes when it has a line end or a control character among them. ASP.NET Core writes these as they are, and a client can write lines of its own.
+- A client that has left before its response has a 499.
+
+They cost more than most requests do, so they are off unless you set them. For another form, or to have the address of the client, `Served` is told of each request once it has its response. It is to be quick too:
+
+```csharp
+Served = (exchange, elapsed) => log.Write($"{exchange.Client} {exchange.Verb} {Encoding.ASCII.GetString(exchange.Path)} {exchange.Status} {elapsed.TotalMilliseconds} ms"),
+```
 
 Whoever listens to .NET's metrics and traces, as the libraries of OpenTelemetry do, has these by the name `Evariops.Http`. When nobody does, they cost nothing that counts.
 

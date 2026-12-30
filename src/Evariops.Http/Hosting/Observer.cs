@@ -42,6 +42,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
     }
 
     private readonly ServedHandler? _served = options?.Served;
+    private readonly bool _logsRequests = options is { LogsRequests: true }, _isTold = options is { LogsRequests: true } or { Served: not null };
     private readonly Journal _journal = journal ?? (options is null ? Journal.None : new Journal(options.Logger));
     private readonly KeyValuePair<string, object?> _scheme = new("url.scheme", isTls ? "https" : "http");
 
@@ -50,7 +51,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
     private bool IsWanted
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _served is not null || s_duration.Enabled || s_active.Enabled || s_source.HasListeners();
+        get => _isTold || s_duration.Enabled || s_active.Enabled || s_source.HasListeners();
     }
 
     /// <summary>Has a request served. <see cref="End"/> follows once it has its response, if <see cref="Exchange.IsWatched"/>.</summary>
@@ -66,18 +67,40 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
         exchange.IsActive = s_active.Enabled;
         if (exchange.IsActive)
             s_active.Add(1, MethodOf(exchange), _scheme);
-        if (!s_source.HasListeners())
+        RequestLog? log = exchange.Log = _logsRequests && _journal.WantsRequests ? new RequestLog(exchange, (string)_scheme.Value!) : null;
+        if (log is null && !s_source.HasListeners())
             return router.Serve(exchange);
         Activity? before = Activity.Current;
-        exchange.Activity = Trace(exchange);
+        IDisposable? scope = null;
+        if (s_source.HasListeners())
+            exchange.Activity = Trace(exchange);
         try
         {
-            return router.Serve(exchange); // what it waits for goes on within the activity
+            if (log is not null)
+            {
+                scope = _journal.Enter(log);
+                _journal.Tell(RequestLog.Started, log.Starts(exchange));
+            }
+
+            return router.Serve(exchange); // what it waits for goes on within the activity and the scope
         }
         finally
         {
+            Journal.Leave(scope);
             Activity.Current = before; // and the connection does not
         }
+    }
+
+    /// <summary>The last line of a request, within its scope and its activity.</summary>
+    private void Log(RequestLog log, Exchange exchange, Exception? error, TimeSpan elapsed)
+    {
+        Activity? before = Activity.Current;
+        if (exchange.Activity is { } activity)
+            Activity.Current = activity;
+        IDisposable? scope = _journal.Enter(log);
+        _journal.Tell(RequestLog.Finished, log.Ends(exchange, error, elapsed));
+        Journal.Leave(scope);
+        Activity.Current = before;
     }
 
     /// <summary>The request has its response, or will have none. Its head is still there.</summary>
@@ -96,6 +119,12 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
             if (failure is not null)
                 tags.Add("error.type", failure);
             s_duration.Record(elapsed.TotalSeconds, tags);
+        }
+
+        if (exchange.Log is { } log)
+        {
+            exchange.Log = null;
+            Log(log, exchange, error, elapsed);
         }
 
         if (exchange.Activity is { } activity)

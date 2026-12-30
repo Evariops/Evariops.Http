@@ -64,7 +64,7 @@ public abstract class LogTests
             await Task.Delay(5, Cancelled);
         await Task.Delay(100, Cancelled); // for its handler to have begun: else, it just ends
         await server.StopAsync(Cancelled);
-        Assert.Equal((LogLevel.Warning, 1), (Assert.Single(_book.Named(5)).Level, _book.Named(5)[0].Of["Connections"]));
+        Assert.Equal((LogLevel.Warning, 1), (Assert.Single(_book.Named(18)).Level, _book.Named(18)[0].Of["Connections"]));
         Assert.Empty(_book.Named(34)); // that is told once
     }
 
@@ -165,6 +165,6 @@ public abstract class LogTests
         }
 
         await server.StopAsync(Cancelled);
-        Assert.All(_book.Lines, static l => Assert.True(l.Id < 10, l.Message));
+        Assert.All(_book.Lines, static l => Assert.True(l.Id is >= 14 and <= 18, l.Message));
     }
 }

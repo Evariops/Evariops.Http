@@ -92,6 +92,21 @@ public abstract class ConnectionWatch
     /// <summary>The failure that <see cref="Observer"/> was told of already: it ends the connection too.</summary>
     internal Exception? Told { get; set; }
 
+    private static long s_lastId = DateTime.UtcNow.Ticks; // for those of another run to be others
+
+    private string? _id;
+    private int _requests;
+
+    /// <summary>The name of the connection in the log, which it has once it is asked for.</summary>
+    internal string Id => _id ?? Interlocked.CompareExchange(ref _id, string.Create(13, Interlocked.Increment(ref s_lastId), static (into, id) =>
+    {
+        for (int i = into.Length - 1; i >= 0; i--, id >>= 5)
+            into[i] = "0123456789ABCDEFGHIJKLMNOPQRSTUV"[(int)(id & 31)];
+    }), null) ?? _id;
+
+    /// <summary>The name of its next request.</summary>
+    internal string NextRequestId() => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Id}:{Interlocked.Increment(ref _requests):X8}");
+
     /// <summary>The same as <see cref="Abort"/>, that is counted.</summary>
     internal void Cut(string reason)
     {

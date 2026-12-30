@@ -62,7 +62,14 @@ public sealed class HttpServerOptions
     public ILogger? Logger { get; init; } = StandardError.Instance;
 
     /// <summary>
-    /// Told of each request that a handler served, once it has its response: enough for a log of accesses. Called on the thread that served it, several at once, and quick: the connection waits for it.
+    /// Whether <see cref="Logger"/> has the requests too, as ASP.NET Core writes them: a line when one starts, and one when it has its response, with its status, its length and how long it took. False unless it is
+    /// told: these lines cost more than most requests do.
+    /// </summary>
+    /// <remarks>They have the query, as those of ASP.NET Core do: mind what your clients put there. The standard error loses those that it has no time for, and counts them.</remarks>
+    public bool LogsRequests { get; init; }
+
+    /// <summary>
+    /// Told of each request that a handler served, once it has its response: for a log of your own form, <see cref="LogsRequests"/> being that of ASP.NET Core. Called on the thread that served it, several at once, and quick: the connection waits for it.
     /// Beside this, the server has metrics and traces for whoever listens to those of .NET, a <c>Meter</c> and an <c>ActivitySource</c> of the name <c>Evariops.Http</c>.
     /// </summary>
     public ServedHandler? Served { get; init; }

@@ -125,7 +125,13 @@ var app = new HttpServer(new HttpServerOptions { Cryptography = AwsLcCryptograph
 
 Your clients won't notice. You take on one duty, though: your distribution won't patch it for you, so keep the package up to date.
 
-**And also** logs that say why somebody could not connect, gRPC-ready trailers, WebSocket compression, OpenTelemetry-style metrics and traces, limits against slow or greedy clients, and a shutdown that lets
+**Logs.** The server says on the standard error where it listens, what goes wrong and why somebody could not connect, or tells it to any `ILogger` you give it. Want every request in there too? They look just like ASP.NET Core's:
+
+```csharp
+var app = new HttpServer(new HttpServerOptions { LogsRequests = true });
+```
+
+**And also** gRPC-ready trailers, WebSocket compression, OpenTelemetry-style metrics and traces, limits against slow or greedy clients, and a shutdown that lets
 running requests finish.
 
 ## Is it fast?

@@ -29,6 +29,7 @@ public abstract class Exchange
     internal bool IsWatched, IsActive;
     internal long BeganAt;
     internal System.Diagnostics.Activity? Activity;
+    internal Hosting.RequestLog? Log;
 
     /// <summary>The connection that the request came by.</summary>
     internal abstract Hosting.ConnectionWatch Watch { get; }
@@ -96,6 +97,15 @@ public abstract class Exchange
 
     /// <summary>The method of the request.</summary>
     public Verb Verb { get; private protected set; }
+
+    /// <summary>The method of a request whose <see cref="Verb"/> is <see cref="Verb.Other"/>.</summary>
+    internal string? UnknownVerb;
+
+    private protected void SetVerb(ReadOnlySpan<byte> method)
+    {
+        Verb = Verbs.Parse(method);
+        UnknownVerb = Verb == Verb.Other ? Encoding.ASCII.GetString(method) : null;
+    }
 
     /// <summary>
     /// The path, in the one form that all those have that mean the same (RFC 3986, 6.2.2): letters, digits and <c>-._~</c> are not escaped, the escapes of others are in upper case, and segments of one dot or two
@@ -585,6 +595,7 @@ public abstract class Exchange
         Status = 200;
         RestAt = 0;
         Route = null;
+        UnknownVerb = null;
         _authorityLength = 0;
     }
 }

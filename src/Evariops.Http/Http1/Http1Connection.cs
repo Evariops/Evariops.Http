@@ -423,7 +423,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         int end = request.IndexOf((byte)' ');
         if (end <= 0 || !Grammar.IsToken(request[..end]))
             RequestException.Throw(400, "The request line is not valid.");
-        Verb = Verbs.Parse(request[..end]);
+        SetVerb(request[..end]);
         return end + 1;
     }
 
@@ -758,6 +758,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         Clock.Stamp now = Clock.Now;
         int at;
+        Log?.Sends(contentType, Status is 204 or 304 ? -1 : length);
         if (Status == 200)
         {
             now.Ok.CopyTo(span);

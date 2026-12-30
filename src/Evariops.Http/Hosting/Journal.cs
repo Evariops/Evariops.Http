@@ -19,21 +19,44 @@ internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = nul
     private readonly ILogger _logger = logger is null ? NullLogger.Instance : new Guarded(logger);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
+    // ---- Requests ------------------------------------------------------------------------------------------------
+
+    /// <summary>Whether anybody wants the lines of requests: it may change while the server runs.</summary>
+    public bool WantsRequests => _logger.IsEnabled(LogLevel.Information);
+
+    /// <summary>A line of a request.</summary>
+    public void Tell(int id, RequestLog.Line line) => _logger.Log(LogLevel.Information, new EventId(id), line, null, static (line, _) => line.ToString());
+
+    /// <summary>What is logged from here on is of a request, by whoever logs it, until <see cref="Leave"/>.</summary>
+    public IDisposable? Enter(RequestLog request) => _logger.BeginScope(request.Scope);
+
+    public static void Leave(IDisposable? scope)
+    {
+        try
+        {
+            scope?.Dispose();
+        }
+        catch (Exception)
+        {
+            // It is of the same logger, that nobody can be told of
+        }
+    }
+
     // ---- The life of the server ----------------------------------------------------------------------------------
 
-    [LoggerMessage(1, LogLevel.Information, "Listening at {Address} ({Protocols})")]
+    [LoggerMessage(14, LogLevel.Information, "Listening at {Address} ({Protocols})")]
     public partial void Listening(string address, string protocols);
 
-    [LoggerMessage(2, LogLevel.Information, "io_uring is not to be had here, and .NET's sockets carry the connections. In a container, it is for its seccomp profile to allow it")]
+    [LoggerMessage(15, LogLevel.Information, "io_uring is not to be had here, and .NET's sockets carry the connections. In a container, it is for its seccomp profile to allow it")]
     public partial void HasNoRings();
 
-    [LoggerMessage(3, LogLevel.Information, "Stopping, with {Connections} connections open")]
+    [LoggerMessage(16, LogLevel.Information, "Stopping, with {Connections} connections open")]
     public partial void Stopping(int connections);
 
-    [LoggerMessage(4, LogLevel.Information, "Stopped")]
+    [LoggerMessage(17, LogLevel.Information, "Stopped")]
     public partial void Stopped();
 
-    [LoggerMessage(5, LogLevel.Warning, "{Connections} connections are cut, for they did not end in time")]
+    [LoggerMessage(18, LogLevel.Warning, "{Connections} connections are cut, for they did not end in time")]
     public partial void CutToStop(int connections);
 
     // ---- What fails ----------------------------------------------------------------------------------------------
@@ -183,7 +206,17 @@ internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = nul
     /// <summary>A logger that fails does not bring the server down with it.</summary>
     private sealed class Guarded(ILogger inner) : ILogger
     {
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull
+        {
+            try
+            {
+                return inner.BeginScope(state);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
 
         public bool IsEnabled(LogLevel level)
         {

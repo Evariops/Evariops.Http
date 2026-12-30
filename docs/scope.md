@@ -37,7 +37,7 @@ server slower than it was is not taken.
 | A bound to what all clients together make the server hold | there (see below) |
 | Metrics and traces, by what .NET has for them and the names of OpenTelemetry | there |
 | A log of what the server does, of what fails and of the clients that it refuses, by the `ILogger` of .NET, and on the standard error when it is given none | there. What clients bring about has a line a minute for each reason, whoever tries. For .NET 10, it takes a package that .NET 11 has in it |
-| A log of accesses | to whom the options name (`Served`); how it is written is the application's |
+| A log of requests, by the lines of ASP.NET Core and within the same scopes (`LogsRequests`) | there, for who asks for it. It has no address of the client, as that one has none. Whoever wants another form is told of each request (`Served`) |
 | Connections on io_uring, by Evariops.IO.Rings.Transport | there, and used wherever the system has it |
 | Connections on .NET's sockets, where io_uring is refused, as in a container by default | there, taken without being asked |
 

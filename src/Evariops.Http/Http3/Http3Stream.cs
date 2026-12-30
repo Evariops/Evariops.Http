@@ -438,9 +438,12 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private void WriteHead(ReadOnlySpan<byte> contentType, long length, bool hasBody)
     {
         const int FrameHeader = 5;
+        if (Status is 204 or 304)
+            length = -1;
+        Log?.Sends(contentType, length);
         ReadOnlySpan<byte> others = _fields is null ? default : _fields.Written;
         Span<byte> span = _out.GetSpan(FrameHeader + QpackEncoder.MostBytes(contentType.Length) + others.Length + 1 + Varint.MostBytes);
-        int size = QpackEncoder.Write(span[FrameHeader..], StatusToTell, contentType, Status is 204 or 304 ? -1 : length);
+        int size = QpackEncoder.Write(span[FrameHeader..], StatusToTell, contentType, length);
         others.CopyTo(span[(FrameHeader + size)..]);
         size += others.Length;
         span[0] = (byte)Http3Frame.Headers;

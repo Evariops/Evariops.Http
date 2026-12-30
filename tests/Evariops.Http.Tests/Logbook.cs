@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 
@@ -12,7 +13,14 @@ internal sealed class Logbook : ILogger
     /// <param name="Message">What it says.</param>
     /// <param name="Exception">What was thrown.</param>
     /// <param name="Of">What the message is made of, by its names.</param>
-    public sealed record Line(LogLevel Level, int Id, string Message, Exception? Exception, IReadOnlyDictionary<string, object?> Of);
+    /// <param name="Within">What it is logged within, by its names.</param>
+    public sealed record Line(LogLevel Level, int Id, string Message, Exception? Exception, IReadOnlyDictionary<string, object?> Of, IReadOnlyDictionary<string, object?> Within)
+    {
+        /// <summary>The activity that it is logged within.</summary>
+        public Activity? Traced { get; } = Activity.Current;
+    }
+
+    private readonly LoggerExternalScopeProvider _scopes = new(); // as the loggers of .NET have
 
     private readonly ConcurrentQueue<Line> _lines = new();
 
@@ -35,12 +43,20 @@ internal sealed class Logbook : ILogger
         return Named(id)[0];
     }
 
-    IDisposable? ILogger.BeginScope<TState>(TState state) => null;
+    IDisposable? ILogger.BeginScope<TState>(TState state) => _scopes.Push(state);
 
     bool ILogger.IsEnabled(LogLevel logLevel) => true;
 
-    void ILogger.Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-        _lines.Enqueue(new Line(logLevel, eventId.Id, formatter(state, exception), exception, (state as IEnumerable<KeyValuePair<string, object?>> ?? []).ToDictionary()));
+    void ILogger.Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        var within = new Dictionary<string, object?>();
+        _scopes.ForEachScope(static (scope, within) =>
+        {
+            foreach ((string name, object? value) in scope as IEnumerable<KeyValuePair<string, object?>> ?? [])
+                within[name] = value;
+        }, within);
+        _lines.Enqueue(new Line(logLevel, eventId.Id, formatter(state, exception), exception, (state as IEnumerable<KeyValuePair<string, object?>> ?? []).ToDictionary(), within));
+    }
 
     /// <summary>The servers of the tests that are given no logger write where they do for whoever has just begun: not among what the tests say.</summary>
     [ModuleInitializer]

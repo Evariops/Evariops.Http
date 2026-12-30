@@ -31,6 +31,7 @@ public sealed class ObservingTests
         {
             Served = (exchange, elapsed) => _served.Enqueue($"{exchange.Verb} {Encoding.ASCII.GetString(exchange.Path)[_root.Length..]} {exchange.Status} {exchange.Version.ToString(2)} {elapsed >= TimeSpan.Zero}"),
             Logger = _failed,
+            LogsRequests = true,
         };
         _router = new Router()
             .Map(Verb.Get, _root + "/hello", static exchange =>
@@ -196,7 +197,7 @@ public sealed class ObservingTests
     public async Task Whoever_is_told_may_fail()
     {
         var connection = new EngineConnection(_router);
-        connection.Clock.Observer = new Observer(new HttpServerOptions { Served = static (_, _) => throw new InvalidOperationException("No."), Logger = new Failing() }, isTls: false);
+        connection.Clock.Observer = new Observer(new HttpServerOptions { Served = static (_, _) => throw new InvalidOperationException("No."), Logger = new Failing(), LogsRequests = true }, isTls: false);
         for (int i = 0; i < 3; i++)
         {
             await connection.SendAsync($"GET {_root}/hello HTTP/1.1\r\nHost: a\r\n\r\n");
@@ -258,6 +259,7 @@ public sealed class ObservingTests
         Assert.Equal(("0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331", ActivityKind.Server), (mine.TraceId.ToString(), mine.ParentSpanId.ToString(), mine.Kind));
         Assert.Equal(($"GET {_root}/later/{{*rest}}", (object?)202, (object?)(_root + "/later/{*rest}")), (mine.DisplayName, mine.GetTagItem("http.response.status_code"), mine.GetTagItem("http.route")));
         Assert.Same(mine, _within);
+        Assert.All((int[])[1, 2], id => Assert.Same(mine, Assert.Single(_failed.Named(id)).Traced)); // for its lines to be found by its trace
         Assert.Null(Activity.Current);
     }
 }
