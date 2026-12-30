@@ -254,6 +254,8 @@ exchange of keys are refused, as any that has none: those of Meta, Alibaba and L
 | `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000, 9001 and 9002, case by case and section by section, over connections in memory |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |
+| `bench/Evariops.Http.AwsLc` | what the server takes of cryptography, by AWS-LC: only to be measured, nothing in `src` knows of it |
+| `bench/Evariops.Http.Crypto.Bench` | that against what the server has, call by call and for a whole connection |
 
 Still to come, each of them in C#:
 

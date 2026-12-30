@@ -8,6 +8,10 @@
     <Project Path="tests/Evariops.Http.Resilience/Evariops.Http.Resilience.csproj" />
     <Project Path="tests/Evariops.Http.Tests/Evariops.Http.Tests.csproj" />
   </Folder>
+  <Folder Name="/bench/">
+    <Project Path="bench/Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
+    <Project Path="bench/Evariops.Http.Crypto.Bench/Evariops.Http.Crypto.Bench.csproj" />
+  </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/WebServer/WebServer.csproj" />
   </Folder>
