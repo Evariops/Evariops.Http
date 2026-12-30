@@ -8,7 +8,8 @@ namespace Evariops.Http.Protocol;
 /// </summary>
 internal sealed class Head
 {
-    public const int MostBytes = 32 * 1024, MostFields = 100, MostTarget = 8 * 1024;
+    public const int MostFields = 100;
+    private const int Large = 33 * 1024; // from there on, it grows by less at a time: most of what such a head has is there already
 
     internal struct Field
     {
@@ -42,7 +43,7 @@ internal sealed class Head
     public void Ensure(int size)
     {
         if (Bytes.Length < size)
-            Array.Resize(ref Bytes, Math.Max(size, Math.Min(Bytes.Length * 2, MostBytes + 1024)));
+            Array.Resize(ref Bytes, Math.Max(size, Math.Min(Bytes.Length * 2, Math.Max(Large, Bytes.Length + Bytes.Length / 4))));
     }
 
     public void Add(int name, int nameLength, int value, int valueLength)

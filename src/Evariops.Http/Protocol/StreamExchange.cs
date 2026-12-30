@@ -24,7 +24,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
     private bool _asksForSocket; // an extended CONNECT (RFC 8441, RFC 9220)
     private StreamPipe? _socket; // that was accepted
     private WebSocketLink? _link;
-    private int _listSize, _path, _pathSize, _cookies;
+    private int _mostListSize, _listSize, _path, _pathSize, _cookies;
     private long _length;        // of the body, -1: not told
 
     /// <summary>The client has ended its side, and all that it sent has come.</summary>
@@ -47,6 +47,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         _seen = 0;
         _malformed = _isTrailer = TooLarge = _asksForSocket = IsToldToStop = IsInsideMessage = false;
         _listSize = _cookies = 0;
+        _mostListSize = Watch.Limits.MaxRequestHeadersTotalSize;
         _length = -1;
     }
 
@@ -80,10 +81,10 @@ internal abstract class StreamExchange : Exchange, IFieldSink
 
     public bool Counts(int length)
     {
-        if ((_listSize += length + 32) <= Head.MostBytes)
+        if ((_listSize += length + 32) <= _mostListSize)
             return true;
         TooLarge = true;
-        return _listSize <= Head.MostBytes * 4 ? false : throw TooMuch();
+        return _listSize <= _mostListSize * 4 ? false : throw TooMuch();
     }
 
     public void Add(FieldKind kind, int name, int nameLength, int value, int valueLength, bool isValueValid)
@@ -232,7 +233,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         head.Fields[first].ValueLength = head.Used - start;
     }
 
-    public bool IsTargetTooLong => _pathSize > Head.MostTarget;
+    public bool IsTargetTooLong => _pathSize > Watch.Limits.MaxRequestLineSize;
 
     /// <summary>Whether the client waits to be told before it sends its body.</summary>
     protected bool AsksWhetherToSend => TryGetHeader("expect"u8, out ReadOnlySpan<byte> expected) && System.Text.Ascii.EqualsIgnoreCase(expected, "100-continue"u8);

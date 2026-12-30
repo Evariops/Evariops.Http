@@ -28,7 +28,7 @@ public abstract class LogTests
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
-    private HttpServer NewServer(int mostConnections = 100) => new HttpServer(new HttpServerOptions { Transport = _transport, Cryptography = UnderTest.Cryptography, Logger = _book, MaxConnections = mostConnections, StopTimeout = TimeSpan.FromMilliseconds(100) })
+    private HttpServer NewServer(int mostConnections = 100) => new HttpServer(new HttpServerOptions { Transport = _transport, Cryptography = UnderTest.Cryptography, Logger = _book, Limits = new() { MaxConcurrentConnections = mostConnections }, ShutdownTimeout = TimeSpan.FromMilliseconds(100) })
         .MapGet("/hello", static x => x.Text("hello"u8))
         .MapGet("/waits", static async _ => await new TaskCompletionSource().Task)
         .MapGet("/fails", static _ => throw new InvalidOperationException("on purpose"));
@@ -95,7 +95,7 @@ public abstract class LogTests
         await second.ConnectAsync(server.Addresses[0], Cancelled);
         Logbook.Line told = await _book.WaitAsync(32);
         Assert.Equal((LogLevel.Warning, second.LocalEndPoint!.ToString()), (told.Level, told.Of["Client"]));
-        Assert.Contains("MaxConnections", told.Message, StringComparison.Ordinal);
+        Assert.Contains("MaxConcurrentConnections", told.Message, StringComparison.Ordinal);
     }
 
     // ---- Clients that do not agree with the server -----------------------------------------------------------------

@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Tls;
 using Evariops.IO.Rings.Transport;
@@ -72,17 +73,16 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         _router = router;
         _options = options ?? new HttpServerOptions();
         _journal = new Journal(_options.Logger);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.MaxConnections, nameof(options));
+        ArgumentNullException.ThrowIfNull(_options.Limits, nameof(options));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.Backlog, nameof(options));
-        int ofOne = _options.MaxConnectionsPerAddress ?? _options.MaxConnections - _options.MaxConnections / 4;
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ofOne, nameof(options));
-        if (ofOne < _options.MaxConnections)
+        int most = _options.Limits.MaxConcurrentConnections, ofOne = _options.Limits.MaxConcurrentConnectionsPerAddress ?? most - most / 4;
+        if (ofOne < most)
             _clients = new ClientCounts(ofOne);
         ArgumentNullException.ThrowIfNull(_options.Cryptography, nameof(options));
         ArgumentNullException.ThrowIfNull(_options.TrustedProxies, nameof(options));
         if (_options.TrustedProxies.Count > 0)
             _proxies = new TrustedProxies(_options.TrustedProxies);
-        ArgumentOutOfRangeException.ThrowIfLessThan(_options.StopTimeout, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThan(_options.ShutdownTimeout, TimeSpan.Zero, nameof(options));
     }
 
     void IRoutes.Add(Verb verb, string path, Handler handler) => ((IRoutes)_router).Add(verb, path, handler);
@@ -233,6 +233,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
                 throw;
             }
 
+            HeldBytes.Limit(_options.Limits.MaxTotalBufferSize);
             IsOnRings = rings is not null;
             _listeners = [.. listeners, .. http3];
             _certificates = [.. _endpoints.SelectMany(static e => e.Tls?.Certificates ?? []).Distinct()];
@@ -330,7 +331,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     {
         while (await listener.AcceptAsync().ConfigureAwait(false) is { } connection)
         {
-            bool isOneOfTooMany = Interlocked.Increment(ref _open) - 1 > _options.MaxConnections;
+            bool isOneOfTooMany = Interlocked.Increment(ref _open) - 1 > _options.Limits.MaxConcurrentConnections;
             if (isOneOfTooMany || !HasPlace(connection))
             {
                 endpoint.Observer.Refused(isOfAddress: !isOneOfTooMany, connection.Client);
@@ -340,6 +341,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             }
 
             connection.Observer = endpoint.Observer;
+            connection.Limits = _options.Limits;
             connection.Announces = endpoint.Announces;
             endpoint.Observer.Opened();
             _connections[connection] = endpoint;
@@ -455,7 +457,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
 
     /// <summary>
     /// Stops: nothing more is accepted, the connections that wait for a request end, and those that serve one end after it. What still runs after
-    /// <see cref="HttpServerOptions.StopTimeout"/> is cut.
+    /// <see cref="HttpServerOptions.ShutdownTimeout"/> is cut.
     /// </summary>
     /// <param name="cancellationToken">Cuts at once what still runs.</param>
     public Task StopAsync(CancellationToken cancellationToken = default)
@@ -476,7 +478,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         Look(); // those that wait for a request end now, and not at the next second
         Release();
         using var late = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        late.CancelAfter(_options.StopTimeout);
+        late.CancelAfter(_options.ShutdownTimeout);
         try
         {
             await _over.Task.WaitAsync(late.Token).ConfigureAwait(false);
@@ -490,6 +492,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         }
 
         await _timer!.DisposeAsync().ConfigureAwait(false);
+        HeldBytes.Forget(_options.Limits.MaxTotalBufferSize);
         _journal.TellCounts(isLast: true);
         _journal.Stopped();
     }

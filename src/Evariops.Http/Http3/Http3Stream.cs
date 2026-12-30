@@ -16,7 +16,7 @@ namespace Evariops.Http.Http3;
 /// </summary>
 internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 {
-    private const int MostBlock = 64 * 1024;    // of headers
+    private const int LeastBlock = 64 * 1024;   // of headers, that may come: twice what they may be, if that is more
     private const int MostWaiting = 64 * 1024;  // of what is written before its writer waits
     private const int MostAtOnce = 256 * 1024;  // of a body that is lent: a client has that long to take each
     private const int MostWithHead = 15 * 1024; // of the same, that leaves with the head: both fit in an array of 16 KB
@@ -77,6 +77,8 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     }
 
     internal override ConnectionWatch Watch => connection.Watch;
+
+    private int MostBlock => Math.Max(LeastBlock, 2 * Watch.Limits.MaxRequestHeadersTotalSize);
 
     private protected override CancellationToken Leaving => _quic.ClientLeft;
 

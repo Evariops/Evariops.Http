@@ -117,7 +117,7 @@ public abstract class Http3Tests : IAsyncDisposable
     private TlsCertificate[] Certificates => _cryptography.Supports(TlsProfile.Web) ? [_strict.ToCertificate(), _web.ToCertificate()] : [_strict.ToCertificate()];
 
     private HttpServer NewServer(int mostConnections = int.MaxValue, int? ofOneAddress = null) =>
-        new(_router, new HttpServerOptions { Transport = _transport, MaxConnections = mostConnections, MaxConnectionsPerAddress = ofOneAddress, Cryptography = _cryptography });
+        new(_router, new HttpServerOptions { Transport = _transport, Limits = new() { MaxConcurrentConnections = mostConnections, MaxConcurrentConnectionsPerAddress = ofOneAddress }, Cryptography = _cryptography });
 
     private void Start(int mostConnections = int.MaxValue, int? ofOneAddress = null)
     {

@@ -165,7 +165,7 @@ public abstract class HttpServerTests
     [Fact]
     public async Task A_connection_that_waits_does_not_hold_the_server()
     {
-        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, StopTimeout = s_guard });
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, ShutdownTimeout = s_guard });
         using Socket client = await ConnectAsync(server, Hello);
         Assert.EndsWith("hello", await ReadOnceAsync(client));
         Task stopping = server.StopAsync(Cancelled);
@@ -184,7 +184,7 @@ public abstract class HttpServerTests
             begun.SetResult();
             return new ValueTask(new TaskCompletionSource().Task);
         }),
-            new HttpServerOptions { Transport = _transport, StopTimeout = TimeSpan.FromMilliseconds(100) });
+            new HttpServerOptions { Transport = _transport, ShutdownTimeout = TimeSpan.FromMilliseconds(100) });
         using Socket client = await ConnectAsync(server, "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
         await begun.Task.WaitAsync(s_guard, Cancelled); // before that, the connection waits for a request, and just ends
         await server.StopAsync(Cancelled).WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
@@ -219,7 +219,7 @@ public abstract class HttpServerTests
     [Fact]
     public async Task One_connection_too_many_is_closed_and_the_next_has_its_place()
     {
-        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, MaxConnections = 1 });
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Limits = new() { MaxConcurrentConnections = 1 } });
         using Socket first = await ConnectAsync(server, Hello);
         Assert.EndsWith("hello", await ReadOnceAsync(first));
         using (Socket second = await ConnectAsync(server))
@@ -235,7 +235,7 @@ public abstract class HttpServerTests
     [Fact]
     public async Task One_address_does_not_take_all_the_places()
     {
-        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, MaxConnections = 10, MaxConnectionsPerAddress = 2 });
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Limits = new() { MaxConcurrentConnections = 10, MaxConcurrentConnectionsPerAddress = 2 } });
         using Socket first = await FromAsync(server, "127.0.0.1"), second = await FromAsync(server, "127.0.0.1");
         Assert.EndsWith("hello", await ReadOnceAsync(first));
         Assert.EndsWith("hello", await ReadOnceAsync(second));
@@ -257,7 +257,7 @@ public abstract class HttpServerTests
     [InlineData(100, 8)]
     public async Task One_address_has_three_quarters_of_the_places_unless_told_otherwise(int? told, int most)
     {
-        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, MaxConnections = 8, MaxConnectionsPerAddress = told });
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Limits = new() { MaxConcurrentConnections = 8, MaxConcurrentConnectionsPerAddress = told } });
         var clients = new List<Socket>();
         try
         {
@@ -284,7 +284,7 @@ public abstract class HttpServerTests
         var clients = new ConcurrentQueue<string>();
         await using HttpServer server = Started(s_router, new HttpServerOptions
         {
-            Transport = _transport, MaxConnections = 10, MaxConnectionsPerAddress = 1, TrustedProxies = [IPNetwork.Parse("127.0.0.2/32")], Served = (exchange, _) => clients.Enqueue(exchange.Client!.ToString()),
+            Transport = _transport, Limits = new() { MaxConcurrentConnections = 10, MaxConcurrentConnectionsPerAddress = 1 }, TrustedProxies = [IPNetwork.Parse("127.0.0.2/32")], Served = (exchange, _) => clients.Enqueue(exchange.Client!.ToString()),
         });
         var all = new List<Socket>();
         try
@@ -309,7 +309,7 @@ public abstract class HttpServerTests
     [InlineData(0)]
     [InlineData(-1)]
     public void An_address_may_have_one_at_the_least(int most) =>
-        Assert.Throws<ArgumentOutOfRangeException>(() => new HttpServer(s_router, new HttpServerOptions { MaxConnectionsPerAddress = most }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HttpServer(s_router, new HttpServerOptions { Limits = new() { MaxConcurrentConnectionsPerAddress = most } }));
 
     /// <summary>It is closed, or reset when what it asked had come by then: it hears nothing either way.</summary>
     private static async Task IsRefusedAsync(Socket client)
@@ -356,7 +356,7 @@ public abstract class HttpServerTests
         };
         listener.SetMeasurementEventCallback<long>((_, count, tags, _) => _ = tags[0] is { Key: "reason", Value: "address" } ? Interlocked.Add(ref refused, count) : Interlocked.Add(ref open, count));
         listener.Start();
-        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, MaxConnections = 10, MaxConnectionsPerAddress = 1, Served = (exchange, _) => port = exchange.Client!.ToString() });
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Limits = new() { MaxConcurrentConnections = 10, MaxConcurrentConnectionsPerAddress = 1 }, Served = (exchange, _) => port = exchange.Client!.ToString() });
         using Socket first = await ConnectAsync(server, Hello);
         Assert.EndsWith("hello", await ReadOnceAsync(first));
         Assert.Equal(first.LocalEndPoint!.ToString(), port);
@@ -395,7 +395,7 @@ public abstract class HttpServerTests
     /// <summary>A process that has little memory has few connections, unless it is told otherwise.</summary>
     [Fact]
     public void The_connections_have_a_bound_by_the_memory_that_there_is() =>
-        Assert.Equal(Math.Max(1024, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (512 * 1024)), new HttpServerOptions().MaxConnections);
+        Assert.Equal(Math.Max(1024, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (512 * 1024)), new HttpServerOptions().Limits.MaxConcurrentConnections);
 
     [Fact]
     public async Task A_client_that_resets_its_connection_is_no_failure()

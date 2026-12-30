@@ -20,7 +20,7 @@ internal sealed class Http2Connection
     private const int FrameHeader = 9, MostFrame = 16384;
     private const int MostStreams = 256;
     private const int StreamWindow = 768 * 1024, ConnectionWindow = 1024 * 1024;
-    private const int MostBlock = 64 * 1024;            // of the headers of a request, in all its frames
+    private const int MostBlock = 64 * 1024;            // of the headers of a request, in all its frames, unless they may be larger than half of that
     private const int MostUnsent = 256 * 1024;          // of a client that does not read: nothing more is taken from it
     private const int PerTurn = 64 * 1024;              // of the bodies that wait, between two flushes
     private const int MostHeld = 1024 * 1024;           // of responses that the client does not take: its next requests wait until it does
@@ -239,7 +239,7 @@ internal sealed class Http2Connection
         Span<byte> settings = stackalloc byte[24];
         WriteSetting(settings, 3, MostStreams);
         WriteSetting(settings[6..], 4, StreamWindow);
-        WriteSetting(settings[12..], 6, Head.MostBytes);
+        WriteSetting(settings[12..], 6, (uint)_watch.Limits.MaxRequestHeadersTotalSize);
         WriteSetting(settings[18..], 8, 1); // WebSockets are served too (RFC 8441)
         WriteFrame(Settings, 0, 0, settings);
         WriteNumber(WindowUpdate, 0, ConnectionWindow - 65535);
@@ -528,7 +528,7 @@ internal sealed class Http2Connection
     private void WriteBlock(ReadOnlySpan<byte> payload)
     {
         _block!.Write(payload);
-        if (_block.Length > MostBlock)
+        if (_block.Length > Math.Max(MostBlock, 2 * _watch.Limits.MaxRequestHeadersTotalSize))
             throw new Http2Exception(Http2Error.EnhanceYourCalm, "The headers are too large.");
         if (!Counts(0))
             throw new Http2Exception(Http2Error.EnhanceYourCalm, "There is no memory left for headers that do not come whole.");

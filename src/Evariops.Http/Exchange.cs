@@ -195,7 +195,7 @@ public abstract class Exchange
     private void NormalizePath()
     {
         Head head = Head;
-        if (_pathLength > Head.MostTarget)
+        if (_pathLength > Watch.Limits.MaxRequestLineSize)
             return; // it is refused for that
         int at = head.Used;
         head.Ensure(at + _pathLength);

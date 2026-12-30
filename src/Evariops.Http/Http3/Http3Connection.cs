@@ -23,12 +23,17 @@ internal sealed class Http3Connection
     private const int ForItsEnd = 5;                         // seconds, for a client that was told to leave to do so
 
     // On a stream of the server that no other precedes. Its table of headers has no room, which is what a client believes unless it is told otherwise
-    private static ReadOnlySpan<byte> Settings =>
-    [
-        0x00, (byte)Http3Frame.Settings, 7,
-        0x06, 0x80, 0x00, Head.MostBytes >> 8, Head.MostBytes & 0xFF, // MAX_FIELD_SECTION_SIZE
-        0x08, 1,                                                      // ENABLE_CONNECT_PROTOCOL: WebSockets are served too (RFC 9220)
-    ];
+    private static byte[] SettingsOf(HttpServerLimits limits)
+    {
+        Span<byte> most = stackalloc byte[Varint.MostBytes];
+        most = most[..Varint.Write(most, limits.MaxRequestHeadersTotalSize)];
+        return
+        [
+            0x00, (byte)Http3Frame.Settings, (byte)(1 + most.Length + 2),
+            0x06, .. most, // MAX_FIELD_SECTION_SIZE
+            0x08, 1,       // ENABLE_CONNECT_PROTOCOL: WebSockets are served too (RFC 9220)
+        ];
+    }
 
     private readonly IQuicConnection _quic;
     private readonly Router _router;
@@ -94,7 +99,7 @@ internal sealed class Http3Connection
     {
         try
         {
-            _ = TellAsync(Settings.ToArray());
+            _ = TellAsync(SettingsOf(_watch.Limits));
             while (await _quic.AcceptAsync().ConfigureAwait(false) is { } stream)
             {
                 if (!stream.IsBidirectional)

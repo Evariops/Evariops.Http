@@ -148,13 +148,34 @@ pool runs it, a little slower.
 `HttpServer.IsOnRings` tells what carries the connections, and `HttpServerOptions.Transport` decides it. The default profiles of Docker and Podman refuse
 io_uring: allow `io_uring_setup`, `io_uring_enter` and `io_uring_register` in one of your own, or the server runs on .NET's sockets.
 
+## Limits
+
+```csharp
+var app = new HttpServer(new HttpServerOptions
+{
+    Limits = new() { KeepAliveTimeout = TimeSpan.FromMinutes(11), MaxRequestHeadersTotalSize = 64 * 1024 },
+});
+```
+
+What Kestrel has too has its name and its value here:
+
+| | Unless you say otherwise | |
+|:--|:--|:--|
+| `KeepAliveTimeout` | 130 seconds | how long a connection may be there without a request. Behind a load balancer, more than that one keeps its own, or a request may come as its connection ends |
+| `MaxRequestHeadersTotalSize` | 32 KB, 1 MB at the most | the head of a request: a 431 past that. Large cookies need more |
+| `MaxRequestLineSize` | 8 KB, 64 KB at the most | its target: a 414 |
+| `MaxConcurrentConnections`, `MaxConcurrentConnectionsPerAddress` | by the memory, see below | closed as they come |
+| `MaxTotalBufferSize` | a quarter of the memory | see below. Kestrel has none |
+
+Others are the same for everybody: a head has 30 seconds to come, 100 fields at the most, and a body has to come at 240 bytes a second.
+
 ## Memory
 
-What clients leave with the server, as bodies that do not come whole and responses that they do not read, has a quarter of the memory of the process, all connections together. Past it,
+What clients leave with the server, as bodies that do not come whole and responses that they do not read, has a quarter of the memory of the process, all connections together (`MaxTotalBufferSize`). Past it,
 a request whose body has no room gets a 503, and so does one whose large response would have to wait, whatever its handler gave. A response that has begun is cut: `WriteAsync` throws an
 `IOException`, as it does for any client that is gone.
 
-`HttpServerOptions.MaxConnections` follows that memory too: one connection for each 512 KB, and 1024 at the least. Tell it another number if your clients are many and say little.
+`MaxConcurrentConnections` follows that memory too: one connection for each 512 KB, and 1024 at the least. Tell it another number if your clients are many and say little.
 One address has three quarters of them at the most, but for the proxies that you trust (see below).
 
 ## What the server tells
@@ -220,7 +241,7 @@ Whoever listens to .NET's metrics and traces, as the libraries of OpenTelemetry 
 | `evariops.http.refused_connections` | those closed as they came, for there were too many of `all`, or of one `address` |
 | `evariops.http.failed_handshakes` | those of TLS, by reason: `handshake_failure` for a client that has nothing in common with the server, `protocol_version` for one that has not TLS 1.3, `certificate` for one that does not take the server's |
 | `evariops.http.cut_connections` | those that the server cut, by reason |
-| `evariops.http.held_memory`, `evariops.http.held_memory.limit` | what clients make the server hold, and what they may (see above) |
+| `evariops.http.total_buffer_size`, `evariops.http.total_buffer_size.limit` | what clients make the server hold, and what they may (see above) |
 
 The `ActivitySource` has an activity for each request, within that of its client when it sends a `traceparent`. What a handler does goes on within it.
 
@@ -282,6 +303,6 @@ Browsers come to it once a response over TLS has told them where it is: the firs
 ## Stopping
 
 `RunAsync` stops on Ctrl+C or SIGTERM; `StopAsync` does the same on demand. Nothing more is accepted, the connections that wait for a request
-end, and the requests that run are answered. What still runs after `HttpServerOptions.StopTimeout`, 30 seconds by default, is cut.
+end, and the requests that run are answered. What still runs after `HttpServerOptions.ShutdownTimeout`, 30 seconds by default, is cut.
 
 Requirements: Linux, 6.1 or later for io_uring; .NET 10 or 11; OpenSSL 3.5 for TLS, unless `Evariops.Http.AwsLc` is there and the profile is the web one.

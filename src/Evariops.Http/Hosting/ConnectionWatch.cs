@@ -43,8 +43,6 @@ public abstract class ConnectionWatch
         End,
     }
 
-    private const int ForRequest = 130;
-
     /// <summary>The silence of a WebSocket after which its client is asked whether it is there, and then the one after which it is not. Many proxies cut one of a minute.</summary>
     internal const int ForPing = 30;
 
@@ -76,6 +74,9 @@ public abstract class ConnectionWatch
     /// hear of clients that leave (<see cref="Exchange.ClientLeft"/>). Over the other versions, that is seen without it.
     /// </summary>
     public virtual CancellationToken ClientLeft => default;
+
+    /// <summary>What its client may ask: the defaults, unless the host says otherwise before the connection is served.</summary>
+    public HttpServerLimits Limits { get; protected internal set; } = HttpServerLimits.Default;
 
     /// <summary>The connection, when a ring serves its requests: one that waits for a disk keeps every other of that ring waiting. Null when a thread of the pool does, which may.</summary>
     internal virtual IRingConnection? ServingRing => null;
@@ -175,7 +176,7 @@ public abstract class ConnectionWatch
 
         if (what == For.Message && seconds % ForPing == 0)
             End(); // whoever reads asks the client, and waits again
-        else if (what == For.Request && seconds > ForRequest)
+        else if (what == For.Request && seconds > Limits.KeepAliveSeconds)
             End(); // nothing is under way: it ends as it does when the server stops
         else if (_patience.IsLate(what, seconds))
             Cut("The client is too slow.");

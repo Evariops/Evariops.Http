@@ -37,8 +37,8 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
 
     static Observer()
     {
-        s_meter.CreateObservableUpDownCounter("evariops.http.held_memory", static () => HeldBytes.Now, "By", "What clients make the server hold: what is not whole, and what they do not take.");
-        s_meter.CreateObservableUpDownCounter("evariops.http.held_memory.limit", static () => HeldBytes.Most, "By", "What they may make it hold, all together.");
+        s_meter.CreateObservableUpDownCounter("evariops.http.total_buffer_size", static () => HeldBytes.Now, "By", "What clients make the server hold: what is not whole, and what they do not take.");
+        s_meter.CreateObservableUpDownCounter("evariops.http.total_buffer_size.limit", static () => HeldBytes.Most, "By", "What they may make it hold, all together.");
     }
 
     private readonly ServedHandler? _served = options?.Served;
@@ -201,7 +201,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
     public void Refused(bool isOfAddress, IPEndPoint? client)
     {
         s_refused.Add(1, new KeyValuePair<string, object?>("reason", isOfAddress ? "address" : "all"));
-        _journal.OfClient(Journal.Of.Refusal, isOfAddress ? "Its address has all the connections that one may have (MaxConnectionsPerAddress)." : "There are as many as the server takes (MaxConnections).", client);
+        _journal.OfClient(Journal.Of.Refusal, isOfAddress ? "Its address has all the connections that one may have (MaxConcurrentConnectionsPerAddress)." : "There are as many as the server takes (MaxConcurrentConnections).", client);
     }
 
     /// <summary>Why the connections that are left are cut in the end. That is told once, and not of each.</summary>

@@ -256,7 +256,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             first = _buffer.FirstSpan;
         }
 
-        if (length > Head.MostBytes)
+        if (length > watch.Limits.MaxRequestHeadersTotalSize)
             RefuseLarge();
         Head head = Head = Head.Rent();
         head.Ensure(length);
@@ -295,7 +295,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
         if (_buffer.IsEmpty)
             return 0;
-        int most = (int)Math.Min(_buffer.Length, Head.MostBytes + 4);
+        int limit = watch.Limits.MaxRequestHeadersTotalSize, most = (int)Math.Min(_buffer.Length, limit + 4);
         byte[] rented = ArrayPool<byte>.Shared.Rent(most);
         try
         {
@@ -306,7 +306,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             if (end >= 0)
                 return from + end + 4;
             CheckFirstLine(text);
-            if (most > Head.MostBytes)
+            if (most > limit)
                 RequestException.Throw(431, "The head of the request is too large.");
             for (int at = from; text[at..].IndexOf((byte)'\n') is >= 0 and var found; at += found + 1)
             {
@@ -324,14 +324,14 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     }
 
     /// <summary>Refuses what can be no request by its first line, or by what there is of it: too long a method is not known, and too long a target is told so (RFC 9112, 3).</summary>
-    private static void CheckFirstLine(ReadOnlySpan<byte> text)
+    private void CheckFirstLine(ReadOnlySpan<byte> text)
     {
         int line = text.IndexOf((byte)'\r');
         ReadOnlySpan<byte> request = line < 0 ? text : text[..line];
         int method = request.IndexOf((byte)' ');
         if (!Grammar.IsToken(method < 0 ? request : request[..method]) || method == 0)
             RequestException.Throw(400, "This is no request.");
-        if (request.Length <= Head.MostTarget + 64)
+        if (request.Length <= watch.Limits.MaxRequestLineSize + 64)
             return;
         RequestException.Throw(method < 0 || method > 64 ? 501 : 414, "The first line of the request is too long.");
     }
@@ -339,7 +339,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RefuseLarge()
     {
-        CheckFirstLine(_buffer.Slice(0, Head.MostBytes).ToArray());
+        CheckFirstLine(_buffer.Slice(0, watch.Limits.MaxRequestHeadersTotalSize).ToArray());
         RequestException.Throw(431, "The head of the request is too large.");
     }
 
@@ -449,7 +449,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private void TakeTarget(ReadOnlySpan<byte> target, int at)
     {
-        if (target.Length > Head.MostTarget)
+        if (target.Length > watch.Limits.MaxRequestLineSize)
             RequestException.Throw(414, "The target is too long.");
         if (!Grammar.IsTarget(target))
             RequestException.Throw(400, "The target is not valid.");

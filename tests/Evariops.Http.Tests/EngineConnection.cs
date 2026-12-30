@@ -18,9 +18,9 @@ internal sealed class EngineConnection : WireInMemory
 
     private readonly CancellationTokenSource _stopping = new();
 
-    public EngineConnection(Router router, bool isHttp2 = false)
+    public EngineConnection(Router router, bool isHttp2 = false, HttpServerLimits? limits = null)
     {
-        Clock = new Watch(this, _stopping.Token);
+        Clock = new Watch(this, _stopping.Token) { Limits = limits ?? HttpServerLimits.Default };
         Served = HttpEngine.ServeAsync(this, router, Clock, isHttp2);
     }
 

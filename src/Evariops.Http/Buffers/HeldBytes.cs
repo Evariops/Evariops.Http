@@ -6,13 +6,34 @@ namespace Evariops.Http.Buffers;
 /// </summary>
 internal static class HeldBytes
 {
-    private static long s_most = Math.Max(16 << 20, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 4);
+    /// <summary>The bound, unless a server is told another.</summary>
+    public static readonly long Default = Math.Max(16 << 20, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 4);
+
+    private static readonly List<long> s_told = []; // by the servers that run
+    private static long s_most = Default;
     private static long s_held;
 
     /// <summary>What is held now.</summary>
     public static long Now => Volatile.Read(ref s_held);
 
-    /// <summary>The bound. Tests alone set it.</summary>
+    /// <summary>A server that starts was told a bound, <see cref="HttpServerLimits.MaxTotalBufferSize"/>. The memory is that of the process, and so is this: of several, the least counts.</summary>
+    public static void Limit(long most) => Change(most, static most => s_told.Add(most));
+
+    /// <summary>It has stopped.</summary>
+    public static void Forget(long most) => Change(most, static most => s_told.Remove(most));
+
+    private static void Change(long most, Action<long> change)
+    {
+        if (most == Default)
+            return;
+        lock (s_told)
+        {
+            change(most);
+            Most = s_told.Count == 0 ? Default : s_told.Min();
+        }
+    }
+
+    /// <summary>The bound. Beside the servers, tests alone set it.</summary>
     public static long Most
     {
         get => Volatile.Read(ref s_most);

@@ -18,20 +18,8 @@ public sealed class HttpServerOptions
     /// </summary>
     public bool HandlersMayBlock { get; init; }
 
-    /// <summary>
-    /// The connections served at once, all endpoints together. One more is closed as it comes. Unless it is told otherwise, one for each 512 KB of the memory that the process may use, and 1024 at the least: a
-    /// client that sends and does not read costs half of that before the server has looked at it, most of it in the kernel, and a container pays for that too. A server whose clients say little, as those of
-    /// WebSockets do, may have many more.
-    /// </summary>
-    public int MaxConnections { get; init; } = s_mostConnections;
-
-    private static readonly int s_mostConnections = (int)Math.Clamp(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (512 * 1024), 1024, int.MaxValue);
-
-    /// <summary>
-    /// The connections that one address may have of those, so that no client alone takes the places of all the others. One more is closed as it comes. An address of IPv6 counts with those that share its first
-    /// 64 bits. Three quarters of <see cref="MaxConnections"/> unless it is told otherwise. Those of <see cref="TrustedProxies"/> may have as many as there are.
-    /// </summary>
-    public int? MaxConnectionsPerAddress { get; init; }
+    /// <summary>What clients may ask of the server: how many they are, how long they may be there, and how much they may send.</summary>
+    public HttpServerLimits Limits { get; init; } = new();
 
     /// <summary>
     /// The proxies that stand between the server and its clients, by their networks: what they say of whom a request is of is believed (<c>X-Forwarded-For</c>, which each has to add to), and
@@ -46,7 +34,7 @@ public sealed class HttpServerOptions
     public TlsCryptography Cryptography { get; init; } = TlsCryptography.DotNet;
 
     /// <summary>How long the requests that run have to end once the server stops: 30 seconds by default. What is left is cut then.</summary>
-    public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// The connections that the kernel keeps until they are accepted, for each endpoint: 512 by default. For HTTP/3, the handshakes under way from which on a client has to show

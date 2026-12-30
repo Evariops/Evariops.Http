@@ -35,6 +35,7 @@ server slower than it was is not taken.
 | Telling clients that HTTP/3 is there (`alt-svc`) | there with `UseHttp3`: the first response of each connection over TLS does, and not the others, which would cost its bytes each time |
 | Telling a handler that its client has left, or was cut (`Exchange.ClientLeft`) | there, over each version. Over HTTP/1.1, a client that ends its side is taken to have left, and answered all the same if the handler goes on |
 | A bound to what all clients together make the server hold | there (see below) |
+| Limits that an application sets, by the names of Kestrel (`HttpServerOptions.Limits`) | there, for those that applications differ by. The others are constants, most of them with the value that Kestrel has |
 | Metrics and traces, by what .NET has for them and the names of OpenTelemetry | there |
 | A log of what the server does, of what fails and of the clients that it refuses, by the `ILogger` of .NET, and on the standard error when it is given none | there. What clients bring about has a line a minute for each reason, whoever tries. For .NET 10, it takes a package that .NET 11 has in it |
 | A log of requests, by the lines of ASP.NET Core and within the same scopes (`LogsRequests`) | there, for who asks for it. It has no address of the client, as that one has none. Whoever wants another form is told of each request (`Served`) |
@@ -50,7 +51,6 @@ server slower than it was is not taken.
 
 ## What production needs, and is missing
 
-- **Settings**: the transport, the connections, the backlog and the time to stop can be set; every other limit and delay is a constant.
 - **Proxies that carry TCP**: the protocol that is named PROXY is not read, nor is `Forwarded` (RFC 7239). `X-Forwarded-For` is, from the proxies that the server is told to trust.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
 - **OpenAPI**: nothing describes the routes. The generator sees what their handlers take and return, and most statuses by the `Reply` that they make; attributes could say the rest.
@@ -173,7 +173,7 @@ Each connection has bounds of its own: how large a head, a body or a message may
 below them could still fill the memory, so there is a bound for all of them together.
 
 - **What is not whole, and what is not taken, counts for all**: hellos, heads, bodies and messages on their way, responses that their client does not read, requests of HTTP/2 and HTTP/3 that run.
-  Together they have a quarter of the memory that the process may use, and 16 MB at the least. In a container, .NET takes that memory to be three quarters of the limit.
+  Together they have a quarter of the memory that the process may use, and 16 MB at the least, or what `MaxTotalBufferSize` says. In a container, .NET takes that memory to be three quarters of the limit.
 - **Past it, who asks for more is refused, and the others are served.** Over HTTP/1.1 that is a 503, and the connection ends; over HTTP/2 a 503, `REFUSED_STREAM` or
   `ENHANCE_YOUR_CALM`; over HTTP/3 a 503 or `H3_EXCESSIVE_LOAD`; on a WebSocket the code 1013; in a handshake `internal_error`. A response that has begun is cut. The first 16 KB of a connection are not counted: whoever asks for little does not feel it.
 - **Once three quarters of it are taken, patience is short**: a client that takes nothing of its response, or sends nothing of its body, has 5 seconds in the place of 60.
@@ -186,11 +186,11 @@ below them could still fill the memory, so there is a bound for all of them toge
 - **A frame costs what its bytes do**, however many requests run beside it: thousands of settings in one are gone through once for all the streams.
 - **What comes behind a body has the bounds of a head**, 100 fields and 32 KB, or 16 KB over HTTP/1.1. Past them the request gets a 431, and over HTTP/2 and HTTP/3 the others go on.
 
-`HttpServerOptions.MaxConnections` is one for each 512 KB of that same memory, and 1024 at the least, unless it is told otherwise. Many more are fine where clients say little, as on WebSockets.
+`MaxConcurrentConnections` is one for each 512 KB of that same memory, and 1024 at the least, unless it is told otherwise. Many more are fine where clients say little, as on WebSockets.
 A large `Backlog` is not: what a connection sends before it is accepted stays in the kernel, where nothing here can count it. In a box of 1 GB, 4096 of them were too many, and the 512 of the
 default are not.
 
-One address has three quarters of those connections at the most, or as many as `MaxConnectionsPerAddress` says. One of IPv6 counts with all those of its network of 64 bits. That leaves places to the others when a
+One address has three quarters of those connections at the most, or as many as `MaxConcurrentConnectionsPerAddress` says. One of IPv6 counts with all those of its network of 64 bits. That leaves places to the others when a
 client wants them all, and does nothing against one that has many addresses. **Behind a proxy, all clients come from one address**: name it in
 `TrustedProxies`, and it may have as many as there are.
 

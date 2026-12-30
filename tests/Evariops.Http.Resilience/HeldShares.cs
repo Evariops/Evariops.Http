@@ -52,6 +52,26 @@ public sealed class HeldShares : IDisposable
         Assert.True(other.TryHold(0) && small.TryHold(0));
     }
 
+    /// <summary>The memory is that of the process: of several servers that are told a bound, the least counts, for as long as that one runs.</summary>
+    [Fact]
+    public async Task A_server_may_be_told_the_bound()
+    {
+        HttpServer more = NewServer(new() { MaxTotalBufferSize = HeldBytes.Default * 2 }), less = NewServer(new() { MaxTotalBufferSize = 20_000_000 }), same = NewServer(new());
+        Assert.Equal(_most, HeldBytes.Most); // they do not run yet
+        more.Start();
+        Assert.Equal(HeldBytes.Default * 2, HeldBytes.Most);
+        less.Start();
+        same.Start();
+        Assert.Equal(20_000_000, HeldBytes.Most);
+        await less.DisposeAsync();
+        Assert.Equal(HeldBytes.Default * 2, HeldBytes.Most);
+        await more.DisposeAsync();
+        await same.DisposeAsync();
+        Assert.Equal(HeldBytes.Default, HeldBytes.Most);
+
+        static HttpServer NewServer(HttpServerLimits limits) => new HttpServer(new HttpServerOptions { Limits = limits, Logger = null }).Listen("http://127.0.0.1:0");
+    }
+
     [Fact]
     public async Task Many_at_once_lose_nothing()
     {

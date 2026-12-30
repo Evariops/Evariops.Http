@@ -31,8 +31,7 @@ internal static class Serving
         var options = new HttpServerOptions
         {
             Cryptography = cryptography == AwsLc ? AwsLcCryptography.Instance : TlsCryptography.DotNet,
-            MaxConnections = 10_000,
-            MaxConnectionsPerAddress = 10_000,
+            Limits = new() { MaxConcurrentConnections = 10_000, MaxConcurrentConnectionsPerAddress = 10_000 },
         };
         var here = new IPEndPoint(IPAddress.Loopback, 0);
         await using HttpServer server = new HttpServer(router, options).Listen(here).Listen(here, web).Listen(here, strict).ListenHttp3(here, web);

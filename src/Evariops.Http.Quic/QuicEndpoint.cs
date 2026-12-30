@@ -19,7 +19,9 @@ internal sealed class QuicEndpoint : ServerListener
 {
     // As HTTP/2 tells its clients: what one may send before it is read, on a stream and on all of them together
     private static readonly QuicLimits s_limits = new(ConnectionWindow: 1024 * 1024, StreamWindow: 512 * 1024, OneWayStreamWindow: 64 * 1024, Http3Connection.MostRequests,
-        Http3Connection.MostOthers, IdleTimeout: 135_000); // more than an engine waits for a request
+        Http3Connection.MostOthers, IdleTimeout: 135_000);
+
+    private readonly QuicLimits _limits;
 
     private const int MostCrowded = 16;     // times the backlog: the handshakes under way when no other begins
     private const int LeastDestination = 8; // bytes of the name that a client gives the server at first (RFC 9000, 7.2)
@@ -43,6 +45,7 @@ internal sealed class QuicEndpoint : ServerListener
     public QuicEndpoint(IPEndPoint address, TlsOffer offer, ListenerContext server)
     {
         const int MostSockets = 16;
+        _limits = LimitsOf(server.Options.Limits);
         (_offer, _backlog, Stopping, _failed, _refused) = (offer, server.Options.Backlog, server.Stopping, server.Failed, server.Refused);
         if (server.Rings is not null)
         {
@@ -55,6 +58,9 @@ internal sealed class QuicEndpoint : ServerListener
             (_ports, Address) = (ports, ports.Address);
         }
     }
+
+    /// <summary>A connection is silent for longer than the engine waits for a request: it is for that one to end it. And for no less than it is by default, for the client may be waiting for a handler.</summary>
+    internal static QuicLimits LimitsOf(HttpServerLimits limits) => s_limits with { IdleTimeout = (int)Math.Clamp((limits.KeepAliveSeconds + 5L) * 1000, s_limits.IdleTimeout, int.MaxValue) };
 
     public override IPEndPoint Address { get; }
 
@@ -139,7 +145,7 @@ internal sealed class QuicEndpoint : ServerListener
         _secrets.WriteResetToken(resetToken, own);
         var client = new UdpPeer(from);
         connection = new QuicConnection(this, port, client, name);
-        connection.Begin(new QuicLink(_offer, header, own, resetToken, s_limits, beforeRetry, now, connection.Schedule, client, port.CanMark));
+        connection.Begin(new QuicLink(_offer, header, own, resetToken, _limits, beforeRetry, now, connection.Schedule, client, port.CanMark));
         Interlocked.Increment(ref _handshakes);
         QuicConnection there = _connections.GetOrAdd(name, connection); // another port may have had the same, if the client's address was another's meanwhile
         if (there != connection)
