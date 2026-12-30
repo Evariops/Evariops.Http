@@ -563,7 +563,9 @@ internal sealed class Http2Connection
         {
             open.ExpectTrailers();
             _decoder.Decode(block, open);
-            if (!ends || open.TooLarge || !open.IsValid() || !open.Receive(default, isLast: true))
+            if (open.TooLarge)
+                Noise(NoiseOfLargeHead); // whoever reads the body is told, and answers for this request alone
+            if (!ends || (open.TooLarge && open.IsSocket) || !open.IsValid() || !open.Receive(default, isLast: true))
                 ResetAny(id, Http2Error.Protocol);
             else
                 SeeWhetherDone(id);

@@ -24,6 +24,8 @@ internal sealed class Head
     private Field[]? _trailers;
     private int _trailerCount;
 
+    public int TrailerCount => _trailerCount;
+
     [ThreadStatic]
     private static Stack<Head>? t_free;
 

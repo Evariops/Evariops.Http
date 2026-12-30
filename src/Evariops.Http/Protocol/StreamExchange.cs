@@ -71,6 +71,13 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         _listSize = 0;
     }
 
+    /// <summary>For whoever comes to the end of the body: what is behind it is not whole when there was too much of it.</summary>
+    protected void CheckTrailers()
+    {
+        if (_isTrailer && TooLarge)
+            RequestException.Throw(431, "The trailers are too large.");
+    }
+
     public bool Counts(int length)
     {
         if ((_listSize += length + 32) <= Head.MostBytes)
@@ -92,7 +99,10 @@ internal abstract class StreamExchange : Exchange, IFieldSink
             _seen |= Seen.Regular;
             if (_isTrailer)
             {
-                Head.AddTrailer(name, nameLength, value, valueLength);
+                if (Head.TrailerCount >= Head.MostFields)
+                    TooLarge = true;
+                else
+                    Head.AddTrailer(name, nameLength, value, valueLength);
                 return;
             }
 

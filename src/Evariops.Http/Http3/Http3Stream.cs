@@ -391,7 +391,8 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                     _hasTrailers = true;
                     ExpectTrailers();
                     await TakeBlockAsync().ConfigureAwait(false);
-                    if (TooLarge || !IsValid())
+                    CheckTrailers();
+                    if (!IsValid())
                         throw Malformed();
                     break;
                 default:

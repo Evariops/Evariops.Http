@@ -165,9 +165,10 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     {
         if (Length > most)
             RequestException.Throw(413, "The body is too large.");
-        if (RemoteEnded && _receiving.Length == 0)
-            return default;
-        return ReadWhole(most);
+        if (!RemoteEnded || _receiving.Length > 0)
+            return ReadWhole(most);
+        CheckTrailers();
+        return default;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -191,6 +192,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         await waiting.ConfigureAwait(false);
         if (_receiving.Length > most)
             RequestException.Throw(413, "The body is too large.");
+        CheckTrailers();
         return new ReadOnlySequence<byte>(_receiving.WrittenMemory);
     }
 
@@ -213,7 +215,11 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
                 }
 
                 if (RemoteEnded || IsToldToStop)
+                {
+                    CheckTrailers();
                     return default;
+                }
+
                 waiting = WaitForBody();
             }
             finally
