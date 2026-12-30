@@ -147,6 +147,7 @@ public sealed class HttpServer : IAsyncDisposable
         {
             Backlog = _options.Backlog,
             MaxReadBufferSize = 256 * 1024, // and not 1 MiB: what a client that sends faster than it is served makes the server hold
+            MaxUnsentSize = SocketListener.MostUnsent,
             ResumeOnThreadPool = _options.HandlersMayBlock,
             Failed = Tell,
         });

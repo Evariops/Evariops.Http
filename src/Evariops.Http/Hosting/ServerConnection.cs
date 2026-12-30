@@ -6,8 +6,7 @@ namespace Evariops.Http.Hosting;
 /// <summary>A connection of the server, whatever carries it.</summary>
 internal abstract class ServerConnection : ConnectionWatch
 {
-    private const int ForLastBytes = 60; // seconds, for a client to take the end of the last response
-    private const int ForItsEnd = 5;     // and then to end its side
+    private const int ForItsEnd = 5; // seconds
 
     protected enum Phase
     {
@@ -60,7 +59,7 @@ internal abstract class ServerConnection : ConnectionWatch
             _seconds = 0;
         }
 
-        if (++_seconds > (phase == Phase.Ending ? ForLastBytes : ForItsEnd))
+        if (phase == Phase.Ending ? Patience.IsStuck(++_seconds) : ++_seconds > ForItsEnd) // for a client to take the end of the last response, then to end its side
             Abort("The client does not end its side.");
     }
 }

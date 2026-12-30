@@ -1,11 +1,14 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Http.Protocol;
+using Microsoft.Win32.SafeHandles;
 
 namespace Evariops.Http.Files;
 
 /// <summary>
 /// The files of a directory. Of one that has it beside it, the variant compressed with Brotli goes to who accepts it. What was read is kept by
-/// <see cref="FileCache"/>, which looks at the disk on each request; a larger file is read each time.
+/// <see cref="FileCache"/>, which looks at the disk on each request; a larger file is read each time, piece by piece as its client takes it.
 /// </summary>
 public static class StaticFiles
 {
@@ -45,19 +48,65 @@ public static class StaticFiles
         }
 
         if (cache.TryRead(path[..length], out ReadOnlyMemory<byte> contents))
+        {
             exchange.RespondWith(type, contents);
-        else
-            Read(exchange, type, Encoding.UTF8.GetString(path[..length]));
-        return default;
+            return default;
+        }
+
+        return Read(exchange, type, Encoding.UTF8.GetString(path[..length]));
     }
 
     /// <summary>One that is not kept, or is not there.</summary>
-    private static void Read(Exchange exchange, ReadOnlySpan<byte> type, string path)
+    private static ValueTask Read(Exchange exchange, ReadOnlySpan<byte> type, string path)
     {
-        if (File.Exists(path))
-            exchange.RespondWith(type, File.ReadAllBytes(path));
-        else
+        if (!File.Exists(path))
+        {
             exchange.Respond(404);
+            return default;
+        }
+
+        SafeFileHandle file = File.OpenHandle(path, options: FileOptions.SequentialScan);
+        long length;
+        try
+        {
+            length = RandomAccess.GetLength(file);
+            exchange.Start(type, length);
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+
+        return Send(exchange, file, length);
+    }
+
+    /// <summary>
+    /// A file of any size, of which no more is in memory than what the client is about to take. Its beginning is read at once: a connection that is asked for many files counts what it holds of the first
+    /// before it is asked for the next.
+    /// </summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private static async ValueTask Send(Exchange exchange, SafeFileHandle file, long length)
+    {
+        const int Piece = 64 * 1024;
+        byte[] piece = ArrayPool<byte>.Shared.Rent(Piece);
+        try
+        {
+            for (long at = 0; at < length && exchange.Verb != Verb.Head;)
+            {
+                Memory<byte> room = piece.AsMemory(0, (int)Math.Min(Piece, length - at)); // of what was told, whatever is added to it meanwhile
+                int count = at == 0 ? RandomAccess.Read(file, room.Span, at) : await RandomAccess.ReadAsync(file, room, at).ConfigureAwait(false);
+                if (count == 0)
+                    return; // it is shorter now: the client sees that
+                await exchange.WriteAsync(new ReadOnlySequence<byte>(room[..count])).ConfigureAwait(false);
+                at += count;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(piece); // a piece is copied, or has left, once it is written
+            file.Dispose();
+        }
     }
 
     /// <summary>A name below the directory: no part of it goes up, nor starts anew.</summary>

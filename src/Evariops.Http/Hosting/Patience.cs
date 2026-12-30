@@ -1,9 +1,12 @@
+using Evariops.Http.Buffers;
+
 namespace Evariops.Http.Hosting;
 
 /// <summary>What is waited for of a client, and for how long already: a connection has one, and each stream of HTTP/3 has its own.</summary>
 internal struct Patience
 {
     private const int ForHead = 30, ForBody = 5, ForRoom = 60, ForRest = 5;
+    private const int WhenShort = 5; // in the place of ForRoom, once there is little memory left for what clients leave to the server
     private const int LeastBytesPerSecond = 240;
 
     private int _seconds;
@@ -38,10 +41,20 @@ internal struct Patience
     /// <summary>Whether a client that was waited for so long is too slow. Asked once for each second.</summary>
     public bool IsLate(ConnectionWatch.For what, int seconds) => what switch
     {
-        ConnectionWatch.For.Head => seconds > ForHead,
-        ConnectionWatch.For.Room => seconds > ForRoom,
+        ConnectionWatch.For.Head => IsHeadLate(seconds),
+        ConnectionWatch.For.Room => IsStuck(seconds),
+        ConnectionWatch.For.More => seconds > ForRoom,
         ConnectionWatch.For.Rest => seconds > ForRest,
-        ConnectionWatch.For.Body => ++_bodySeconds > ForBody && _bodyBytes < (long)_bodySeconds * LeastBytesPerSecond,
-        _ => false,
+        ConnectionWatch.For.Body or ConnectionWatch.For.RestOfMessage => IsBodyLate(++_bodySeconds, _bodyBytes) || IsStuck(seconds),
+        _ => what == ConnectionWatch.For.End,
     };
+
+    /// <summary>Whether a head that has begun for so long is to be waited for no more.</summary>
+    public static bool IsHeadLate(int seconds) => seconds > ForHead;
+
+    /// <summary>Whether nothing at all has come, or was taken, for too long. What came before does not count: a client that sent a lot at once would have hours.</summary>
+    public static bool IsStuck(int seconds) => seconds > (HeldBytes.IsShort ? WhenShort : ForRoom);
+
+    /// <summary>Whether so many bytes of a body are too few, for the seconds that were spent waiting for it.</summary>
+    public static bool IsBodyLate(int seconds, long bytes) => seconds > ForBody && bytes < (long)seconds * LeastBytesPerSecond;
 }

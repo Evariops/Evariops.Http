@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using Evariops.Http.Files;
 using Evariops.Http.Tests.Http2;
 using Evariops.Http.WebSockets;
 using static Evariops.Http.Tests.Http2.FrameClient;
@@ -62,6 +63,40 @@ public sealed class HeldMemory
             return connection;
         });
         Assert.True(held < 8 * Megabyte, $"{held:N0} bytes");
+    }
+
+    /// <summary>The same with a file of 4 MiB, that is too large to be kept: as many times as it is asked for, it would be a gigabyte.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Files_that_a_client_does_not_take(bool isHttp2)
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(directory.FullName, "large"), new byte[4 * Megabyte], TestContext.Current.CancellationToken);
+            Router router = new Router().Map(Verb.Get, "/files/", StaticFiles.Of(directory.FullName));
+            long held = await HeldByAsync(async () =>
+            {
+                var all = new List<EngineConnection>();
+                for (int i = 0; i < (isHttp2 ? 1 : 32); i++)
+                {
+                    var connection = new EngineConnection(router, isHttp2);
+                    all.Add(connection);
+                    await connection.SendAsync(isHttp2 ? [.. Preface, .. Frame(Settings, 0, 0, [0, 4, 0, 0, 0, 0]), .. Enumerable.Range(0, 256).SelectMany(static n => Get(2 * n + 1, "/files/large"))]
+                        : "GET /files/large HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray());
+                }
+
+                await Task.Delay(300, TestContext.Current.CancellationToken); // files are read elsewhere
+                Assert.All(all, static c => Assert.InRange(c.TakeAnswer().Length, 64, 8 * Megabyte));
+                return all;
+            });
+            Assert.True(held < 16 * Megabyte, $"{held:N0} bytes");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     /// <summary>Those that it did not take at once come once it does, every one of them.</summary>

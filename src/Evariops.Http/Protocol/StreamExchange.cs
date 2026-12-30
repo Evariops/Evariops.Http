@@ -23,6 +23,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
     private bool _malformed, _isTrailer;
     private bool _asksForSocket; // an extended CONNECT (RFC 8441, RFC 9220)
     private StreamPipe? _socket; // that was accepted
+    private WebSocketLink? _link;
     private int _listSize, _path, _pathSize, _cookies;
     private long _length;        // of the body, -1: not told
 
@@ -44,7 +45,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         ResetRequest();
         Verb = Verb.Other;
         _seen = 0;
-        _malformed = _isTrailer = TooLarge = _asksForSocket = IsToldToStop = false;
+        _malformed = _isTrailer = TooLarge = _asksForSocket = IsToldToStop = IsInsideMessage = false;
         _listSize = _cookies = 0;
         _length = -1;
     }
@@ -53,6 +54,8 @@ internal abstract class StreamExchange : Exchange, IFieldSink
     {
         Head?.Return();
         Head = null!;
+        _link?.Dispose(); // if whoever served it did not
+        _link = null;
         _socket?.Release();
         _socket = null;
     }
@@ -231,6 +234,12 @@ internal abstract class StreamExchange : Exchange, IFieldSink
 
     public bool IsSocket => _socket is not null;
 
+    /// <summary>Whether the WebSocket waits for the rest of a message that is large already: unlike the next one, that has to come.</summary>
+    public bool IsInsideMessage { get; private set; }
+
+    /// <summary>For the WebSocket: it waits for the rest of a large message, or no longer does.</summary>
+    public virtual void WaitsForRestOfMessage(bool isWaited) => IsInsideMessage = isWaited;
+
     /// <summary>Whether the WebSocket is to end, for the server stops: its reads give nothing more.</summary>
     public bool IsToldToStop { get; private set; }
 
@@ -268,6 +277,6 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         Status = 200;
         Start(default, -1);
         FlushAsync(); // the client waits for it before anything else: this waits for nobody
-        return new WebSocketLink(_socket, _socket.Output, default, watch: null, window);
+        return _link = new WebSocketLink(_socket, _socket.Output, default, watch: null, stream: this, window);
     }
 }

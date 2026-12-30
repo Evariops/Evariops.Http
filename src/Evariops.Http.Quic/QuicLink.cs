@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using Evariops.Http.Buffers;
 using Evariops.Http.Http3;
 using Evariops.Http.Protocol;
 using Evariops.Http.Tls;
@@ -109,6 +110,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     private long _came, _consumed, _allowed;      // bytes of the client, on all of them
     private long _sent, _maySend;                 // and of the server
     private int _copied;
+    private HeldShare _share;                     // of what is copied, and of what came and was not read
     private bool _tellsRoom, _tellsRequests, _tellsOthers, _tellsAgreed;
 
     /// <param name="offer">What the client may agree on, and the protocol above.</param>
@@ -677,6 +679,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     public bool Consume(long bytes)
     {
         _consumed += bytes;
+        Holds(0);
         if (_consumed + _limits.ConnectionWindow - _allowed < _limits.ConnectionWindow / 2)
             return false;
         _allowed = _consumed + _limits.ConnectionWindow;
@@ -703,13 +706,23 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <summary>Whether what is written may be copied, for its writer to go on.</summary>
     public bool TryCopy(int bytes)
     {
-        if (_copied + bytes > MostCopied)
+        if (_copied + bytes > MostCopied || !Holds(bytes))
             return false;
         _copied += bytes;
         return true;
     }
 
-    public void Uncopy(int bytes) => _copied -= bytes;
+    public void Uncopy(int bytes)
+    {
+        _copied -= bytes;
+        Holds(0);
+    }
+
+    /// <summary>Whether there is memory left for what has come and was not read, on all of the streams together.</summary>
+    public bool MayKeep => Holds(0);
+
+    /// <summary>Counts what the connection holds, and so many bytes more. Once it is over it holds nothing.</summary>
+    private bool Holds(long more) => _state != State.Open || _share.TryHold(_copied + _came - _consumed + more);
 
     /// <summary>The stream may have something to send. It has its turn behind the others.</summary>
     public void Queue(QuicStream stream)
@@ -1098,6 +1111,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         var over = new IOException(reason.Length > 0 ? reason : "The connection is over.");
         foreach (QuicStream stream in _streams.Values)
             stream.Cut(over);
+        _share.TryHold(0);
         _streams.Clear();
         _toSend.Clear();
         _begun.Clear();

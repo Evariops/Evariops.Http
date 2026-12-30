@@ -39,6 +39,10 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private Chunks _chunks;
     private PooledBuffer? _body; // out of its chunks
     private long _held;          // of the buffer, what the last read gave to the handler
+    private HeldShare _share;    // of a body that has not come whole, and of what the client does not take
+    private long _copied;        // of a large response, since what was written last left
+    private bool _isCounted;     // it has its share already
+    private WebSocketLink? _link;
 
     // The response
     private Stage _stage;
@@ -76,8 +80,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         // already, rather than in a method of its own, which would allocate one for each request that waits
                         if (!served.IsCompleted && _unflushed && _stage == Stage.Nothing)
                         {
-                            _unflushed = false;
-                            await output.FlushAsync().ConfigureAwait(false);
+                            await Flush().ConfigureAwait(false);
                         }
 
                         try
@@ -102,7 +105,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                     if (!_keepsAlive)
                     {
                         watch.ClientStillSends = BodyIsLeft || !_buffer.IsEmpty;
-                        await output.FlushAsync().ConfigureAwait(false);
+                        await Flush().ConfigureAwait(false);
                         return;
                     }
 
@@ -127,6 +130,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
         finally
         {
+            _link?.Dispose(); // if its handler did not
+            _share.TryHold(0);
             watch.Waits(ConnectionWatch.For.Nothing);
             if (_stage != Stage.Upgraded)
                 ReturnHead();
@@ -195,6 +200,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         Head?.Return();
         Head = null!;
+        if (!_isCounted) // otherwise its response is still here: once that has left
+            _share.TryHold(0);
     }
 
     private void TakeHeld()
@@ -635,8 +642,10 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
         if (_unflushed && !await Flush().ConfigureAwait(false))
             throw new IOException("The client is gone.");
-        input.AdvanceTo(_buffer.Start, _buffer.End);
         long had = _buffer.Length;
+        if (!_share.TryHold(had + (_body?.Length ?? 0)))
+            RequestException.Throw(503, "There is no memory left for a body that does not come whole.");
+        input.AdvanceTo(_buffer.Start, _buffer.End);
         _buffer = default;
         ValueTask<ReadResult> reading = input.ReadAsync();
         ReadResult read;
@@ -686,6 +695,14 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
         Check(contentType, !body.IsEmpty, _stage != Stage.Nothing);
+        if (Verb != Verb.Head && !MayCopy(body.Length))
+        {
+            _fields?.Release();
+            Status = 503; // there is no memory left for it to wait in
+            _keepsAlive = false; // nor for others that this client would ask for: another takes its place
+            contentType = body = default;
+        }
+
         bool inOne = body.Length <= 16 * 1024 && Verb != Verb.Head;
         Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0) + (inOne ? body.Length : 0));
         int at = WriteHead(span, contentType, body.Length);
@@ -778,12 +795,25 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         return at + text.Length;
     }
 
+    /// <summary>
+    /// Whether there is room for so much of a response until its client takes it. This is asked before it is written: a connection that is cut holds what it was given until its transport has done with it.
+    /// A small one is counted if it waits (<see cref="FlushSlowly"/>): most do not.
+    /// </summary>
+    private bool MayCopy(long bytes)
+    {
+        const int Small = 64 * 1024;
+        if (bytes <= Small)
+            return true;
+        return _share.TryHold((_body?.Length ?? 0) + _copied + bytes) && (_isCounted = true);
+    }
+
     private void WriteLarge(ReadOnlySpan<byte> bytes)
     {
         if (output is IWritesWhole whole)
             whole.WriteWhole(bytes);
         else
             output.Write(bytes);
+        _copied += bytes.Length;
     }
 
     private void Write(ReadOnlySpan<byte> bytes)
@@ -809,6 +839,13 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         CheckPiece(_stage is Stage.Started or Stage.StartedInChunks);
         if (piece.IsEmpty || Verb == Verb.Head)
             return default;
+        if (!MayCopy(piece.Length))
+        {
+            const string Reason = "There is no memory left for what its client does not take.";
+            watch.Abort(Reason);
+            throw new IOException(Reason);
+        }
+
         if (_stage == Stage.StartedInChunks)
         {
             Span<byte> size = output.GetSpan(20);
@@ -846,15 +883,31 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private ValueTask<bool> Flush()
     {
         _unflushed = false;
+        long copied = _copied;
+        _copied = 0;
         ValueTask<FlushResult> flushing = output.FlushAsync();
-        return flushing.IsCompletedSuccessfully ? new ValueTask<bool>(!flushing.Result.IsCompleted) : FlushSlowly(flushing);
+        if (!flushing.IsCompletedSuccessfully)
+            return FlushSlowly(flushing, copied);
+        if (_isCounted)
+            Uncount();
+        return new ValueTask<bool>(!flushing.Result.IsCompleted);
+    }
+
+    /// <summary>What was written has left. A body that came whole is there as long as its request.</summary>
+    private void Uncount()
+    {
+        _isCounted = false;
+        _share.TryHold(_body?.Length ?? 0);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing)
+    private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied)
     {
         watch.Waits(ConnectionWatch.For.Room);
+        if (!_isCounted && !_share.TryHold((_body?.Length ?? 0) + copied))
+            watch.Abort("There is no memory left for what its client does not take.");
         FlushResult flushed = await flushing.ConfigureAwait(false);
+        Uncount();
         watch.Waits(ConnectionWatch.For.Nothing);
         return !flushed.IsCompleted;
     }
@@ -874,7 +927,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             Verb = Verb.Get;
         Status = status;
         Respond(default, default(ReadOnlySpan<byte>));
-        await output.FlushAsync().ConfigureAwait(false);
+        await Flush().ConfigureAwait(false);
     }
 
     // ---- WebSockets -----------------------------------------------------------------------------------------
@@ -911,6 +964,6 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         output.Advance(Put(span, at, "\r\n\r\n"u8));
         _stage = Stage.Upgraded;
         ReturnHead(); // a connection of WebSockets lasts: it holds nothing of the request that began it
-        return new WebSocketLink(input, output, _buffer, watch, window);
+        return _link = new WebSocketLink(input, output, _buffer, watch, stream: null, window);
     }
 }

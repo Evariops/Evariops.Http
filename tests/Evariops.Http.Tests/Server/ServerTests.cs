@@ -93,6 +93,19 @@ public abstract class ServerTests
         Assert.Equal(HttpStatusCode.NotFound, outside.StatusCode);
     }
 
+    /// <summary>One that is too large to be kept is read as it is sent.</summary>
+    [Theory]
+    [InlineData(Endpoint.Http1)]
+    [InlineData(Endpoint.Http2)]
+    [InlineData(Endpoint.Http1OverStrictTls)]
+    [InlineData(Endpoint.Http2OverStrictTls)]
+    public async Task Every_version_serves_a_large_file(Endpoint endpoint)
+    {
+        using HttpResponseMessage response = await GetAsync(endpoint, "/files/large");
+        Assert.Equal(ServerFixture.Large.Length, response.Content.Headers.ContentLength);
+        Assert.Equal(ServerFixture.Large, await response.Content.ReadAsByteArrayAsync(Cancelled));
+    }
+
     /// <summary>40,000 bytes: more than a frame of HTTP/2.</summary>
     [Theory]
     [InlineData(Endpoint.Http1)]

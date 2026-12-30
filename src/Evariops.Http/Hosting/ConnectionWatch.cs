@@ -22,14 +22,23 @@ public abstract class ConnectionWatch
         /// <summary>A body, which has to come at some speed.</summary>
         Body,
 
-        /// <summary>A client that reads its responses, or that goes on with what it streams.</summary>
+        /// <summary>A client that reads its responses. They are kept for it meanwhile: it has less time once there is little memory left.</summary>
         Room,
+
+        /// <summary>One that goes on with what it streams, and leaves nothing with the server.</summary>
+        More,
 
         /// <summary>The end of a body that nobody reads.</summary>
         Rest,
 
         /// <summary>A message, which may never come: only the server that stops ends that.</summary>
         Message,
+
+        /// <summary>The rest of a message that is large already, which has to come at some speed.</summary>
+        RestOfMessage,
+
+        /// <summary>Nothing any more: whoever serves the connection found that its client is late.</summary>
+        End,
     }
 
     private const int ForRequest = 130;
@@ -106,7 +115,7 @@ public abstract class ConnectionWatch
         }
 
         // Its read ends, and it sees why: it tells its client and ends. One that serves requests all the time is told of the stop too, once
-        if (IsStopping && (what is For.Request or For.Message || (WaitsFor is not null && !_hasToldStop)))
+        if (IsStopping && (what is For.Request or For.Message or For.RestOfMessage || (WaitsFor is not null && !_hasToldStop)))
         {
             _hasToldStop = true;
             End();

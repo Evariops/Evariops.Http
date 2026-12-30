@@ -189,6 +189,22 @@ public sealed class ConnectionLifeTests
         Assert.Equal("root", await TextOf(await _connection.AskAsync(Get())));
     }
 
+    /// <summary>The same when it is read piece by piece, if its length was told: that is no conversation.</summary>
+    [Fact]
+    public async Task A_body_of_a_known_length_that_comes_byte_after_byte_loses_its_stream()
+    {
+        QuicInMemoryStream slow = _connection.Open();
+        await slow.SendAsync([.. Block([.. Request("POST", "/stream"), Literal("content-length", "1000")]), .. Number(Data), .. Number(1000)]);
+        for (int i = 0; i < 100 && !slow.IsReadRefused; i++)
+        {
+            await slow.SendAsync([1]);
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+            _connection.Wait(1);
+        }
+
+        Assert.Equal(Cancelled, await slow.ReadRefused);
+    }
+
     /// <summary>One that is read piece by piece may pause, as those of gRPC do, for less than a minute.</summary>
     [Fact]
     public async Task A_body_that_is_streamed_may_pause()

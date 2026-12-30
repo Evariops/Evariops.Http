@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text.Unicode;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
+using Evariops.Http.Protocol;
 
 namespace Evariops.Http.WebSockets;
 
@@ -20,6 +21,7 @@ public sealed class WebSocketLink : IDisposable
 {
     private const int MostBytes = 1024 * 1024; // of a message
     private const int Small = 4096;
+    private const int MostUnflushed = 256 * 1024; // of what is written: past that it leaves before another message is given
     private const int MostHeader = 14;
     private const int Close = 8, Ping = 9, Pong = 10;
 
@@ -30,12 +32,16 @@ public sealed class WebSocketLink : IDisposable
     private readonly PipeReader _input;
     private readonly PipeWriter _output;
     private readonly ConnectionWatch? _watch; // null: the connection carries other things too, and is not this one's to watch
+    private readonly StreamExchange? _stream; // then, what it is of that connection
     private bool _isToldToStop;
     private ReadOnlySequence<byte> _buffer;
     private int _at;                // of its first segment, used already
     private PooledBuffer? _message; // one in several frames, or a large one
     private int _fragmented;        // the kind of the message whose frames are coming, or 0
-    private int _held;              // of the bytes of _message, those counted among all the connections'
+    private HeldShare _share;       // of these two, and of what came and is no whole frame yet
+    private bool _waitsForRest;     // of a message that is large already
+    private int _unsent;            // written since what was written last left
+    private bool _isFull;           // of that: messages may wait in the buffer, for it to leave
     private bool _isOver, _unflushed = true;
     private readonly int _window;   // of what is compressed for the client, or 0: messages are not compressed
     private bool _isCompressed;     // the message whose frames are coming
@@ -49,8 +55,9 @@ public sealed class WebSocketLink : IDisposable
         public uint Mask;
     }
 
-    internal WebSocketLink(PipeReader input, PipeWriter output, ReadOnlySequence<byte> received, ConnectionWatch? watch, int window)
+    internal WebSocketLink(PipeReader input, PipeWriter output, ReadOnlySequence<byte> received, ConnectionWatch? watch, StreamExchange? stream, int window)
     {
+        _stream = stream;
         _window = window;
         _input = input;
         _output = output;
@@ -82,6 +89,14 @@ public sealed class WebSocketLink : IDisposable
     {
         if (_fragmented == 0)
             Drop(); // the last one was read
+        if (_unsent >= MostUnflushed)
+        {
+            _isFull = true; // a message of a few bytes may be a megabyte once out of its compression, and so may its answer
+            kind = default;
+            message = default;
+            return false;
+        }
+
         while (!_isOver && TryReadHeader(out Frame frame))
         {
             if (frame.Code >= Close)
@@ -97,13 +112,12 @@ public sealed class WebSocketLink : IDisposable
                 return Give(kind = (MessageKind)frame.Code, message = small);
             }
 
-            if (!HeldBytes.TryTake(frame.Length))
+            if (!_share.TryHold(Kept + frame.Length))
             {
                 End(1013); // try again later
                 break;
             }
 
-            _held += frame.Length;
             PooledBuffer whole = _message ??= new PooledBuffer();
             Take(frame, whole.GetSpan(frame.Length)[..frame.Length]);
             whole.Advance(frame.Length);
@@ -132,32 +146,50 @@ public sealed class WebSocketLink : IDisposable
     private bool TryDecompress(PooledBuffer compressed)
     {
         PooledBuffer text = _text ??= new PooledBuffer();
-        int code = MessageDeflate.Decompress(compressed.Written, text, MostBytes);
-        if (code == 0 && !HeldBytes.TryTake(text.Length))
-            code = 1013;
+        int code = MessageDeflate.Decompress(compressed.Written, text, MostBytes, ref _share);
         if (code == 0)
-        {
-            _held += text.Length;
             return true;
-        }
-
         text.Release();
         End(code);
         return false;
     }
 
+    /// <summary>The bytes of the last message, or of the beginning of the next.</summary>
+    private int Kept => (_message?.Length ?? 0) + (_text?.Length ?? 0);
+
     private void Drop()
     {
-        if (_held == 0)
+        if (_message is null)
             return;
-        HeldBytes.Give(_held);
-        _held = 0;
-        _message!.Release();
+        _message.Release();
         _text?.Release();
+        _share.TryHold(0);
     }
 
     /// <summary>The connection is over, however it ended.</summary>
-    public void Dispose() => Drop();
+    public void Dispose()
+    {
+        Drop();
+        _share.TryHold(0);
+    }
+
+    /// <summary>A client may say nothing for as long as it likes, but not leave the server with a large message that is not whole: that has to come at some speed, as a body does.</summary>
+    private void WaitsForRest(bool isWaited)
+    {
+        if (_watch is not null)
+        {
+            if (isWaited && !_waitsForRest)
+                _watch.BodyBegins();
+            if (isWaited || _waitsForRest)
+                _watch.Waits(isWaited ? ConnectionWatch.For.RestOfMessage : ConnectionWatch.For.Message);
+        }
+        else if (isWaited != _waitsForRest)
+        {
+            _stream?.WaitsForRestOfMessage(isWaited);
+        }
+
+        _waitsForRest = isWaited;
+    }
 
     private bool Give(MessageKind kind, ReadOnlySpan<byte> message)
     {
@@ -354,8 +386,24 @@ public sealed class WebSocketLink : IDisposable
 
         _output.Advance(at);
         if (!inOne)
+        {
             _output.Write(payload);
+            at += payload.Length;
+        }
+
+        _unsent += at;
         _unflushed = true;
+    }
+
+    /// <summary>What was used of what came. What is left is the beginning of a frame, and is kept until the rest of it comes: it counts for that long.</summary>
+    private void GiveBack(long left)
+    {
+        if (!_isOver && !_share.TryHold(Kept + left))
+            End(1013); // try again later
+        if (left == 0 || _isOver)
+            _input.AdvanceTo(_buffer.End);
+        else
+            _input.AdvanceTo(_buffer.GetPosition(_at), _buffer.End);
     }
 
     /// <summary>Waits for more from the client, once what was written has left. False when the connection is over.</summary>
@@ -365,30 +413,47 @@ public sealed class WebSocketLink : IDisposable
         if (_fragmented == 0 || _isOver)
             Drop();
         long left = _buffer.Length - _at;
-        if (left == 0)
-            _input.AdvanceTo(_buffer.End);
-        else
-            _input.AdvanceTo(_buffer.GetPosition(_at), _buffer.End);
+        bool goesOn = _isFull && !_isOver; // with what came already, once there is room
+        _isFull = false;
+        if (!goesOn)
+            GiveBack(left);
         if (_isToldToStop || _watch is { IsStopping: true })
             End(1001); // the server goes away
         if (_unflushed)
         {
             _unflushed = false;
+            int unsent = _unsent;
+            _unsent = 0;
             ValueTask<FlushResult> flushing = _output.FlushAsync();
             bool waits = !flushing.IsCompleted;
             if (waits)
+            {
                 _watch?.Waits(ConnectionWatch.For.Room);
+                if (!_share.TryHold(Kept + left + unsent))
+                    _watch?.Abort("There is no memory left for what its client does not take.");
+            }
+
             FlushResult flushed = await flushing.ConfigureAwait(false);
-            if (waits)
-                _watch?.Waits(ConnectionWatch.For.Message);
+            if (waits && _watch is not null)
+            {
+                _watch.Waits(ConnectionWatch.For.Message);
+                _waitsForRest = false;
+            }
+
             if (flushed.IsCompleted)
                 return false;
         }
 
         if (_isOver)
             return false;
+        if (goesOn)
+            return true;
+        _share.TryHold(Kept + left);
+        WaitsForRest(Kept + left > HeldShare.Own);
         ReadResult read = await _input.ReadAsync().ConfigureAwait(false);
         _buffer = read.Buffer;
+        if (_waitsForRest)
+            _watch?.Received(_buffer.Length - left);
         _at = 0;
         _isToldToStop = _watch is null && read.IsCanceled;
         return !read.IsCompleted || _buffer.Length > left; // one that is cancelled, for the server stops, comes back here

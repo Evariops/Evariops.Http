@@ -45,7 +45,10 @@ internal sealed class Http3Connection
     private Task _told = Task.CompletedTask;
     private IQuicStream? _control;
 
+    private const int OfStream = 8 * 1024; // that one costs by itself, with what QUIC has of it
+
     private long _held; // of the responses, in memory of the connection
+    private long _costs; // of the streams themselves, with their heads
     private int _noise, _isClosing;
 
     public Http3Connection(IQuicConnection quic, Router router, ConnectionWatch watch)
@@ -201,7 +204,7 @@ internal sealed class Http3Connection
     {
         lock (_hold)
         {
-            if (_isOver || (_isStopping && quic.Id >= _firstRefused))
+            if (_isOver || (_isStopping && quic.Id >= _firstRefused) || !TryAdd(ref _costs, OfStream))
                 return null;
             Http3Stream stream = _spare.TryPop(out Http3Stream? spare) ? spare : new Http3Stream(this);
             stream.Begin(quic);
@@ -234,8 +237,11 @@ internal sealed class Http3Connection
         long id = stream.Id;
         Exception? error = null;
         bool isRequest = await stream.ReadHeadAsync().ConfigureAwait(false);
+        long cost = OfStream;
         if (isRequest)
         {
+            if (stream.HeadSize > 1024 && TryAdd(ref _costs, stream.HeadSize)) // else, it is served all the same: it is there already
+                cost += stream.HeadSize;
             try
             {
                 await (IsFull ? ServeLaterAsync(stream) : Serve(stream)).ConfigureAwait(false);
@@ -260,6 +266,8 @@ internal sealed class Http3Connection
             {
                 _streams.Remove(id);
                 stream.Release();
+                Interlocked.Add(ref _costs, -cost);
+                Counts();
                 if (_spare.Count < MostSpare)
                     _spare.Push(stream);
             }
@@ -323,12 +331,48 @@ internal sealed class Http3Connection
         }
     }
 
-    /// <summary>For a stream: so many more bytes of its response wait in memory of the connection, or so many fewer.</summary>
-    public void Holds(long bytes)
+    /// <summary>For a stream: so many more bytes are to wait in memory of the connection, of its response or of the body of its request. False: there is no room for them.</summary>
+    public bool TryHold(long bytes)
     {
-        long held = Interlocked.Add(ref _held, bytes);
-        if (held <= MostHeld && held - bytes > MostHeld)
+        if (TryAdd(ref _held, bytes))
+            return true;
+        LetIn(); // that may have looked at it meanwhile
+        return false;
+    }
+
+    private bool TryAdd(ref long what, long bytes)
+    {
+        Interlocked.Add(ref what, bytes);
+        if (Total <= HeldShare.Own || Counts())
+            return true;
+        Interlocked.Add(ref what, -bytes);
+        Counts();
+        return false;
+    }
+
+    private long Total => Volatile.Read(ref _held) + Volatile.Read(ref _costs);
+
+    /// <summary>The same for a few, which wait whether there is room or not.</summary>
+    public void Holds(long bytes) => Interlocked.Add(ref _held, bytes);
+
+    /// <summary>So many bytes wait no longer.</summary>
+    public void HoldsNoMore(long bytes)
+    {
+        long held = Interlocked.Add(ref _held, -bytes);
+        if (Total + bytes > HeldShare.Own)
+            Counts();
+        if (held <= MostHeld && held + bytes > MostHeld)
             LetIn();
+    }
+
+    private readonly Lock _counting = new();
+    private HeldShare _share;
+
+    /// <summary>What there is now, whoever added to it last.</summary>
+    private bool Counts()
+    {
+        lock (_counting)
+            return _share.TryHold(Total);
     }
 
     // ---- The other streams of the client --------------------------------------------------------------------

@@ -25,6 +25,15 @@ internal class WireInMemory : IDuplexPipe
         await _sent.Writer.FlushAsync();
     }
 
+    /// <summary>What the host does with a connection that is cut, or over: both ways end, and what lay there is forgotten.</summary>
+    public void Forget()
+    {
+        _sent.Writer.Complete();
+        _sent.Reader.Complete();
+        _answered.Reader.Complete();
+        _answered.Writer.Complete();
+    }
+
     /// <summary>Nothing more is sent.</summary>
     public ValueTask LeaveAsync() => _sent.Writer.CompleteAsync();
 

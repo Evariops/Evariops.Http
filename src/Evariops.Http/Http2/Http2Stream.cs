@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
+using Evariops.Http.Hosting;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Http2;
@@ -16,12 +17,17 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     public int Credit;             // received and read, not told to the client yet
     public int Uncredited;         // received, and not read
     public bool IsAborted, IsQueued, IsKept, IsServed;
+    public int Counted;            // of what it costs, by its connection
+
+    /// <summary>What it takes of memory by itself, its head included.</summary>
+    public int Cost => 2 * 1024 + Head.Bytes.Length;
 
     // The request
     private long _bodyReceived;
     private PooledBuffer _receiving = new(), _reading = new();
     private bool _wantsWhole;
     private int _most;
+    private int _waited, _stuck; // seconds, for the body and for room
     private readonly Signal _readable = new(), _writable = new();
 
     // The response
@@ -41,8 +47,30 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     /// <summary>Whether more of its body came than is read for nothing.</summary>
     public bool IsBodyLarge => _bodyReceived > 256 * 1024;
 
-    /// <summary>For the rest of its body, or for room to send what is written. A WebSocket may say nothing for as long as it likes.</summary>
-    public bool WaitsForClient => (_readable.IsAwaited && !IsSocket) || Waiting > 0;
+    /// <summary>For the rest of its body. A WebSocket may say nothing for as long as it likes.</summary>
+    public bool WaitsForBody => _readable.IsAwaited && !IsSocket;
+
+    /// <summary>
+    /// Asked once a second: whether its client is too slow, whatever it does on other streams. A body whose length was told, or that is read whole, comes at some speed, as over HTTP/1.1; one that is streamed
+    /// may be silent for as long as the connection is let. A response may wait for room as long too, but not in the last of the memory.
+    /// </summary>
+    public bool IsLate()
+    {
+        if (_readable.IsAwaited && (IsSocket ? IsInsideMessage : _wantsWhole || Length >= 0) && Patience.IsBodyLate(++_waited, _bodyReceived - _before))
+            return true;
+        _stuck = Waiting > 0 && SendWindow <= 0 ? _stuck + 1 : 0;
+        return HeldBytes.IsShort && Patience.IsStuck(_stuck);
+    }
+
+    /// <summary>The message counts from here on, and not what came before it.</summary>
+    public override void WaitsForRestOfMessage(bool isWaited)
+    {
+        base.WaitsForRestOfMessage(isWaited);
+        _waited = 0;
+        _before = _bodyReceived;
+    }
+
+    private long _before;
 
     /// <summary>The seconds since all of its response left, while its client has not ended its side.</summary>
     public int Lingered;
@@ -58,8 +86,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         IsAborted = IsQueued = IsKept = IsServed = false;
         BeginHead(isEnded);
         _wantsWhole = _hasTold = false;
-        Lingered = 0;
-        _bodyReceived = 0;
+        Lingered = _waited = _stuck = 0;
+        _bodyReceived = _before = 0;
         _started = _ended = false;
         _toWrite = -1;
     }
@@ -67,6 +95,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     public void Release()
     {
         ReleaseHead();
+        connection.KeepsNoMore(_receiving.Length + _reading.Length);
         _receiving.Release();
         _reading.Release();
         GiveUpRest();
@@ -145,6 +174,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
             bool taken = connection.Enter();
             try
             {
+                connection.KeepsNoMore(_reading.Length);
                 _reading.Clear();
                 (_reading, _receiving) = (_receiving, _reading);
                 if (_reading.Length > 0)
@@ -232,14 +262,25 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
             if (IsAborted)
                 return;
             Check(contentType, !body.IsEmpty, _started);
-            bool hasBody = !body.IsEmpty && Verb != Verb.Head;
+            bool hasBody = !body.IsEmpty && Verb != Verb.Head, waits = hasBody && !connection.MayWriteWhole(this, body.Length);
+            if (waits && !connection.TryHold(body.Length))
+            {
+                _fields?.Release();
+                Status = 503; // the client does not take it, and there is no memory left for it to wait in
+                WriteHead(default, 0, isLast: true);
+                return;
+            }
+
             WriteHead(contentType, body.Length, !hasBody);
             if (!hasBody)
                 return;
             _ended = true;
-            if (connection.TryWriteWhole(this, body))
+            if (!waits)
+            {
+                connection.WriteData(this, body, isLast: true);
                 return;
-            Keep(body.Length);
+            }
+
             _rest.Write(body);
             connection.Queue(this);
         }
@@ -262,8 +303,12 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
             if (!hasBody)
                 return;
             _ended = true;
-            if (connection.TryWriteWhole(this, body.Span))
+            if (connection.MayWriteWhole(this, body.Length))
+            {
+                connection.WriteData(this, body.Span, isLast: true);
                 return;
+            }
+
             _lent = body;
             connection.Queue(this);
         }
@@ -304,7 +349,12 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
                 throw Aborted();
             if (_toWrite >= 0 && (_toWrite -= piece.Length) < 0)
                 throw new InvalidOperationException("The response is longer than was told.");
-            Keep(piece.Length);
+            if (!connection.TryHold(piece.Length))
+            {
+                connection.GiveUp(this, Http2Error.EnhanceYourCalm);
+                throw Aborted();
+            }
+
             _rest.Write(piece);
             connection.Queue(this);
             return _rest.Length < MostWaiting ? default : Wait(_writable);
@@ -343,12 +393,10 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         }
     }
 
-    /// <summary>So many bytes more, or fewer, wait in <see cref="_rest"/>: the connection counts those of all its streams.</summary>
-    private void Keep(long bytes) => connection.Holds(bytes);
-
+    /// <summary>What waits in <see cref="_rest"/> is counted by the connection, with that of all its streams.</summary>
     private void GiveUpRest()
     {
-        Keep(-_rest.Length);
+        connection.HoldsNoMore(_rest.Length);
         _rest.Release();
     }
 
@@ -366,7 +414,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         if (_lent.IsEmpty)
         {
             _rest.Consume(count);
-            Keep(-count);
+            connection.HoldsNoMore(count);
         }
         else
         {

@@ -24,6 +24,7 @@ internal sealed class Http2Connection
     private const int PerTurn = 64 * 1024;              // of the bodies that wait, between two flushes
     private const int MostHeld = 1024 * 1024;           // of responses that the client does not take: its next requests wait until it does
     private const int MostNoise = 10_000, NoiseOfReset = 10; // what a client makes this work for without asking for anything...
+    private const int NoiseOfLargeHead = 100;                // ... which a head is that is too large, and has to be read all the same
     private const int NoiseForgotten = 100;                  // ... each second of it
     private const long MostWindow = int.MaxValue;
     private const int MostSpare = 32;
@@ -38,6 +39,9 @@ internal sealed class Http2Connection
     private readonly Queue<Http2Stream> _sending = new(); // those that have something to send, and room for it
     private readonly Queue<Http2Stream> _parked = new();  // requests whose client is to take some of its responses first
     private long _held;                                   // of these responses, in memory of the connection
+    private long _came;                                   // of bodies, that their handlers have not read
+    private long _costs;                                  // of the streams themselves, with their heads
+    private HeldShare _share;                             // of both, and of what the transport does not take
     private readonly HpackDecoder _decoder = new();
     private readonly HpackEncoder _encoder = new();
     private readonly PooledBuffer _out = new();
@@ -61,6 +65,7 @@ internal sealed class Http2Connection
     private PooledBuffer? _block;
     private int _blockStream;
     private bool _blockEndsStream;
+    private int _blockThen, _blockSeconds; // the timer's: whose they were a second ago, and since when
 
     public Http2Connection(PipeReader input, PipeWriter output, Router router, ConnectionWatch watch)
     {
@@ -71,8 +76,10 @@ internal sealed class Http2Connection
         watch.WaitsFor = WaitsFor;
     }
 
-    private long _moved, _movedThen; // bytes of bodies, sent and received
-    private int _turns, _turnsThen;  // of frames read
+    private long _moved, _movedThen;     // bytes of bodies, sent and received
+    private int _turns, _turnsThen;      // of frames read
+    private int _flushes, _flushesThen;  // of what was written
+    private long _leaving;               // of the last of them, until the transport takes it
 
     /// <summary>
     /// Once a second. The next request, when none runs and no frame came either. Or its client, when a request waits for its body, or a response for the
@@ -87,30 +94,29 @@ internal sealed class Http2Connection
             Exit(takenForThat);
         }
 
+        int block = _blockStream;
+        _blockSeconds = block != 0 && block == _blockThen ? _blockSeconds + 1 : 0;
+        _blockThen = block;
+        if (Patience.IsHeadLate(_blockSeconds))
+            return ConnectionWatch.For.End;
+        bool isStuck = _isFlushing && _flushes == _flushesThen;
+        _flushesThen = _flushes;
         if (_streams.Count == 0) // read without the connection: one that begins now is seen the next time
         {
             bool came = _turns != _turnsThen;
             _turnsThen = _turns;
-            return came ? ConnectionWatch.For.Nothing : ConnectionWatch.For.Request;
+            return isStuck ? ConnectionWatch.For.Room : came ? ConnectionWatch.For.Nothing : ConnectionWatch.For.Request;
         }
 
         bool taken = Enter();
         try
         {
-            EndThoseThatLinger();
+            ConnectionWatch.For waited = LookAtStreams();
             if (_isStopping)
                 TellStreamsToStop(); // some may have become WebSockets since
             bool hasMoved = _moved != _movedThen;
             _movedThen = _moved;
-            if (hasMoved)
-                return ConnectionWatch.For.Nothing;
-            foreach (Http2Stream stream in _streams.Values)
-            {
-                if (stream.WaitsForClient)
-                    return ConnectionWatch.For.Room;
-            }
-
-            return ConnectionWatch.For.Nothing;
+            return hasMoved ? ConnectionWatch.For.Nothing : isStuck ? ConnectionWatch.For.Room : waited;
         }
         finally
         {
@@ -120,21 +126,48 @@ internal sealed class Http2Connection
 
     private const int MostLinger = 5; // seconds
 
-    /// <summary>Their responses have left, all of them, and their clients do not end their side: no more is wanted (RFC 9113, 8.1).</summary>
-    private void EndThoseThatLinger()
+    /// <summary>
+    /// Ends the streams whose clients are late, and no other: those that do not end their side once their response has left, all of it (RFC 9113, 8.1); those whose body does not come, or byte after byte;
+    /// and those that leave their response to a server that has little room left. Gives what the others wait for of their client.
+    /// </summary>
+    private ConnectionWatch.For LookAtStreams()
     {
+        var waited = ConnectionWatch.For.Nothing;
         List<Http2Stream>? late = null;
         foreach (Http2Stream stream in _streams.Values)
         {
-            if (stream.IsServed && stream.IsSent && ++stream.Lingered > MostLinger)
+            if (stream.IsServed && stream.IsSent ? ++stream.Lingered > MostLinger : stream.IsLate())
                 (late ??= []).Add(stream);
+            else if (stream.Waiting > 0)
+                waited = ConnectionWatch.For.Room;
+            else if (stream.WaitsForBody && waited == ConnectionWatch.For.Nothing)
+                waited = ConnectionWatch.For.More;
         }
 
         foreach (Http2Stream stream in late ?? [])
         {
-            Reset(stream, Http2Error.None);
-            Over(stream);
+            if (!_streams.TryGetValue(stream.Id, out Http2Stream? now) || now != stream)
+                continue; // it ended with one of those before: the handler of that one goes on in here
+            if (stream.IsServed && stream.IsSent)
+            {
+                Reset(stream, Http2Error.None);
+                Over(stream);
+            }
+            else
+            {
+                GiveUp(stream, Http2Error.Cancel);
+            }
         }
+
+        return waited;
+    }
+
+    /// <summary>For the end of a stream that its client keeps waiting, or that there is no memory for. Its handler learns it.</summary>
+    public void GiveUp(Http2Stream stream, Http2Error error)
+    {
+        WriteNumber(RstStream, stream.Id, (int)error);
+        _streams.Remove(stream.Id);
+        Drop(stream);
     }
 
     // ---- Who holds the connection ---------------------------------------------------------------------------
@@ -231,6 +264,8 @@ internal sealed class Http2Connection
             Recycle(stream);
         _block?.Release();
         _out.Release();
+        _share.TryHold(0);
+        _isShareOver = true; // handlers that go on hold nothing more
         _holder = 0;
         if (taken)
             _hold.Exit();
@@ -286,10 +321,13 @@ internal sealed class Http2Connection
             stream.TellStop();
     }
 
+    /// <summary>
+    /// Tells the client why the connection ends. It has time to read that, but for one that abuses the server: what it goes on sending would fill the kernel's memory meanwhile, for all of those that do so.
+    /// </summary>
     private void Fail(Http2Error error)
     {
         WriteGoAway(error);
-        _watch.ClientStillSends = true;
+        _watch.ClientStillSends = error != Http2Error.EnhanceYourCalm;
         _isOver = true;
     }
 
@@ -495,8 +533,7 @@ internal sealed class Http2Connection
     private void TakeContinuation(byte flags, int id, ReadOnlySpan<byte> payload)
     {
         Check(_blockStream != 0 && id != 0, Http2Error.Protocol);
-        if (payload.IsEmpty)
-            Noise(NoiseOfReset);
+        Noise(payload.IsEmpty ? NoiseOfReset : 1); // of a byte each, they would cost the client little and this one much
         _block!.Write(payload);
         if (_block.Length > MostBlock)
             throw new Http2Exception(Http2Error.EnhanceYourCalm, "The headers are too large.");
@@ -523,11 +560,13 @@ internal sealed class Http2Connection
         Http2Stream stream = _spare.TryPop(out Http2Stream? spare) ? spare : new Http2Stream(this);
         stream.Begin(id, _clientWindow, StreamWindow, ends);
         _decoder.Decode(block, stream);
-        if (_noise > 0)
+        if (stream.TooLarge)
+            Noise(NoiseOfLargeHead);
+        else if (_noise > 0)
             _noise--;
         if (!stream.IsValid())
             Refuse(stream, Http2Error.Protocol);
-        else if (_streams.Count >= MostStreams || _isStopping)
+        else if (_streams.Count >= MostStreams || _isStopping || !Counts(stream.Cost))
             Refuse(stream, Http2Error.RefusedStream);
         else if (_held > MostHeld || _parked.Count > 0)
             Park(stream);
@@ -541,9 +580,16 @@ internal sealed class Http2Connection
     /// </summary>
     private void Park(Http2Stream stream)
     {
+        Keep(stream);
+        _parked.Enqueue(stream);
+    }
+
+    /// <summary>The stream lasts longer than the frame that began it: others come meanwhile.</summary>
+    private void Keep(Http2Stream stream)
+    {
         stream.IsKept = true;
         _streams.Add(stream.Id, stream);
-        _parked.Enqueue(stream);
+        _costs += stream.Counted = stream.Cost;
     }
 
     /// <summary>The client took enough: its requests that wait are served, for as long as it holds.</summary>
@@ -558,8 +604,45 @@ internal sealed class Http2Connection
         }
     }
 
-    /// <summary>For a stream: so many more bytes of its response wait in memory of the connection, or so many fewer.</summary>
-    public void Holds(long bytes) => _held += bytes;
+    /// <summary>For a stream: so many more bytes of its response are to wait in memory of the connection. False: there is no room for them.</summary>
+    public bool TryHold(long bytes)
+    {
+        if (!Counts(bytes))
+            return false;
+        _held += bytes;
+        return true;
+    }
+
+    /// <summary>So many bytes of its response wait no longer.</summary>
+    public void HoldsNoMore(long bytes)
+    {
+        if (bytes == 0)
+            return;
+        _held -= bytes;
+        Counts(0);
+    }
+
+    /// <summary>The same for the body of its request, until whoever serves it has read it.</summary>
+    public bool TryKeep(long bytes)
+    {
+        if (!Counts(bytes))
+            return false;
+        _came += bytes;
+        return true;
+    }
+
+    public void KeepsNoMore(long bytes)
+    {
+        if (bytes == 0)
+            return;
+        _came -= bytes;
+        Counts(0);
+    }
+
+    private bool _isShareOver;
+
+    /// <summary>What there is now, and so many bytes more. False: there is no room for those.</summary>
+    private bool Counts(long more) => _isShareOver || _share.TryHold(_held + _came + _leaving + _costs + more);
 
     private void Refuse(Http2Stream stream, Http2Error error)
     {
@@ -594,10 +677,7 @@ internal sealed class Http2Connection
         }
 
         if (!stream.IsKept)
-        {
-            stream.IsKept = true;
-            _streams.Add(stream.Id, stream);
-        }
+            Keep(stream);
 
         if (!served.IsCompletedSuccessfully)
             _ = Follow(served, stream);
@@ -646,6 +726,9 @@ internal sealed class Http2Connection
     {
         Credit(stream.Uncredited);
         stream.Release();
+        _costs -= stream.Counted;
+        stream.Counted = 0;
+        Counts(0);
         if (!stream.IsQueued && _spare.Count < MostSpare)
             _spare.Push(stream);
     }
@@ -699,6 +782,13 @@ internal sealed class Http2Connection
         {
             Credit(length);
             ResetAny(id, Http2Error.FlowControl);
+            return;
+        }
+
+        if (!stream.IsServed && !TryKeep(payload.Length))
+        {
+            Credit(length);
+            ResetAny(id, Http2Error.EnhanceYourCalm);
             return;
         }
 
@@ -902,14 +992,9 @@ internal sealed class Http2Connection
             WriteFrame(Headers, EndHeaders | EndStream, stream.Id, trailers);
     }
 
-    /// <summary>Writes a body whole, if it fits in a frame and in what the client is ready to take.</summary>
-    public bool TryWriteWhole(Http2Stream stream, ReadOnlySpan<byte> body)
-    {
-        if (body.Length > _clientFrame || body.Length > _sendWindow || body.Length > stream.SendWindow || (_isFlushing && _out.Length >= MostUnsent))
-            return false;
-        WriteData(stream, body, isLast: true);
-        return true;
-    }
+    /// <summary>Whether a body may be written whole at once: it fits in a frame, and in what the client is ready to take.</summary>
+    public bool MayWriteWhole(Http2Stream stream, int length) =>
+        length <= _clientFrame && length <= _sendWindow && length <= stream.SendWindow && (!_isFlushing || _out.Length < MostUnsent);
 
     /// <summary>The stream has something to send: it takes its turn among the others.</summary>
     public void Queue(Http2Stream stream)
@@ -970,11 +1055,16 @@ internal sealed class Http2Connection
             whole.WriteWhole(_out.Written);
         else
             _output.Write(_out.Written);
+        int length = _out.Length;
         _out.Release();
         ValueTask<FlushResult> flushing = _output.FlushAsync();
         if (!flushing.IsCompletedSuccessfully)
         {
             _isFlushing = true;
+            _flushes++;
+            _leaving = length;
+            if (!Counts(0))
+                _watch.Abort("There is no memory left for what its client does not take.");
             _ = Follow(flushing);
         }
         else if (flushing.Result.IsCompleted)
@@ -997,6 +1087,8 @@ internal sealed class Http2Connection
 
         bool taken = Enter();
         _isFlushing = false;
+        _leaving = 0;
+        Counts(0);
         _isOver |= isGone;
         TaskCompletionSource? room = _room;
         _room = null;

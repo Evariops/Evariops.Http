@@ -33,6 +33,14 @@ pool runs it, a little slower.
 `HttpServer.IsOnRings` tells what carries the connections, and `HttpServerOptions.Transport` decides it. The default profiles of Docker and Podman refuse
 io_uring: allow `io_uring_setup`, `io_uring_enter` and `io_uring_register` in one of your own, or the server runs on .NET's sockets.
 
+## Memory
+
+What clients leave with the server, as bodies that do not come whole and responses that they do not read, has a quarter of the memory of the process, all connections together. Past it,
+a request whose body has no room gets a 503, and so does one whose large response would have to wait, whatever its handler gave. A response that has begun is cut: `WriteAsync` throws an
+`IOException`, as it does for any client that is gone.
+
+`HttpServerOptions.MaxConnections` follows that memory too: one connection for each 256 KB, and 1024 at the least. Tell it another number if your clients are many and say little.
+
 ## TLS
 
 TLS 1.3 alone, by two profiles. Each has one algorithm for each thing, and a certificate goes with one:

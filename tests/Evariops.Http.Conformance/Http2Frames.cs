@@ -100,8 +100,11 @@ public sealed class Http2Frames
         { "6.9.1: a window too large", FlowControl, [Frame(WindowUpdate, 0, 0, Number(int.MaxValue))] },
         { "6.9.2: a stream's window too large by a setting", FlowControl, [Get(1, "/waits"), Frame(WindowUpdate, 0, 1, Number(int.MaxValue - 65_535)), Frame(Settings, 0, 0, Setting(4, 65_536))] },
         { "10.5.1: headers without end", Calm, [Begins(1, EndStream, Request()), .. Enumerable.Repeat(Frame(Continuation, 0, 1, new byte[16_384]), 5)] },
-        { "10.5: thousands of resets", Calm, [.. Enumerable.Range(0, 2_000).SelectMany(static i => new[] { Get(2 * i + 1, "/waits"), Frame(RstStream, 0, 2 * i + 1, Number(8)) })] },
-        { "10.5: thousands of pings", Calm, [.. Enumerable.Repeat(Frame(Ping, 0, 0, new byte[8]), 11_000)] },
+        { "10.5: thousands of resets (CVE-2023-44487)", Calm, [.. Enumerable.Range(0, 2_000).SelectMany(static i => new[] { Get(2 * i + 1, "/waits"), Frame(RstStream, 0, 2 * i + 1, Number(8)) })] },
+        { "10.5: thousands of pings (CVE-2019-9512)", Calm, [.. Enumerable.Repeat(Frame(Ping, 0, 0, new byte[8]), 11_000)] },
+        { "10.5: thousands of settings (CVE-2019-9515)", Calm, [.. Enumerable.Repeat(Frame(Settings, 0, 0, []), 11_000)] },
+        { "10.5.1: hundreds of heads that are too large", Calm, [.. Enumerable.Range(0, 150).Select(static i => Begins(2 * i + 1, EndHeaders | EndStream, [.. Request(), .. Enumerable.Repeat(Literal("x", new string('a', 120)), 100), .. Enumerable.Repeat(Literal("y", "b"), 5)]))] },
+        { "10.5: thousands of empty frames (CVE-2019-9518)", Calm, [Get(1, "/waits"), .. Enumerable.Repeat(Frame(Data, 0, 1, []), 11_000)] },
     };
 
     [Theory]
@@ -298,5 +301,65 @@ public sealed class Http2Frames
             string[] bodies = [.. Read(connection.TakeAnswer()).Where(static f => f.Type == Data).OrderBy(static f => f.Stream).Select(static f => Encoding.ASCII.GetString(f.Payload))];
             Assert.Equal(["5", "root"], bodies);
         }
+    }
+
+    // ---- Reproductions of CVEs ------------------------------------------------------------------------------------
+
+    /// <summary>CVE-2025-8671: a stream opened, reset, and opened again at the same identifier — the server refuses the second.</summary>
+    [Fact]
+    public async Task A_stream_opened_and_reset_is_not_opened_again()
+    {
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(Get(1, "/waits"), Frame(RstStream, 0, 1, Number(8)), Get(1, "/"));
+        Assert.Contains(got, static f => f.Type == GoAway && ErrorOf(f.Payload) == StreamClosed);
+    }
+
+    /// <summary>CVE-2024-27316: the headers of a request in thousands of frames of a byte each, which stay below what they may hold together.</summary>
+    [Fact]
+    public async Task A_flood_of_small_continuations_is_cut()
+    {
+        byte[][] frames = [Begins(1, EndStream, Request()), .. Enumerable.Repeat(Frame(Continuation, 0, 1, [0]), 11_000)];
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(frames);
+        Assert.Contains(got, static f => f.Type == GoAway && ErrorOf(f.Payload) == Calm);
+    }
+
+    /// <summary>Who only got something wrong has the time to read why. What an abuser goes on sending is not read for that long.</summary>
+    [Fact]
+    public async Task An_abuser_is_not_waited_for()
+    {
+        (EngineConnection wrong, _) = await SendAsync(Frame(Data, 0, 0, [1]));
+        (EngineConnection abuser, _) = await SendAsync([.. Enumerable.Repeat(Frame(Ping, 0, 0, new byte[8]), 11_000)]);
+        await Task.WhenAll(wrong.Served, abuser.Served).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal((true, false), (wrong.Clock.ClientStillSends, abuser.Clock.ClientStillSends));
+    }
+
+    /// <summary>VU#885548: a client that closes its window asks for much, and takes none of it. What all such clients make the server hold together is in the tests of its resilience.</summary>
+    [Fact]
+    public async Task A_client_whose_window_is_zero_is_cut()
+    {
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync([.. Preface, .. Frame(Settings, 0, 0, Setting(4, 0))]);
+        for (int i = 0; i < 64; i++)
+            await connection.SendAsync(Get(2 * i + 1, "/large"));
+        connection.TakeAnswer();
+        connection.Wait(60);
+        Assert.Null(connection.Aborted);
+        connection.Wait(1);
+        Assert.NotNull(connection.Aborted);
+    }
+
+    /// <summary>A body that comes a byte at a time has to come at some speed, as it has over HTTP/1.1 and HTTP/3: its stream ends.</summary>
+    [Fact]
+    public async Task A_body_that_drips_over_HTTP2_is_cut()
+    {
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync([.. Preface, .. Post(1)]);
+        connection.TakeAnswer();
+        for (int i = 0; i < 20; i++)
+        {
+            await connection.SendAsync(Frame(Data, 0, 1, [42]));
+            connection.Wait(3);
+        }
+
+        Assert.Contains(Read(connection.TakeAnswer()), static f => f is { Type: RstStream, Stream: 1 } && ErrorOf(f.Payload) == 8);
     }
 }

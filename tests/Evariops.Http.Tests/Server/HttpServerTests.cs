@@ -229,6 +229,38 @@ public abstract class HttpServerTests
         Assert.EndsWith("hello", await ReadOnceAsync(third));
     }
 
+    /// <summary>What is written to a client that does not read waits in few places: the kernel would take some megabytes of it, for each.</summary>
+    [Fact]
+    public async Task Little_is_written_to_a_client_that_does_not_read()
+    {
+        long written = 0;
+        await using HttpServer server = Started(new Router().Map(Verb.Get, "/endless", async exchange =>
+        {
+            exchange.Start("text/plain"u8, -1);
+            while (true)
+            {
+                await exchange.WriteAsync(new ReadOnlySequence<byte>(new byte[16 * 1024]));
+                Interlocked.Add(ref written, 16 * 1024);
+            }
+        }), new HttpServerOptions { Transport = _transport });
+        using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveBufferSize = 4096 };
+        await client.ConnectAsync(server.Addresses[0], Cancelled);
+        await client.SendAsync("GET /endless HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray(), Cancelled);
+        await UntilAsync(() => Interlocked.Read(ref written) > 0);
+        for (long before = -1; before != Interlocked.Read(ref written);)
+        {
+            before = Interlocked.Read(ref written);
+            await Task.Delay(200, Cancelled);
+        }
+
+        Assert.InRange(written, 16 * 1024, 768 * 1024);
+    }
+
+    /// <summary>A process that has little memory has few connections, unless it is told otherwise.</summary>
+    [Fact]
+    public void The_connections_have_a_bound_by_the_memory_that_there_is() =>
+        Assert.InRange(new HttpServerOptions().MaxConnections, 1024, Math.Max(1024, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (128 * 1024)));
+
     [Fact]
     public async Task A_client_that_resets_its_connection_is_no_failure()
     {

@@ -180,6 +180,16 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
             return;
         }
 
+        if (!link.MayKeep)
+        {
+            if (_finalSize < 0)
+                _stopError = (long)Http3Error.ExcessiveLoad;
+            EndRead(new IOException("There is no memory left for what the client sends."));
+            link.Queue(this);
+            link.Settle(this);
+            return;
+        }
+
         _in.Write(offset, bytes);
         if (_in.Ready > _in.Read || _in.Ready == _finalSize)
             _readable.Set();

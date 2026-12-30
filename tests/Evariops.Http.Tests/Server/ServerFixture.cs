@@ -36,6 +36,7 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
         Directory.CreateDirectory(files);
         await File.WriteAllTextAsync(Path.Combine(_directory, "secret"), "not served");
         await File.WriteAllBytesAsync(Path.Combine(files, "page.html"), Page);
+        await File.WriteAllBytesAsync(Path.Combine(files, "large"), Large);
 
         Router router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>

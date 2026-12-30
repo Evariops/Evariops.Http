@@ -401,6 +401,16 @@ public abstract class WebSocketFrames(int overHttp)
         { "another reserved bit", 1002, [Frame(Text, [], reserved: 0x20)] },
     };
 
+    /// <summary>A message that is large once out of its compression, and not too large. What many of them make the server hold together is in the tests of its resilience.</summary>
+    [Fact]
+    public async Task A_message_that_grows_to_nearly_the_most_is_taken()
+    {
+        byte[] bomb = Deflated(new byte[900_000]);
+        (bool isOver, List<(int Code, byte[] Payload)> got) = await SendAsync(Deflate, [Frame(Binary, bomb, reserved: 0x40)]);
+        Assert.False(isOver, "a message under MostBytes should not close the connection");
+        Assert.Equal(Binary | 0x40, Assert.Single(got).Code);
+    }
+
     [Theory]
     [MemberData(nameof(WronglyCompressed))]
     public async Task What_is_wrongly_compressed_ends_the_connection(string what, int code, byte[][] frames)

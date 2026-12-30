@@ -1,0 +1,68 @@
+using Evariops.Http.Buffers;
+
+namespace Evariops.Http.Resilience;
+
+/// <summary>What is counted of what a connection holds, whatever it does: never less than it holds, but for the little that is its own, and not much more. It is made small here: these run alone.</summary>
+[Collection(nameof(Alone))]
+public sealed class HeldShares : IDisposable
+{
+    private const int Step = 64 * 1024;
+
+    private readonly long _most = HeldBytes.Most, _before = HeldBytes.Now;
+
+    private long Counted => HeldBytes.Now - _before;
+
+    public void Dispose()
+    {
+        HeldBytes.Most = _most;
+        Assert.Equal(0, Counted);
+    }
+
+    [Fact]
+    public void What_is_held_is_counted_all_along()
+    {
+        var random = new Random(1);
+        HeldShare share = default;
+        for (int i = 0; i < 100_000; i++)
+        {
+            long held = random.Next(4) == 0 ? random.Next(HeldShare.Own + 1) : random.Next(1 << random.Next(1, 24));
+            Assert.True(share.TryHold(held));
+            Assert.True(Counted >= held || held <= HeldShare.Own, $"{held:N0}, and {Counted:N0} are counted");
+            Assert.True(Counted <= Math.Max(2 * held, 0) + 2 * Step, $"{held:N0}, and {Counted:N0} are counted");
+        }
+
+        Assert.True(share.TryHold(0));
+    }
+
+    /// <summary>What does not fit is not counted, what was there before still is, and there is room again once some is given back.</summary>
+    [Fact]
+    public void There_is_no_room_past_the_bound()
+    {
+        HeldBytes.Most = _before + 10 * Step;
+        HeldShare one = default, other = default, small = default;
+        Assert.True(one.TryHold(8 * Step));
+        Assert.False(other.TryHold(3 * Step));
+        Assert.Equal(8 * Step, Counted);
+        Assert.True(other.TryHold(2 * Step));
+        Assert.True(small.TryHold(HeldShare.Own)); // which costs nobody anything
+        Assert.False(small.TryHold(HeldShare.Own + 1));
+        Assert.True(one.TryHold(0));
+        Assert.True(small.TryHold(HeldShare.Own + 1));
+        Assert.Equal(2 * Step + 2 * HeldShare.Own, Counted); // what is small is counted more closely
+        Assert.True(other.TryHold(0) && small.TryHold(0));
+    }
+
+    [Fact]
+    public async Task Many_at_once_lose_nothing()
+    {
+        HeldBytes.Most = _before + 100 * Step;
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(static seed => Task.Run(() =>
+        {
+            var random = new Random(seed);
+            HeldShare share = default;
+            for (int i = 0; i < 200_000; i++)
+                share.TryHold(random.Next(30 * Step));
+            Assert.True(share.TryHold(0));
+        }, TestContext.Current.CancellationToken)));
+    }
+}

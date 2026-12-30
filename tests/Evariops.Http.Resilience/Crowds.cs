@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using Evariops.Http.Buffers;
 using Evariops.Http.Tests.Http2;
 using Evariops.Http.Tests.Tls;
 using Evariops.IO.Rings.Transport;
@@ -23,6 +24,7 @@ public abstract class Crowds : IAsyncLifetime
     private readonly TestIdentity _identity = new();
     private readonly ConcurrentQueue<Exception> _failures = new();
     private readonly HttpServer _server;
+    private readonly long _held = HeldBytes.Now;
 
     protected Crowds(HttpTransport transport)
     {
@@ -100,6 +102,7 @@ public abstract class Crowds : IAsyncLifetime
         while (_server.ConnectionCount > 0 && Environment.TickCount64 < end)
             await Task.Delay(10, Cancelled);
         Assert.Equal(0, _server.ConnectionCount);
+        Assert.Equal(_held, HeldBytes.Now); // nothing of them is counted any more
         Assert.True(_failures.IsEmpty, _failures.TryPeek(out Exception? first) ? first.ToString() : "");
         await IsServedAsync();
     }

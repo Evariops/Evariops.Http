@@ -13,8 +13,13 @@ public sealed class HttpServerOptions
     /// </summary>
     public bool HandlersMayBlock { get; init; }
 
-    /// <summary>The connections served at once, all endpoints together. One more is closed as it comes. No limit unless it is told one.</summary>
-    public int MaxConnections { get; init; } = int.MaxValue;
+    /// <summary>
+    /// The connections served at once, all endpoints together. One more is closed as it comes. Unless it is told otherwise, one for each 256 KB of the memory that the process may use, and 1024 at the least: the
+    /// kernel alone may hold half of that for a client that sends faster than it is served, and a container pays for it. A server whose clients say little, as those of WebSockets do, may have many more.
+    /// </summary>
+    public int MaxConnections { get; init; } = s_mostConnections;
+
+    private static readonly int s_mostConnections = (int)Math.Clamp(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (256 * 1024), 1024, int.MaxValue);
 
     /// <summary>How long the requests that run have to end once the server stops: 30 seconds by default. What is left is cut then.</summary>
     public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);

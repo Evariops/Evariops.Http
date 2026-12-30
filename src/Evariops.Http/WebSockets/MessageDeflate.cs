@@ -141,16 +141,19 @@ internal static class MessageDeflate
         return false;
     }
 
-    /// <summary>The message that was compressed: 0. The code to end the connection with, when it is none (1007), or longer than <paramref name="most"/> (1009).</summary>
-    public static int Decompress(ReadOnlySpan<byte> compressed, PooledBuffer into, int most)
+    /// <summary>
+    /// The message that was compressed: 0. The code to end the connection with, when it is none (1007), or longer than <paramref name="most"/> (1009), or when there is no room for it now (1013): it is
+    /// counted as it grows.
+    /// </summary>
+    public static int Decompress(ReadOnlySpan<byte> compressed, PooledBuffer into, int most, ref HeldShare share)
     {
         ZlibStreamDecoder decoder = t_decoder ??= new ZlibStreamDecoder(ZlibFormat.Deflate);
         decoder.Reset();
-        int code = Feed(decoder, compressed, into, most);
-        return code != 0 ? code : Feed(decoder, Tail, into, most);
+        int held = compressed.Length, code = Feed(decoder, compressed, into, most, held, ref share);
+        return code != 0 ? code : Feed(decoder, Tail, into, most, held, ref share);
     }
 
-    private static int Feed(ZlibStreamDecoder decoder, ReadOnlySpan<byte> source, PooledBuffer into, int most)
+    private static int Feed(ZlibStreamDecoder decoder, ReadOnlySpan<byte> source, PooledBuffer into, int most, int held, ref HeldShare share)
     {
         while (true)
         {
@@ -159,6 +162,8 @@ internal static class MessageDeflate
             into.Advance(written);
             if (into.Length > most)
                 return 1009;
+            if (!share.TryHold(held + into.Length))
+                return 1013;
             if (status == OperationStatus.InvalidData)
                 return 1007;
             if (decoder.IsFinished)

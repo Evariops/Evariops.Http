@@ -32,7 +32,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private int _room;                         // that the next read is given
     private bool _hasEnded;                    // the client has: what is left is in _in
     private bool _hasTrailers, _hasTold;
-    private PooledBuffer? _whole;
+    private PooledBuffer? _whole; // which the connection counts
     private Patience _reads;
 
     // The response. Whoever serves the request writes, and what sends takes it from there
@@ -48,6 +48,9 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private Patience _writes;
 
     public long Id => _quic.Id;
+
+    /// <summary>What its head takes of memory.</summary>
+    public int HeadSize => Head.Bytes.Length;
 
     public bool IsAborted => _isAborted;
 
@@ -267,14 +270,25 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         {
             if (whole.Length + piece.Length > most)
                 RequestException.Throw(413, "The body is too large.");
+            if (!connection.TryHold(piece.Length))
+                RequestException.Throw(503, "There is no memory left for a body that does not come whole.");
             whole.Write(piece);
         }
 
         return new ReadOnlySequence<byte>(whole.WrittenMemory);
     }
 
-    /// <summary>A client may stream for as long as it likes, and is late when nothing at all comes.</summary>
-    public override ValueTask<ReadOnlySequence<byte>> ReadAsync() => ReadAsync(IsSocket ? For.Message : For.Room);
+    /// <summary>
+    /// A client may stream for as long as it likes, and is late when nothing at all comes. It has to be quicker with what it told the length of, or has begun: a body, or a large message of a WebSocket.
+    /// </summary>
+    public override ValueTask<ReadOnlySequence<byte>> ReadAsync() =>
+        ReadAsync(IsSocket ? IsInsideMessage ? For.RestOfMessage : For.Message : Length >= 0 ? For.Body : For.More);
+
+    public override void WaitsForRestOfMessage(bool isWaited)
+    {
+        base.WaitsForRestOfMessage(isWaited);
+        _reads.BodyBegins();
+    }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<ReadOnlySequence<byte>> ReadAsync(For what)
@@ -424,9 +438,17 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 return;
             Check(contentType, !body.IsEmpty, _started);
             bool hasBody = !body.IsEmpty && Verb != Verb.Head;
+            if (hasBody && !TryKeep(body.Length))
+            {
+                _fields?.Release();
+                Status = 503; // there is no memory left for it to wait in
+                contentType = body = default;
+                hasBody = false;
+            }
+
             WriteHead(contentType, body.Length, hasBody);
             if (hasBody)
-                Write(body);
+                _out.Write(body);
             _ended = true;
         }
 
@@ -475,19 +497,29 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         if (piece.IsEmpty || Verb == Verb.Head)
             return default;
         ValueTask room = default;
+        bool isRefused;
         lock (_hold)
         {
             if (_isAborted)
                 throw Aborted();
             if (_toWrite >= 0 && (_toWrite -= piece.Length) < 0)
                 throw new InvalidOperationException("The response is longer than was told.");
-            Span<byte> header = stackalloc byte[1 + Varint.MostBytes];
-            header[0] = (byte)Http3Frame.Data;
-            Write(header[..(1 + Varint.Write(header[1..], piece.Length))]);
-            _out.Write(piece);
-            Keep(piece.Length);
-            if (_out.Length >= MostWaiting)
-                room = _writable.Wait();
+            isRefused = !TryKeep(piece.Length);
+            if (!isRefused)
+            {
+                Span<byte> header = stackalloc byte[1 + Varint.MostBytes];
+                header[0] = (byte)Http3Frame.Data;
+                Write(header[..(1 + Varint.Write(header[1..], piece.Length))]);
+                _out.Write(piece);
+                if (_out.Length >= MostWaiting)
+                    room = _writable.Wait();
+            }
+        }
+
+        if (isRefused)
+        {
+            Reset(Http3Error.ExcessiveLoad); // there is no memory left for it to wait in
+            throw Aborted();
         }
 
         Leave();
@@ -608,13 +640,15 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         ReleaseHead();
         _in.Release();
+        connection.HoldsNoMore(_whole?.Length ?? 0);
         _whole?.Release();
         _fields?.Release();
         _trailers?.Release();
         _out.Release();
         _leaving.Release();
         _lent = default;
-        Keep(-_kept);
+        connection.HoldsNoMore(_kept);
+        _kept = 0;
         _quic = null!;
     }
 
@@ -638,11 +672,20 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
     // ---- What sends -----------------------------------------------------------------------------------------
 
-    /// <summary>So many bytes more, or fewer, are kept until the client takes them: the connection counts those of all its streams.</summary>
+    /// <summary>So many bytes more are to be kept until the client takes them: the connection counts those of all its streams. False: there is no room for them.</summary>
+    private bool TryKeep(long bytes)
+    {
+        if (!connection.TryHold(bytes))
+            return false;
+        _kept += bytes;
+        return true;
+    }
+
+    /// <summary>The same for what is small: it is kept whatever there is.</summary>
     private void Keep(long bytes)
     {
-        _kept += bytes;
         connection.Holds(bytes);
+        _kept += bytes;
     }
 
     /// <summary>Has what was written leave, unless something leaves already: that takes it along.</summary>
@@ -690,7 +733,8 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         TaskCompletionSource? allLeft;
         lock (_hold)
         {
-            Keep(-_leaving.Length);
+            connection.HoldsNoMore(_leaving.Length);
+            _kept -= _leaving.Length;
             _leaving.Release();
             if (!_isAborted && (_out.Length > 0 || !_lent.IsEmpty || (_ended && !_hasSentEnd)))
             {

@@ -1,21 +1,65 @@
 namespace Evariops.Http.Buffers;
 
 /// <summary>
-/// What all the connections together hold of messages that are not whole. Each is bounded, but there is no bound to how many connections send one:
-/// past an eighth of the memory that the process may use, no more is held.
+/// What clients make the server hold, all connections together: what they send and is not whole, and the responses that they do not take. Each connection has a bound of
+/// its own, and there is none to how many there are: past a quarter of the memory that the process may use, nothing more is held, and who asks for it is refused.
 /// </summary>
 internal static class HeldBytes
 {
-    private static readonly long s_most = Math.Max(16 << 20, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 8);
+    private static long s_most = Math.Max(16 << 20, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 4);
     private static long s_held;
 
-    public static bool TryTake(int count)
+    /// <summary>What is held now.</summary>
+    public static long Now => Volatile.Read(ref s_held);
+
+    /// <summary>The bound. Tests alone set it.</summary>
+    public static long Most
     {
-        if (Interlocked.Add(ref s_held, count) <= s_most)
+        get => Volatile.Read(ref s_most);
+        set => Volatile.Write(ref s_most, value);
+    }
+
+    /// <summary>Whether little room is left: a client that keeps the server waiting has less time then.</summary>
+    public static bool IsShort => Now > Most / 4 * 3;
+
+    public static bool TryTake(long count)
+    {
+        if (Interlocked.Add(ref s_held, count) <= Most)
             return true;
         Give(count);
         return false;
     }
 
-    public static void Give(int count) => Interlocked.Add(ref s_held, -count);
+    public static void Give(long count) => Interlocked.Add(ref s_held, -count);
+}
+
+/// <summary>
+/// What one of those that hold has of <see cref="HeldBytes"/>: a connection, or a WebSocket. It tells how much it holds, whenever that changes. The first bytes are not counted: most never hold more, and
+/// do nothing in common with the others.
+/// </summary>
+internal struct HeldShare
+{
+    /// <summary>What anyone may hold.</summary>
+    public const int Own = 16 * 1024;
+
+    private const int Step = 64 * 1024, SmallStep = 16 * 1024;
+
+    private long _counted;
+
+    /// <summary>So many bytes are held from now on, all together. False: there is no room for them, and those of before are still counted.</summary>
+    public bool TryHold(long bytes) => (bytes <= Own && _counted == 0) || TryCount(bytes);
+
+    private bool TryCount(long bytes)
+    {
+        if (bytes <= _counted && bytes > _counted / 2)
+            return true;
+        int step = bytes < Step ? SmallStep : Step;
+        long count = bytes <= Own ? 0 : (bytes + step - 1) / step * step;
+        if (count > _counted && !HeldBytes.TryTake(count - _counted))
+            return false;
+        if (count < _counted)
+            HeldBytes.Give(_counted - count);
+        _counted = count;
+        return true;
+    }
 }
