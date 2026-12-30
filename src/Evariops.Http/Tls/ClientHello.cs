@@ -11,6 +11,8 @@ internal readonly ref struct ClientHello
 {
     private const int ServerNameType = 0, GroupsType = 10, SchemesType = 13, ProtocolsType = 16, PreSharedKeyType = 41, EarlyDataType = 42, VersionsType = 43, PskModesType = 45, SharesType = 51, QuicType = 57;
 
+    private const int Types = 1 << 16;
+
     private readonly ulong _seen; // the extensions of a type below 64: the known ones are
 
     /// <summary>What it says of its version where those of before TLS 1.3 did.</summary>
@@ -72,17 +74,20 @@ internal readonly ref struct ClientHello
             return; // no extensions: it is from before TLS 1.3
         var extensions = new TlsReader(reader.Vector(0));
         reader.End();
+        Span<ulong> came = stackalloc ulong[Types / 64]; // a bit for each type, known or not: a hello has room for thousands of them
         while (!extensions.IsAtEnd)
         {
             int type = extensions.Short();
             var data = new TlsReader(extensions.Vector(0));
             if (HasPreSharedKey)
                 throw new TlsException(TlsAlert.IllegalParameter, "An extension comes behind the one that is to be the last.");
+            ulong bit = 1UL << (type & 63);
+            if ((came[type / 64] & bit) != 0)
+                throw new TlsException(TlsAlert.IllegalParameter, "An extension comes twice.");
+            came[type / 64] |= bit;
             if (type >= 64)
                 continue;
-            if (Has(type))
-                throw new TlsException(TlsAlert.IllegalParameter, "An extension comes twice.");
-            _seen |= 1UL << type;
+            _seen |= bit;
             switch (type)
             {
                 case ServerNameType:

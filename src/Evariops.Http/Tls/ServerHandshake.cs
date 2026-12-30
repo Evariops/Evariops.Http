@@ -70,27 +70,27 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         if (level != Level || IsOver)
             throw Unexpected();
         _in.Write(bytes);
-        while (_in.Length > 0)
-        {
-            ReadOnlySpan<byte> came = _in.Written;
-            if (came[0] != (level == TlsLevel.Hello ? HandshakeType.ClientHello : HandshakeType.Finished))
-                throw Unexpected();
-            if (came.Length < Header)
-                return;
-            int length = (came[1] << 16) | (came[2] << 8) | came[3];
-            if (length > MostHello)
-                throw new TlsException(TlsAlert.IllegalParameter, "A message is too long.");
-            if (came.Length < Header + length)
-                return;
-            ReadOnlySpan<byte> message = came[..(Header + length)];
-            if (level == TlsLevel.Hello)
-                TakeHello(message);
-            else
-                TakeFinished(message);
-            _in.Consume(message.Length);
-            if (Level != level && _in.Length > 0)
-                throw Unexpected(); // it goes on under keys that it has not begun to use
-        }
+        ReadOnlySpan<byte> came = _in.Written;
+        if (came.IsEmpty)
+            return;
+        if (came[0] != (level == TlsLevel.Hello ? HandshakeType.ClientHello : HandshakeType.Finished))
+            throw Unexpected();
+        if (came.Length < Header)
+            return;
+        int length = (came[1] << 16) | (came[2] << 8) | came[3];
+        if (length > MostHello)
+            throw new TlsException(TlsAlert.IllegalParameter, "A message is too long.");
+        if (level == TlsLevel.Handshake && length != _keys!.Length)
+            throw new TlsException(TlsAlert.DecodeError, "The client finishes by what is no hash.");
+        if (came.Length < Header + length)
+            return;
+        if (came.Length > Header + length)
+            throw Unexpected(); // each of its messages waits for the server's, and most are the last under their keys (RFC 9846, 5.1)
+        if (level == TlsLevel.Hello)
+            TakeHello(came);
+        else
+            TakeFinished(came);
+        _in.Release();
     }
 
     private static TlsException Unexpected() => new(TlsAlert.UnexpectedMessage, "A message is not in its place.");
@@ -103,9 +103,11 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         Check(hello);
         if (_start is not null && !hello.Start.SequenceEqual(_start))
             throw new TlsException(TlsAlert.IllegalParameter, "The second hello is another client's.");
+        if (_start is not null && hello.HasEarlyData)
+            throw new TlsException(TlsAlert.IllegalParameter, "The client was asked for another hello, and would still go on at once."); // 4.3.10
         _identity = Choose(hello);
         KeySchedule keys = _keys ??= new KeySchedule(TlsProfile.Hash);
-        HasEarlyData |= hello.HasEarlyData;
+        HasEarlyData = hello.HasEarlyData;
         WantsDisguise = !hello.SessionId.IsEmpty;
         if (!hello.TryFindShare(Profile.Group, out ReadOnlySpan<byte> theirs))
         {
@@ -377,10 +379,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
 
     private void TakeFinished(ReadOnlySpan<byte> message)
     {
-        ReadOnlySpan<byte> expected = _finished.AsSpan(0, _keys!.Length), proof = message[Header..];
-        if (proof.Length != expected.Length)
-            throw new TlsException(TlsAlert.DecodeError, "The client finishes by what is no hash.");
-        if (!CryptographicOperations.FixedTimeEquals(proof, expected))
+        if (!CryptographicOperations.FixedTimeEquals(message[Header..], _finished.AsSpan(0, _keys!.Length)))
             throw new TlsException(TlsAlert.DecryptError, "The client did not hear what the server said.");
         Level = TlsLevel.Application;
         _keys.Add(message);

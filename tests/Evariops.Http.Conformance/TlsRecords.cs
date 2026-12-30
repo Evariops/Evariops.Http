@@ -376,6 +376,23 @@ public abstract class TlsRecords : IDisposable
         Assert.EndsWith("!20", Heard);
     }
 
+    /// <summary>4.3.10: nor behind a second hello, that comes once all that was sent too early has.</summary>
+    [Fact]
+    public async Task Nothing_is_skipped_behind_a_second_hello()
+    {
+        var server = new TlsEcho(_identity.Server);
+        Hello hello = _client.Hello;
+        byte[] shares = hello.Extensions![^1].Data;
+        hello.Also(EarlyData).Also(PskModes, 1, 1).With(Shares, Vector()).Also(PreSharedKey, OfferNone);
+        await SayAsync(server, [.. _client.SayHello(), .. Clear(Text, new byte[50])]);
+        hello.With(Shares, shares).With(EarlyData, null);
+        await SayAsync(server, _client.SayHello());
+        Assert.False(server.Served.IsCompleted);
+        await SayAsync(server, Clear(Text, new byte[50]));
+        Assert.True(server.Served.IsCompletedSuccessfully);
+        Assert.EndsWith("!20", Heard);
+    }
+
     // ---- The end --------------------------------------------------------------------------------------------------------
 
     /// <summary>6.1: what comes behind the last word of the client is not read, and the server says its own.</summary>

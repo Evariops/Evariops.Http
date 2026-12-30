@@ -97,6 +97,8 @@ public abstract class TlsHandshakes : IDisposable
         ["4.2.2: no word on compression"] = (TlsAlert.DecodeError, static h => { h.Compressions = []; return h; }),
         ["4.2.1: no suite in common"] = (TlsAlert.HandshakeFailure, static h => { h.Suites = [0x13, 0x01, 0x13, 0x03, 0xC0, 0x30]; return h; }),
         ["4.3: an extension that comes twice"] = (TlsAlert.IllegalParameter, static h => h.Also(Groups, Vector(Short(h.Group)))),
+        ["4.3: an extension that is not known, and comes twice"] = (TlsAlert.IllegalParameter, static h => h.Also(0x1A1A, 0).Also(0x3A3A).Also(0x1A1A, 1)),
+        ["4.3: the last type of all, twice"] = (TlsAlert.IllegalParameter, static h => h.Also(0xFFFF).Also(0xFFFF)),
         ["4.3: an extension that is cut"] = (TlsAlert.DecodeError, static h => h.With(Schemes, [0, 4, 9, 4])),
         ["4.3: an extension with something behind"] = (TlsAlert.DecodeError, static h => h.With(Schemes, [0, 2, 9, 6, 0])),
         ["4.3.1: no extension at all"] = (TlsAlert.ProtocolVersion, static h => { h.Extensions = null; return h; }),
@@ -258,6 +260,7 @@ public abstract class TlsHandshakes : IDisposable
     [Theory]
     [InlineData("4.5.3: a proof of something else", (int)TlsAlert.DecryptError)]
     [InlineData("4.5.3: a proof too short", (int)TlsAlert.DecodeError)]
+    [InlineData("4.5.3: a proof that is said to be of 64 KB", (int)TlsAlert.DecodeError)] // and is not waited for
     [InlineData("5.1: something behind it", (int)TlsAlert.UnexpectedMessage)]
     public void A_client_that_finishes_wrongly_is_refused(string what, int alert)
     {
@@ -265,7 +268,13 @@ public abstract class TlsHandshakes : IDisposable
         (ServerHandshake server, Carrier carrier) = Serve();
         server.Receive(TlsLevel.Hello, hello);
         byte[] finish = carrier.Finish(hello);
-        finish = what.Contains("else", StringComparison.Ordinal) ? [.. finish[..^1], (byte)(finish[^1] ^ 1)] : what.Contains("short", StringComparison.Ordinal) ? Message(20, finish[4..^1]) : [.. finish, 20];
+        finish = what.Split(": ")[1] switch
+        {
+            "a proof of something else" => [.. finish[..^1], (byte)(finish[^1] ^ 1)],
+            "a proof too short" => Message(20, finish[HeaderLength..^1]),
+            "a proof that is said to be of 64 KB" => [20, 1, 0, 0],
+            _ => [.. finish, 20],
+        };
         Assert.Equal((TlsAlert)alert, Refused(server, TlsLevel.Handshake, finish));
     }
 
@@ -278,12 +287,20 @@ public abstract class TlsHandshakes : IDisposable
     [InlineData("4.2.2: another session", (int)TlsAlert.IllegalParameter)]
     [InlineData("4.3.8: not the key that was asked", (int)TlsAlert.IllegalParameter)]
     [InlineData("4.3.8: nor its group", (int)TlsAlert.HandshakeFailure)]
+    [InlineData("4.3.10: something sent too early again", (int)TlsAlert.IllegalParameter)]
+    [InlineData("5.1: the beginning of the second behind the first", (int)TlsAlert.UnexpectedMessage)]
     public void A_second_hello_is_the_first_with_the_key_that_was_asked(string what, int? alert)
     {
         var hello = new Hello(_isStrict) { Session = [1, 2, 3] };
         byte[] key = hello.Extensions![^1].Data;
         hello.With(Shares, Vector(Share(0x001D, new byte[32]))).With(Groups, Vector([.. Short(0x001D), .. Short(hello.Group)]));
         (ServerHandshake server, Carrier carrier) = Serve();
+        if (what[0] == '5')
+        {
+            Assert.Equal((TlsAlert)alert!, Refused(server, TlsLevel.Hello, [.. hello.ToMessage(), 1]));
+            return;
+        }
+
         server.Receive(TlsLevel.Hello, hello.ToMessage());
 
         byte[] asked = Assert.Single(carrier.Sent).Messages;
@@ -298,6 +315,8 @@ public abstract class TlsHandshakes : IDisposable
             hello.Suites = [0x13, 0x02, 0x13, 0x01];
         if (what == "4.2.2: another session")
             hello.Session = [1, 2, 4];
+        if (what == "4.3.10: something sent too early again")
+            hello.Also(EarlyData);
         if (what == "4.3.8: nor its group")
             hello.With(Groups, Vector(Short(0x001D)));
         if (alert is not null)
@@ -318,7 +337,7 @@ public abstract class TlsHandshakes : IDisposable
     {
         var hello = new Hello(_isStrict) { Suites = [0x0A, 0x0A, 0x13, 0x02], Session = new byte[32] };
         hello.With(Versions, ShortVector(0x0A, 0x0A, 3, 4, 3, 3)).With(Groups, Vector([0x0A, 0x0A, .. Short(hello.Group)])).With(Schemes, Vector(0x0A, 0x0A, 9, 6, 5, 3))
-            .With(Shares, Vector([.. Share(0x0A0A, [0]), .. Share(hello.Group, hello.Key)])).Also(0x0A0A).Also(0x1A1A, 0).Also(0x1A1A, 0).Also(Padding, new byte[200])
+            .With(Shares, Vector([.. Share(0x0A0A, [0]), .. Share(hello.Group, hello.Key)])).Also(0x0A0A).Also(0x1A1A, 0).Also(0x1A1B, 0).Also(0x1A5A, 0).Also(0xFFFF).Also(Padding, new byte[200])
             .Also(PskModes, 1, 1).Also(42).Also(49).Also(ServerName, Vector([1, .. Vector(1, 2), 0, .. Vector("example.org"u8.ToArray())])).Also(PreSharedKey, OfferNone);
         (ServerHandshake server, Carrier carrier) = Serve(protocols: "h2");
         server.Receive(TlsLevel.Hello, hello.ToMessage());
