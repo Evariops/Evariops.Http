@@ -20,7 +20,6 @@ namespace Evariops.Http.WebSockets;
 /// </summary>
 public sealed class WebSocketLink : IDisposable
 {
-    private const int MostBytes = 1024 * 1024; // of a message
     private const int Small = 4096;
     private const int MostUnflushed = 256 * 1024; // of what is written: past that it leaves before another message is given
     private const int MostHeader = 14;
@@ -48,6 +47,8 @@ public sealed class WebSocketLink : IDisposable
     private int _unsent;            // written since what was written last left
     private bool _isFull;           // of that: messages may wait in the buffer, for it to leave
     private bool _isOver, _unflushed = true;
+    private readonly int _most;     // bytes of a message
+    private readonly int _toAsk, _toAnswer; // seconds of silence, over HTTP/1.1
     private readonly int _window;   // of what is compressed for the client, or 0: messages are not compressed
     private bool _isCompressed;     // the message whose frames are coming
     private PooledBuffer? _text;    // the last one, out of its compression
@@ -60,15 +61,19 @@ public sealed class WebSocketLink : IDisposable
         public uint Mask;
     }
 
-    internal WebSocketLink(PipeReader input, PipeWriter output, ReadOnlySequence<byte> received, ConnectionWatch? watch, StreamExchange? stream, int window)
+    internal WebSocketLink(PipeReader input, PipeWriter output, ReadOnlySequence<byte> received, ConnectionWatch? watch, StreamExchange? stream, int window, WebSocketAcceptContext context)
     {
+        (_most, _toAsk, _toAnswer) = (context.MaxMessageSize, context.SecondsToAsk, context.SecondsToAnswer);
         _stream = stream;
         _window = window;
         _input = input;
         _output = output;
         _buffer = received;
         _watch = watch;
-        watch?.Waits(ConnectionWatch.For.Message);
+        if (watch is null)
+            return;
+        watch.ForMessage = _toAsk;
+        watch.Waits(ConnectionWatch.For.Message);
     }
 
     // ---- The beginning --------------------------------------------------------------------------------------
@@ -151,7 +156,7 @@ public sealed class WebSocketLink : IDisposable
     private bool TryDecompress(PooledBuffer compressed)
     {
         PooledBuffer text = _text ??= new PooledBuffer();
-        int code = MessageDeflate.Decompress(compressed.Written, text, MostBytes, ref _share);
+        int code = MessageDeflate.Decompress(compressed.Written, text, _most, ref _share);
         if (code == 0)
             return true;
         text.Release();
@@ -249,7 +254,7 @@ public sealed class WebSocketLink : IDisposable
             at = 10;
         }
 
-        if (length < 0 || length + (_message?.Length ?? 0) > MostBytes)
+        if (length < 0 || length + (_message?.Length ?? 0) > _most)
         {
             End(length < 0 ? 1002 : 1009);
             return false;
@@ -481,6 +486,7 @@ public sealed class WebSocketLink : IDisposable
         if (_buffer.Length > left)
         {
             _isAsked = false;
+            _watch?.ForMessage = _toAsk;
             return true;
         }
 
@@ -500,6 +506,7 @@ public sealed class WebSocketLink : IDisposable
         }
 
         _isAsked = true;
+        _watch!.ForMessage = _toAnswer;
         Write(Ping, default);
         return true;
     }

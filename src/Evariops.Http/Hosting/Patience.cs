@@ -9,6 +9,9 @@ internal struct Patience
     private const int WhenShort = 5; // in the place of ForRoom, once there is little memory left for what clients leave to the server
     private const int LeastBytesPerSecond = 240;
 
+    /// <summary>So many seconds, a part of one being one: that is how time is counted here.</summary>
+    public static int SecondsOf(TimeSpan time) => time == Timeout.InfiniteTimeSpan ? int.MaxValue : (int)Math.Min(Math.Ceiling(time.TotalSeconds), int.MaxValue);
+
     private int _seconds;
     private int _bodySeconds; // spent waiting for the body of this request
     private long _bodyBytes;  // that came meanwhile

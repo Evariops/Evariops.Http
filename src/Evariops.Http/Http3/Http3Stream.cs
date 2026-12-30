@@ -104,9 +104,9 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         else if (_reads.What == For.Message && _writes.What == For.Nothing)
         {
             // A WebSocket that is silent for long is asked whether it is there, as over HTTP/2
-            if (++_silent == ConnectionWatch.ForPing)
+            if (IsToBeAsked(++_silent))
                 Ping();
-            else if (_silent >= 2 * ConnectionWatch.ForPing)
+            else if (IsGone(_silent))
                 Reset(Http3Error.RequestCancelled);
         }
     }

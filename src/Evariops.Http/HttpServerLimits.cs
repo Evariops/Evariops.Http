@@ -32,7 +32,7 @@ public sealed class HttpServerLimits
     /// </summary>
     public TimeSpan KeepAliveTimeout { get; init => field = value > TimeSpan.Zero || value == Timeout.InfiniteTimeSpan ? value : throw OutOfRange(value); } = TimeSpan.FromSeconds(130);
 
-    internal int KeepAliveSeconds => KeepAliveTimeout == Timeout.InfiniteTimeSpan ? int.MaxValue : (int)Math.Min(Math.Ceiling(KeepAliveTimeout.TotalSeconds), int.MaxValue);
+    internal int KeepAliveSeconds => Hosting.Patience.SecondsOf(KeepAliveTimeout);
 
     /// <summary>
     /// The bytes that the head of a request may have, its first line included: 32 KB by default, and 1 MB at the most. A request with more gets a 431. It may have 100 fields, whatever their size.

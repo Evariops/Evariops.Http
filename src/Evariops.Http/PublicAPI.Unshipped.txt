@@ -160,6 +160,16 @@ Evariops.Http.Verb.Trace = 9 -> Evariops.Http.Verb
 Evariops.Http.WebSockets.MessageKind
 Evariops.Http.WebSockets.MessageKind.Binary = 2 -> Evariops.Http.WebSockets.MessageKind
 Evariops.Http.WebSockets.MessageKind.Text = 1 -> Evariops.Http.WebSockets.MessageKind
+Evariops.Http.WebSockets.WebSocketAcceptContext
+Evariops.Http.WebSockets.WebSocketAcceptContext.DangerousEnableCompression.get -> bool
+Evariops.Http.WebSockets.WebSocketAcceptContext.DangerousEnableCompression.init -> void
+Evariops.Http.WebSockets.WebSocketAcceptContext.KeepAliveInterval.get -> System.TimeSpan
+Evariops.Http.WebSockets.WebSocketAcceptContext.KeepAliveInterval.init -> void
+Evariops.Http.WebSockets.WebSocketAcceptContext.KeepAliveTimeout.get -> System.TimeSpan
+Evariops.Http.WebSockets.WebSocketAcceptContext.KeepAliveTimeout.init -> void
+Evariops.Http.WebSockets.WebSocketAcceptContext.MaxMessageSize.get -> int
+Evariops.Http.WebSockets.WebSocketAcceptContext.MaxMessageSize.init -> void
+Evariops.Http.WebSockets.WebSocketAcceptContext.WebSocketAcceptContext() -> void
 Evariops.Http.WebSockets.WebSocketLink
 Evariops.Http.WebSockets.WebSocketLink.Dispose() -> void
 Evariops.Http.WebSockets.WebSocketLink.TryRead(out Evariops.Http.WebSockets.MessageKind kind, out System.ReadOnlySpan<byte> message) -> bool
@@ -215,7 +225,7 @@ static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Action
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Tls.TlsProfile.Strict.get -> Evariops.Http.Tls.TlsProfile!
 static Evariops.Http.Tls.TlsProfile.Web.get -> Evariops.Http.Tls.TlsProfile!
-virtual Evariops.Http.Exchange.AcceptWebSocket(bool compresses = false) -> Evariops.Http.WebSockets.WebSocketLink?
+virtual Evariops.Http.Exchange.AcceptWebSocket(Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> Evariops.Http.WebSockets.WebSocketLink?
 virtual Evariops.Http.Exchange.RespondWith(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
 virtual Evariops.Http.Handler.Invoke(Evariops.Http.Exchange! exchange) -> System.Threading.Tasks.ValueTask
 virtual Evariops.Http.Hosting.ConnectionWatch.Client.get -> System.Net.IPEndPoint?

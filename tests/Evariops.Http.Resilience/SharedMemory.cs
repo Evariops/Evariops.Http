@@ -67,7 +67,7 @@ public sealed class SharedMemory : IDisposable
         .Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task))
         .Map(Verb.Get, "/ws", static async exchange =>
         {
-            using WebSocketLink socket = exchange.AcceptWebSocket(compresses: true)!;
+            using WebSocketLink socket = exchange.AcceptWebSocket(new() { DangerousEnableCompression = true })!;
             do
             {
                 while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))

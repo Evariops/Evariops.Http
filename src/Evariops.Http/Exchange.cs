@@ -620,11 +620,8 @@ public abstract class Exchange
     /// <summary>
     /// The connection as one of WebSockets, or the stream over HTTP/2 and HTTP/3, once the client has asked for it; null when it has not. A route of GET serves both.
     /// </summary>
-    /// <param name="compresses">
-    /// Whether messages are compressed (<c>permessage-deflate</c>) for a client that offers it. It takes processor time for each message, and spares the
-    /// network: for text, and not for what is compressed already.
-    /// </param>
-    public virtual WebSocketLink? AcceptWebSocket(bool compresses = false) => null;
+    /// <param name="context">How large its messages may be, when its client is asked whether it is there, and whether messages are compressed. Nothing: as it is by default.</param>
+    public virtual WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null) => null;
 
     private protected void ResetRequest()
     {

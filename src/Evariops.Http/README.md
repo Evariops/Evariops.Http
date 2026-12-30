@@ -128,6 +128,38 @@ A body may have as many bytes as `MaxRequestBodySize` says (see below), unless `
 without a question, and not this. To be read, it takes about ten times its length in memory, for that long and on that thread. Past 1 MB, that much is counted in
 `MaxTotalBufferSize` meanwhile, and a request for which there is no room gets a 503.
 
+## WebSockets
+
+A route of GET takes them, over each version of HTTP:
+
+```csharp
+app.MapGet("/ws", async exchange =>
+{
+    using WebSocketLink? socket = exchange.AcceptWebSocket(new() { MaxMessageSize = 4 * 1024 * 1024 });
+    if (socket is null)
+    {
+        if (!exchange.HasStarted)
+            exchange.Respond(400); // it did not ask for one
+        return;
+    }
+
+    do
+    {
+        while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
+            socket.Write(kind, message);
+    }
+    while (await socket.WaitAsync());
+});
+```
+
+Messages come whole. What `AcceptWebSocket` may be told has the names of ASP.NET Core's `WebSocketAcceptContext`:
+
+| | Unless you say otherwise | |
+|:--|:--|:--|
+| `KeepAliveInterval`, `KeepAliveTimeout` | 30 seconds each | a client that is silent for so long is asked by a ping whether it is there, and has so long to say anything |
+| `DangerousEnableCompression` | false | compresses messages, for a client that takes that. It is dangerous where somebody else has a say in a message that has a secret |
+| `MaxMessageSize` | 1 MB | a longer message ends the WebSocket. ASP.NET Core gives messages in pieces, and has no such limit |
+
 ## Where it listens
 
 ```csharp

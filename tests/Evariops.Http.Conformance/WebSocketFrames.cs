@@ -21,7 +21,7 @@ public abstract class WebSocketFrames(int overHttp)
 
     private static readonly Router s_router = new Router().Map(Verb.Get, "/ws", static async exchange =>
     {
-        using WebSocketLink? socket = exchange.AcceptWebSocket(compresses: true);
+        using WebSocketLink? socket = exchange.AcceptWebSocket(new() { DangerousEnableCompression = true });
         if (socket is null)
         {
             if (!exchange.HasStarted)

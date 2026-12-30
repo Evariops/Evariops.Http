@@ -245,6 +245,14 @@ internal abstract class StreamExchange : Exchange, IFieldSink
 
     public bool IsSocket => _socket is not null;
 
+    private int _toAsk, _toAnswer; // seconds
+
+    /// <summary>Whether a client that has been silent for so many seconds is asked now whether it is there.</summary>
+    protected bool IsToBeAsked(int silent) => silent == _toAsk;
+
+    /// <summary>Whether it was asked, and has not answered in time.</summary>
+    protected bool IsGone(int silent) => silent - _toAsk >= _toAnswer;
+
     /// <summary>Whether the WebSocket waits for the rest of a message that is large already: unlike the next one, that has to come.</summary>
     public bool IsInsideMessage { get; private set; }
 
@@ -266,8 +274,9 @@ internal abstract class StreamExchange : Exchange, IFieldSink
     /// <summary>Whoever waits for more of the body goes on, and sees that it is told to stop.</summary>
     private protected abstract void WakeReader();
 
-    public override WebSocketLink? AcceptWebSocket(bool compresses = false)
+    public override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
     {
+        context ??= WebSocketAcceptContext.Default;
         if (!_asksForSocket || HasStarted)
             return null;
         if (TryGetHeader("sec-websocket-version"u8, out ReadOnlySpan<byte> version) && !version.SequenceEqual("13"u8))
@@ -277,17 +286,18 @@ internal abstract class StreamExchange : Exchange, IFieldSink
             return null;
         }
 
-        int window = compresses ? MessageDeflate.Negotiate(this) : 0;
+        int window = context.DangerousEnableCompression ? MessageDeflate.Negotiate(this) : 0;
         if (window != 0)
         {
             Span<byte> answer = stackalloc byte[MessageDeflate.MostAnswer];
             WriteField("sec-websocket-extensions"u8, answer[..MessageDeflate.WriteAnswer(answer, window)]);
         }
 
+        (_toAsk, _toAnswer) = (context.SecondsToAsk, context.SecondsToAnswer);
         _socket = new StreamPipe(this);
         Status = 200;
         Start(default, -1);
         FlushAsync(); // the client waits for it before anything else: this waits for nobody
-        return _link = new WebSocketLink(_socket, _socket.Output, default, watch: null, stream: this, window);
+        return _link = new WebSocketLink(_socket, _socket.Output, default, watch: null, stream: this, window, context);
     }
 }

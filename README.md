@@ -151,7 +151,7 @@ other people wrote for servers. Among them:
 | h2spec (HTTP/2) | 146 of 147, and the last one is skipped by the suite |
 | h3spec (HTTP/3) | all 85 cases that apply |
 | gRPC interop client | 28 of 28 |
-| Autobahn (WebSockets) | 493 of 517; the others send messages above our 1 MB limit |
+| Autobahn (WebSockets) | 493 of 517; the others send messages above our default limit of 1 MB |
 
 What they found wrong is fixed, and has a test here. [The full list](docs/scope.md#what-the-suites-of-others-say-of-it) has the other suites, and the cases we
 don't pass, with the reasons.

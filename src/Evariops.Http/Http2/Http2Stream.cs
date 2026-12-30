@@ -78,13 +78,13 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     {
         if (!IsSocket || !_readable.IsAwaited || IsInsideMessage || Waiting > 0)
             return false;
-        if (++_silent == ConnectionWatch.ForPing && connection.TryHold(WebSocketLink.PingFrame.Length))
+        if (IsToBeAsked(++_silent) && connection.TryHold(WebSocketLink.PingFrame.Length))
         {
             _rest.Write(WebSocketLink.PingFrame);
             connection.Queue(this);
         }
 
-        return _silent >= 2 * ConnectionWatch.ForPing;
+        return IsGone(_silent);
     }
 
     private int _silent; // seconds without a byte of its client, while it is waited for

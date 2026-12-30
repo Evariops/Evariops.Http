@@ -1006,8 +1006,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     // ---- WebSockets -----------------------------------------------------------------------------------------
 
-    public override WebSocketLink? AcceptWebSocket(bool compresses = false)
+    public override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
     {
+        context ??= WebSocketAcceptContext.Default;
         if (Verb != Verb.Get || _isOld || _isChunked || _length > 0 || _stage != Stage.Nothing
             || !TryGetHeader("upgrade"u8, out ReadOnlySpan<byte> upgrade) || !Grammar.Has(upgrade, "websocket"u8)
             || !TryGetHeader("connection"u8, out ReadOnlySpan<byte> connection) || !Grammar.Has(connection, "upgrade"u8)
@@ -1025,7 +1026,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             return null;
         }
 
-        int window = compresses ? MessageDeflate.Negotiate(this) : 0;
+        int window = context.DangerousEnableCompression ? MessageDeflate.Negotiate(this) : 0;
         Span<byte> span = output.GetSpan(192 + 32 + MessageDeflate.MostAnswer);
         int at = Put(span, 0, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "u8);
         at += WebSocketLink.WriteAccept(key, span[at..]);
@@ -1039,6 +1040,6 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _stage = Stage.Upgraded;
         Status = 101;
         ReturnHead(); // a connection of WebSockets lasts: it holds nothing of the request that began it
-        return _link = new WebSocketLink(input, output, _buffer, watch, stream: null, window);
+        return _link = new WebSocketLink(input, output, _buffer, watch, stream: null, window, context);
     }
 }
