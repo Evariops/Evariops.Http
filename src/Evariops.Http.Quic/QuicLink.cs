@@ -526,6 +526,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             return;
         _isAgreed = _tellsAgreed = _keys!.IsConfirmed = true;
         Drop(Handshake); // the client is told that all is well, and needs to hear nothing else of it
+        _recovery.LeaveOutSome();
         _tls.Dispose();
         _mayOpen.Set();
     }
@@ -557,6 +558,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         bool isTrue = largest < _recovery.Next(at); // said once the frame is known to be one, for it is wrong in itself otherwise
         if (start < 0)
             throw NoNumber();
+        isTrue &= !_recovery.HasLeftOut(at, start, largest);
         if (isTrue)
             _recovery.Take(at, start, largest, largest);
         for (; count > 0; count--)
@@ -565,6 +567,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             start = end - reader.Number();
             if (start < 0)
                 throw NoNumber();
+            isTrue &= !_recovery.HasLeftOut(at, start, end);
             if (isTrue)
                 _recovery.Take(at, start, end, largest);
         }

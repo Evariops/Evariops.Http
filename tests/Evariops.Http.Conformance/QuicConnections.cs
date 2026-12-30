@@ -636,12 +636,48 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         ValueTask waits = stream.WriteAsync(new byte[600_000], isLast: true);
         for (client.Hear(); !client.IsEnded(0); client.AcknowledgeAll())
             client.Now += Trip;
-        long largest = client.Numbers[Application][^1];
         const int After = 2; // the packets behind the one that is missed: one more, and it would be lost
-        client.Send(client.Packet(Application, Frame(FrameType.Ack, largest, 0, 1, After - 1, 0, largest - After - 2)));
+        long missed = client.Numbers[Application][^(1 + After)];
+        client.Send(client.Packet(Application, client.Acknowledgment(Application, but: missed)));
         Assert.False(waits.IsCompleted);
-        client.Send(client.Packet(Application, Frame(FrameType.Ack, largest - After, 0, 0, 0)));
+        client.Send(client.Packet(Application, Frame(FrameType.Ack, missed, 0, 0, 0)));
         await waits.AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// 21.4: a client that says that it has what it never got would be sent more than its path takes. Now and then a number is given to no packet: who has all that came does not have it, and who says so is
+    /// refused.
+    /// </summary>
+    [Fact]
+    public async Task A_client_does_not_have_what_was_never_sent()
+    {
+        foreach (bool isHonest in (bool[])[true, false])
+        {
+            QuicClient client = Client(parameters: Parameters(data: 10_000_000, streamData: 10_000_000)).Connect();
+            client.Say(Stream(0, 0, [1], isLast: true));
+            IQuicStream stream = await AcceptAsync(client);
+            ValueTask written = stream.WriteAsync(new byte[2_000_000], isLast: true);
+            long[] Missing() => [.. Enumerable.Range(0, client.Numbers[Application].Count - 1).Where(i => client.Numbers[Application][i + 1] - client.Numbers[Application][i] > 1).Select(i => client.Numbers[Application][i] + 1)];
+            if (isHonest)
+            {
+                client.HearAll();
+                await written.AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                Assert.Equal(2_000_000, client.Sent(0).Bytes.Length);
+                Assert.InRange(Missing().Length, 3, 40); // of some 1,700 packets
+                Assert.Empty(client.Ends);
+                Assert.All(Missing(), static number => Assert.True(number >= 64)); // nobody needs that for so few
+                continue;
+            }
+
+            for (client.Hear(); client.Numbers[Application][^1] < 1_000 && client.Ends.Length == 0;)
+            {
+                client.Now += Trip;
+                client.Say(Ack(client.Numbers[Application][^1])); // all, whether they came or not
+            }
+
+            Assert.Equal([(Application, FrameType.Close, (long)QuicError.ProtocolViolation)], client.Ends);
+            await Assert.ThrowsAnyAsync<IOException>(async () => await written);
+        }
     }
 
     /// <summary>3.5: the client wants no more, and is told where what it got ends.</summary>

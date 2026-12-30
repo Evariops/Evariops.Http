@@ -72,6 +72,17 @@ internal sealed class SentPackets
     /// <summary>That packet leaves.</summary>
     public void Close(long time, int size, bool isEliciting, bool isMarked = false)
     {
+        Put(new SentPacket(_nextTold - _count, _count, size, time, isEliciting, isMarked), isThere: true);
+        _count = 0;
+        if (isEliciting)
+            (Flying, LastEliciting) = (Flying + size, time);
+    }
+
+    /// <summary>The next number is that of no packet.</summary>
+    public void LeaveOut() => Put(new SentPacket(_nextTold, 0, 0, 0, IsEliciting: false, IsMarked: false), isThere: false);
+
+    private void Put(in SentPacket packet, bool isThere)
+    {
         if (Next - _first == _packets.Length)
         {
             var larger = new (SentPacket, bool)[2 * _packets.Length];
@@ -80,10 +91,7 @@ internal sealed class SentPackets
             _packets = larger;
         }
 
-        _packets[Next++ & (_packets.Length - 1)] = (new SentPacket(_nextTold - _count, _count, size, time, isEliciting, isMarked), true);
-        _count = 0;
-        if (isEliciting)
-            (Flying, LastEliciting) = (Flying + size, time);
+        _packets[Next++ & (_packets.Length - 1)] = (packet, isThere);
     }
 
     /// <summary>A packet, if it is still there.</summary>

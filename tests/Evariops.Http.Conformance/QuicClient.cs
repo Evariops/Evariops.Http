@@ -225,10 +225,13 @@ internal sealed class QuicClient : IDisposable
     /// <summary>All the packets that came of a space.</summary>
     /// <param name="space">Which one.</param>
     /// <param name="delay">For how many microseconds the client has kept that.</param>
-    public byte[] Acknowledgment(int space, long delay = 0)
+    /// <param name="but">One that has not come after all.</param>
+    public byte[] Acknowledgment(int space, long delay = 0, long? but = null)
     {
         const int Most = 32; // of the holes: the server has forgotten the packets of the others
         Ranges came = _numbers[space];
+        if (but is { } missed)
+            came.Remove(missed, missed + 1);
         (long start, long end) = came[came.Count - 1];
         int holes = Math.Min(Most, came.Count - 1);
         var numbers = new List<long> { end - 1, delay >> 3, holes, end - 1 - start };

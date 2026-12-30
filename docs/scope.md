@@ -171,6 +171,8 @@ library beside the server, which it knows and which does not know it: who has no
   Browsers have `X25519MLKEM768` over QUIC as over TCP.
 - **Until a client has shown that it is where it says, it is sent three times what came at the most**, and nothing of the application comes or goes before the handshake is over: what
   comes too early is dropped, and the client sends it again.
+- **A client that says that it has what it never got is refused**: it would be sent more than its path takes. Now and then a number is given to no packet, which nobody can tell beforehand (RFC 9000, 21.4),
+  and a client that says so of that one is found out.
 - **What is written is copied, up to 512 KB of a connection**, for its writer to go on at once. Past that it is lent, and who wrote it waits until the client has it.
 - **A connection follows its client to another address**, as when a router has given it another port: the client has to show that it is there, is sent little until it has, and what
   went to where it was is told again. One that goes elsewhere during its handshake gets another connection. It is told all the same not to move of its own will, from one network to

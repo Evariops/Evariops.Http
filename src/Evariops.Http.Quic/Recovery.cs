@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 namespace Evariops.Http.Quic;
 
 /// <summary>Who has told the client something, and is to know what became of it.</summary>
@@ -25,6 +27,7 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
     private const int LeastSince = 20_000;     // microseconds since it was told: before that, what the client asks has crossed it
     private const int MostDoublings = 16;      // of its patience: it will have ended long before
     private const int Persistent = 3;          // times its patience, without anything that came: the path is another
+    private const int LeastApart = 64, MostApart = 320; // packets from what the client has said to the next number that is left out
 
     private sealed class Space
     {
@@ -42,6 +45,7 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
     private long _largestSentAt;
     private int _doublings, _probes, _hurried;
     private long _askedAt = long.MinValue;     // when the client was last asked, of whatever row
+    private long _leftOut = PacketNumber.None, _leavesOutAt = long.MaxValue; // the number that no packet of the last row has, and the next
 
     public RoundTrip Path { get; private set; } = new();
 
@@ -78,12 +82,28 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
     /// <param name="isMarked">Whether its datagram says that routers may mark it.</param>
     public void Send(int space, int size, bool isEliciting, long now, bool isMarked = false)
     {
-        _spaces[space].Sent.Close(now, size, isEliciting, isMarked);
+        SentPackets sent = _spaces[space].Sent;
+        sent.Close(now, size, isEliciting, isMarked);
+        if (space == _spaces.Length - 1 && sent.Next >= _leavesOutAt)
+        {
+            (_leftOut, _leavesOutAt) = (sent.Next, long.MaxValue);
+            sent.LeaveOut();
+        }
+
         if (isMarked)
             Marks.Send(space);
         if (isEliciting)
             Congestion.Send(size, now);
     }
+
+    /// <summary>
+    /// From now on, a number of the last row is given to no packet now and then, and nobody can tell which. A client that says that it has what it never got would be sent more than the path takes: it
+    /// gives itself away by saying so of that one (RFC 9000, 21.4). There is one at a time, and another once the client has said something of those behind it.
+    /// </summary>
+    public void LeaveOutSome() => _leavesOutAt = _spaces[^1].Sent.Next + RandomNumberGenerator.GetInt32(LeastApart, MostApart);
+
+    /// <summary>Whether one that was left out is among these: who has them has what was not sent.</summary>
+    public bool HasLeftOut(int space, long start, long last) => space == _spaces.Length - 1 && _leftOut >= start && _leftOut <= last;
 
     /// <summary>Whether a packet is to leave whatever else holds: the client is asked whether it is there.</summary>
     public bool HasToProbe(int space) => _probes > 0 && _spaces[space].IsAsked;
@@ -177,6 +197,8 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
         Space of = _spaces[space];
         bool isCongested = largest > of.Heard && Marks.Take(space, _arrivedMarked, told); // one that comes late tells of a time that is over
         of.Heard = Math.Max(of.Heard, largest);
+        if (_leftOut != PacketNumber.None && _leavesOutAt == long.MaxValue && _spaces[^1].Heard > _leftOut)
+            LeaveOutSome();
         if (_isLargestNew && _arrived.Count > 0)
         {
             Path.Take(now - _largestSentAt, Math.Min(delay, MostDelay), now);
@@ -204,17 +226,17 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
         Space of = _spaces[space];
         SentPackets sent = of.Sent;
         of.LostAt = long.MaxValue;
-        long lostAfter = Path.LostAfter, last = -1, first = -1;
+        long lostAfter = Path.LostAfter, last = -1, first = -1, leftOut = HasLeftOut(space, 0, of.Heard) ? _leftOut : PacketNumber.None;
         bool isPersistent = false;
         for (long number = sent.First; number < of.Heard; number++)
         {
             if (!sent.TryGet(number, out SentPacket packet))
             {
-                first = -1; // it came
+                first = number == leftOut ? first : -1; // it came
                 continue;
             }
 
-            if (packet.Time > now - lostAfter && of.Heard < number + MostReordered)
+            if (packet.Time > now - lostAfter && of.Heard - (number < leftOut ? 1 : 0) < number + MostReordered)
             {
                 of.LostAt = Math.Min(of.LostAt, packet.Time + lostAfter);
                 continue;

@@ -80,6 +80,73 @@ public sealed class RecoveryTests : ITeller
         Assert.Equal(isLost, _recovery.Congestion.Window <= Congestion.LeastWindow + 4 * Size);
     }
 
+    /// <summary>Sends until a number was left out, and gives it.</summary>
+    private long LeaveOut()
+    {
+        while (true)
+        {
+            long before = _recovery.Next(Application);
+            Send();
+            if (_recovery.Next(Application) > before + 1)
+                return before + 1;
+            Hear(before, before);
+        }
+    }
+
+    /// <summary>RFC 9000, 21.4: a number that no packet had overtakes none. Those that did not come are lost behind three others, and not two.</summary>
+    [Fact]
+    public void A_number_that_is_left_out_is_no_packet()
+    {
+        _recovery.LeaveOutSome();
+        long number = LeaveOut();
+        Assert.True(_recovery.HasLeftOut(Application, number, number) && _recovery.HasLeftOut(Application, 0, number + 1));
+        Assert.False(_recovery.HasLeftOut(Application, 0, number - 1) || _recovery.HasLeftOut(Application, number + 1, number + 9) || _recovery.HasLeftOut(Handshake, number, number));
+        Send();
+        Send();
+        Hear(number + 1, number + 2);
+        Assert.Empty(_lost); // the one before has two behind it
+        Send();
+        Hear(number + 3, number + 3);
+        Assert.Equal([number - 1], _lost);
+    }
+
+    /// <summary>The next is told once the client has said something of what is behind the one before: until then, that one is still to be found out by.</summary>
+    [Fact]
+    public void One_number_at_a_time_is_left_out()
+    {
+        _recovery.LeaveOutSome();
+        long number = LeaveOut();
+        Hear(number - 1, number - 1); // which says nothing of it
+        for (int i = 0; i < 1_000; i++)
+            Send();
+        Assert.Equal(number + 1_001, _recovery.Next(Application));
+        Assert.True(_recovery.HasLeftOut(Application, number, number));
+        Hear(number + 1, number + 1_000);
+        Assert.InRange(LeaveOut() - number, 1_000 + 64, 1_000 + 330);
+    }
+
+    /// <summary>7.6: nor did it come, where all others are lost.</summary>
+    [Fact]
+    public void A_path_is_lost_though_a_number_was_left_out()
+    {
+        Send();
+        _now += 20_000;
+        Hear(0, 0);
+        _now += 1_000; // what left before the path was known does not count
+        _recovery.LeaveOutSome();
+        long first = LeaveOut() - 1; // the packet before it is the first that is lost
+        _now += 1_000_000;
+        for (int i = 0; i < 4; i++)
+            Send();
+        _now += 1_000_000;
+        for (int i = 0; i < 4; i++)
+            Send();
+        _now += 20_000;
+        Hear(first + 6, first + 9);
+        Assert.Equal(5, _lost.Count);
+        Assert.InRange(_recovery.Congestion.Window, 0, Congestion.LeastWindow + 4 * Size);
+    }
+
     /// <summary>What was sent and has come is forgotten, and its place taken by others: a connection that goes on for ever holds no more than one that began.</summary>
     [Fact]
     public void Nothing_is_kept_of_what_has_come()
