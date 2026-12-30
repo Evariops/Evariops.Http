@@ -173,6 +173,8 @@ public sealed class Http3Frames
         { "4.1.2: a body that was told and is not there", Message, Post(Literal("content-length", "3")) },
         { "4.1.2: a pseudo-header among trailers", Message, [.. Post(), .. Block(Literal(":path", "/"))] },
         { "4.2: a name in upper case", Message, Block([.. Request(), Literal("X", "a")]) },
+        { "10.3: a value that begins with a space", Message, Block([.. Request(), Literal("x", " a")]) },
+        { "10.3: a value that ends with a tab", Message, Block([.. Request(), Literal("x", "a\t")]) },
         { "4.2: a name with a space", Message, Block([.. Request(), Literal("x y", "a")]) },
         { "4.2: an empty name", Message, Block([.. Request(), Literal("", "a")]) },
         { "4.2: a value of two lines", Message, Block([.. Request(), Literal("x", "a\r\nb")]) },

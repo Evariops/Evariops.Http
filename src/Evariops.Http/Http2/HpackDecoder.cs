@@ -144,7 +144,7 @@ internal sealed class HpackDecoder
         }
 
         int valueLength = ReadString(block, ref i, head, at + nameLength);
-        bool isValid = Grammar.IsValue(head.Bytes.AsSpan(at + nameLength, valueLength));
+        bool isValid = Grammar.IsWholeValue(head.Bytes.AsSpan(at + nameLength, valueLength));
         if (isAdded)
             Add(head.Bytes.AsSpan(at, nameLength + valueLength), nameLength, kind, isValid);
         if (!fields.Counts(nameLength + valueLength))

@@ -134,6 +134,6 @@ internal static class QpackDecoder
         if (!fields.Counts(nameLength + valueLength))
             return;
         head.Used = at + nameLength + valueLength;
-        fields.Add(kind, at, nameLength, at + nameLength, valueLength, Grammar.IsValue(head.Bytes.AsSpan(at + nameLength, valueLength)));
+        fields.Add(kind, at, nameLength, at + nameLength, valueLength, Grammar.IsWholeValue(head.Bytes.AsSpan(at + nameLength, valueLength)));
     }
 }

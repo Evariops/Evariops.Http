@@ -17,6 +17,14 @@ internal class WireInMemory : IDuplexPipe
 
     public async Task SendAsync(byte[] bytes) => await _sent.Writer.WriteAsync(bytes);
 
+    /// <summary>The same in one piece, however long that is.</summary>
+    public async Task SendWholeAsync(byte[] bytes)
+    {
+        bytes.CopyTo(_sent.Writer.GetMemory(bytes.Length));
+        _sent.Writer.Advance(bytes.Length);
+        await _sent.Writer.FlushAsync();
+    }
+
     /// <summary>Nothing more is sent.</summary>
     public ValueTask LeaveAsync() => _sent.Writer.CompleteAsync();
 

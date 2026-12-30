@@ -138,11 +138,11 @@ public abstract class Exchange
 
     /// <summary>One more field.</summary>
     /// <param name="name">Its name, in lower case. Not one of those that frame the response, which are the server's: <c>content-length</c>, <c>transfer-encoding</c>, <c>connection</c>...</param>
-    /// <param name="value">Its value, on one line.</param>
+    /// <param name="value">Its value, on one line and without space around it.</param>
     /// <exception cref="ArgumentException">HTTP has no such field: written as it is, it could end the response, and begin another.</exception>
     public void AddHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
-        if (FieldKinds.Of(name) is not (FieldKind.Other or FieldKind.Cookie) || !Grammar.IsValue(value))
+        if (FieldKinds.Of(name) is not (FieldKind.Other or FieldKind.Cookie) || !Grammar.IsWholeValue(value))
             throw new ArgumentException("This is no field that a response may have.");
         WriteField(name, value);
     }
@@ -160,7 +160,7 @@ public abstract class Exchange
             throw new InvalidOperationException("The request has its response already.");
         if (Status != 200)
             CheckStatus(hasBody);
-        if (!Grammar.IsValue(contentType))
+        if (!Grammar.IsWholeValue(contentType))
             throw new ArgumentException("This is no type of a response.");
     }
 
@@ -230,7 +230,7 @@ public abstract class Exchange
     /// <exception cref="InvalidOperationException">The response was not started.</exception>
     public void AddTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
-        if (FieldKinds.Of(name) is not (FieldKind.Other or FieldKind.Cookie) || !Grammar.IsValue(value))
+        if (FieldKinds.Of(name) is not (FieldKind.Other or FieldKind.Cookie) || !Grammar.IsWholeValue(value))
             throw new ArgumentException("This is no field that a response may have.");
         if (!HasStarted)
             throw new InvalidOperationException("The response has not started: this may go before its body.");

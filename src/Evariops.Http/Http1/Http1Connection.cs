@@ -35,7 +35,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     // The request
     private long _length;        // of its body, -1: not given
     private long _bodyLeft;
-    private bool _isChunked, _keepsAlive, _awaitsContinue, _isOld, _hasWaitedForBody;
+    private bool _isChunked, _isCoded, _keepsAlive, _awaitsContinue, _isOld, _hasWaitedForBody;
     private Chunks _chunks;
     private PooledBuffer? _body; // out of its chunks
     private long _held;          // of the buffer, what the last read gave to the handler
@@ -226,7 +226,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
 
         if (length > Head.MostBytes)
-            RequestException.Throw(431, "The head of the request is too large.");
+            RefuseLarge();
         Head head = Head = Head.Rent();
         head.Ensure(length);
         if (first.Length >= length)
@@ -274,15 +274,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             int end = text[from..].IndexOf("\r\n\r\n"u8);
             if (end >= 0)
                 return from + end + 4;
+            CheckFirstLine(text);
             if (most > Head.MostBytes)
                 RequestException.Throw(431, "The head of the request is too large.");
-            int line = text.IndexOf((byte)'\r');
-            ReadOnlySpan<byte> request = line < 0 ? text : text[..line];
-            int method = request.IndexOf((byte)' ');
-            if (!Grammar.IsToken(method < 0 ? request : request[..method]) || method == 0)
-                RequestException.Throw(400, "This is no request.");
-            if (request.Length > Head.MostTarget + 64)
-                RequestException.Throw(414, "The target is too long.");
             for (int at = from; text[at..].IndexOf((byte)'\n') is >= 0 and var found; at += found + 1)
             {
                 if (at + found == 0 || text[at + found - 1] != '\r')
@@ -298,13 +292,33 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
     }
 
+    /// <summary>Refuses what can be no request by its first line, or by what there is of it: too long a method is not known, and too long a target is told so (RFC 9112, 3).</summary>
+    private static void CheckFirstLine(ReadOnlySpan<byte> text)
+    {
+        int line = text.IndexOf((byte)'\r');
+        ReadOnlySpan<byte> request = line < 0 ? text : text[..line];
+        int method = request.IndexOf((byte)' ');
+        if (!Grammar.IsToken(method < 0 ? request : request[..method]) || method == 0)
+            RequestException.Throw(400, "This is no request.");
+        if (request.Length <= Head.MostTarget + 64)
+            return;
+        RequestException.Throw(method < 0 || method > 64 ? 501 : 414, "The first line of the request is too long.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RefuseLarge()
+    {
+        CheckFirstLine(_buffer.Slice(0, Head.MostBytes).ToArray());
+        RequestException.Throw(431, "The head of the request is too large.");
+    }
+
     private void Parse(ReadOnlySpan<byte> text)
     {
         ResetRequest();
         _stage = Stage.Nothing;
         _length = -1;
         _bodyLeft = _held = 0;
-        _isChunked = _awaitsContinue = _isOld = _hasWaitedForBody = false;
+        _isChunked = _isCoded = _awaitsContinue = _isOld = _hasWaitedForBody = false;
         _keepsAlive = true;
 
         int line = text.IndexOf((byte)'\r');
@@ -347,7 +361,13 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         {
             if (_length >= 0 || _isOld)
                 RequestException.Throw(400, "The length of the body is told twice.");
+            if (_isCoded)
+                RequestException.Throw(501, "The body has a coding that is not known.");
             _chunks = default;
+        }
+        else if (_isCoded)
+        {
+            RequestException.Throw(400, "Nobody can tell where the body ends.");
         }
         else if (_length > 0)
         {
@@ -473,12 +493,23 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 break;
             case 17 when Ascii.EqualsIgnoreCase(name, "transfer-encoding"u8):
                 if (_isChunked)
-                    RequestException.Throw(400, "The transfer encoding is told twice.");
-                if (!Ascii.EqualsIgnoreCase(value, "chunked"u8))
-                    RequestException.Throw(value.IsEmpty ? 400 : 501, "This transfer encoding is not known.");
-                _isChunked = true;
+                    RequestException.Throw(400, "Something was done to the chunks.");
+                if (Ascii.EqualsIgnoreCase(value, "chunked"u8))
+                    _isChunked = true;
+                else
+                    TakeCodings(value);
                 break;
         }
+    }
+
+    /// <summary>Codings of the body that this server does not know. Chunks have to be the last, once: they tell where it ends, and nothing else does (RFC 9112, 6.3).</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TakeCodings(ReadOnlySpan<byte> value)
+    {
+        int last = value.LastIndexOf((byte)',');
+        ReadOnlySpan<byte> before = last < 0 ? default : Grammar.Trim(value[..last]);
+        _isCoded = true;
+        _isChunked = !before.IsEmpty && !Grammar.Has(before, "chunked"u8) && Ascii.EqualsIgnoreCase(Grammar.Trim(value[(last + 1)..]), "chunked"u8);
     }
 
     // ---- The body of a request ------------------------------------------------------------------------------

@@ -83,6 +83,9 @@ public sealed class Http1Requests
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n")]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0003\r\nabc\r\n000\r\n\r\n")]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\nA\r\n0123456789\r\na;x=\"y\"\r\n0123456789\r\n0\r\nX-Trailer: a\r\n\r\n")]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n00000000000000000000000000000000003\r\nabc\r\n00000000000000000000\r\n\r\n")]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a\r\nabc\r\n0;b=c;d\r\n\r\n")]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3 ;\ta = \"b;\\\"\u00e9 \\\\\" ; c\t=\td\r\nabc\r\n0\r\n\r\n")]
     public async Task A_right_request_is_served_and_the_connection_goes_on(string request, int status = 200)
     {
         (int[] statuses, bool isOpen, _) = await AskAsync(request + "GET / HTTP/1.1\r\n" + Host + "\r\n");
@@ -139,10 +142,23 @@ public sealed class Http1Requests
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400)]
-    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: gzip\r\n\r\n", 501)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n", 501)]
-    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: xchunked\r\n\r\n0\r\n\r\n", 501)]
-    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: identity\r\n\r\n", 501)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 501)]
+    // 6.3: where the last coding is another than chunked, nobody knows where the body ends
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: gzip\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: identity\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: xchunked\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked, gzip\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked, identity\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: gzip\r\nTransfer-Encoding: identity\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: gzip, chunked, chunked\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: , chunked\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked,\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked;a=b\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: \"chunked\"\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: gzip, chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding:\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding : chunked\r\n\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.0\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400)]
@@ -164,9 +180,32 @@ public sealed class Http1Requests
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n 3\r\nabc\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n;x\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFFF\r\nabc", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n10000000000000003\r\nabc\r\n0\r\n\r\n", 400)] // 3, if it did not hold all of it
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n00000000000000000000000000000000000000000000000000000000000000003\r\nabc\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a\nb\r\nabc\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\nX : a\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\nX\r\n\r\n", 400)]
+    // 7.1.1: an extension has a name, and what it holds is whole
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3 \r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3\t\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3 a\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3; \r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a;\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;;a\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;=a\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a= \r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=;b\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a b\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=b c\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;(\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=(\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\"b\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\"b\"c\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\"b\\\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a \r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\"\u007f\"\r\nabc\r\n0\r\n\r\n", 400)]
     // RFC 9110, 10.1.1
     [InlineData("GET / HTTP/1.1\r\n" + Host + "Expect: 200-maybe\r\n\r\n", 417)]
     public async Task A_wrong_request_is_refused_and_ends_the_connection(string request, int status)
@@ -181,6 +220,8 @@ public sealed class Http1Requests
     [Theory]
     [InlineData("GET / HTTP/1.1\r\n" + Host + "\r\n", 200)]
     [InlineData("\r\nPOST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;x=y\r\nabc\r\n2\r\nde\r\n0\r\nX: a\r\n\r\n", 200)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3 ; x = \"y\\\";\" ;z\r\nabc\r\n0\r\n\r\n", 200)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;x=\"y\"z\r\nabc\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Content-Length: 5\r\n\r\nabcde", 200)]
     [InlineData("GET / HTTP/1.1\r\nHost: a\nX: b\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3\r\nabcd\r\n0\r\n\r\n", 400)]
@@ -213,6 +254,37 @@ public sealed class Http1Requests
         await StatusIsAsync(431, "GET / HTTP/1.1\r\n" + Host + string.Concat(Enumerable.Repeat("X: a\r\n", 100)) + "\r\n");
         await StatusIsAsync(413, "POST / HTTP/1.1\r\n" + Host + "Content-Length: 100001\r\n\r\n");
     }
+
+    /// <summary>RFC 9112, 3: too long a target is told so, and so is too long a method, whatever comes behind and however it comes.</summary>
+    [Theory]
+    [InlineData("GET /", 9_000, 414)]
+    [InlineData("GET /", 40_000, 414)]
+    [InlineData("GET http://a/", 40_000, 414)]
+    [InlineData("A", 9_000, 501)]
+    [InlineData("A", 40_000, 501)]
+    public async Task What_is_too_long_in_the_first_line_is_told_so(string begins, int length, int status)
+    {
+        string request = begins + new string('a', length) + (begins == "A" ? " /" : "") + " HTTP/1.1\r\n" + Host + "\r\n";
+        await StatusIsAsync(status, request);
+        foreach (int piece in (int[])[1000, 8_000, 20_000, request.Length - 1])
+        {
+            var connection = new EngineConnection(s_router);
+            for (int at = 0; at < request.Length && !connection.Served.IsCompleted; at += piece)
+                await connection.SendAsync(request[at..Math.Min(request.Length, at + piece)]);
+            Assert.StartsWith($"HTTP/1.1 {status} ", await connection.EndAsync());
+        }
+
+        var whole = new EngineConnection(s_router);
+        await whole.SendWholeAsync(Encoding.Latin1.GetBytes(request));
+        Assert.StartsWith($"HTTP/1.1 {status} ", await whole.EndAsync());
+    }
+
+    /// <summary>RFC 9112, 7.1.1: a server limits the extensions, for they are of no use and there is no end to them; those of all the chunks together.</summary>
+    [Theory]
+    [InlineData(1, 17_000)]
+    [InlineData(1_000, 17)]
+    public Task Extensions_without_end_are_refused(int chunks, int length) =>
+        StatusIsAsync(400, "POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n" + string.Concat(Enumerable.Repeat("1;" + new string('a', length - 1) + "\r\nb\r\n", chunks)) + "0\r\n\r\n");
 
     /// <summary>RFC 9112, 5.1: the space around a value is none of it.</summary>
     [Fact]

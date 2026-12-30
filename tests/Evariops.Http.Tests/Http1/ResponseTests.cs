@@ -99,9 +99,11 @@ public sealed class ResponseTests
     [InlineData("x-name", "a\r\nset-cookie: stolen=1")]
     [InlineData("x-name", "a\nb")]
     [InlineData("x-name", "a\0b")]
+    [InlineData("x-name", " a")] // HTTP/2 has none: the same everywhere
+    [InlineData("x-name", "a\t")]
     [InlineData("x-na me", "a")]
     [InlineData("x-name\r\nset-cookie", "a")]
-    [InlineData("X-Name", "a")] // HTTP/2 has none in upper case: the same everywhere
+    [InlineData("X-Name", "a")] // nor in upper case
     [InlineData("", "a")]
     [InlineData("content-length", "3")] // the server's own
     [InlineData("transfer-encoding", "chunked")]

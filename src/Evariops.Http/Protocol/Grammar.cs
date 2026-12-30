@@ -18,6 +18,10 @@ internal static class Grammar
     public static bool IsToken(ReadOnlySpan<byte> text) => !text.IsEmpty && text.IndexOfAnyExcept(s_token) < 0;
     public static bool IsLowercaseToken(ReadOnlySpan<byte> text) => !text.IsEmpty && text.IndexOfAnyExcept(s_lowercaseToken) < 0;
     public static bool IsValue(ReadOnlySpan<byte> text) => text.IndexOfAny(s_notInValues) < 0;
+
+    /// <summary>The same, and no space around it: that is none of a value, and HTTP/2 and HTTP/3 have no place for it (RFC 9113, 8.2.1; RFC 9114, 10.3).</summary>
+    public static bool IsWholeValue(ReadOnlySpan<byte> text) => IsValue(text) && (text.IsEmpty || (text[0] > ' ' && text[^1] > ' '));
+
     public static bool IsTarget(ReadOnlySpan<byte> text) => text.IndexOfAnyExcept(s_target) < 0;
 
     /// <summary>What a URI begins with, whether it is known or not (RFC 3986, 3.1).</summary>
