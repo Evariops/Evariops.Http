@@ -87,6 +87,7 @@ some of each gets nothing.
 **Strict** is the CNSA 2.0 profile of the NSA: what is asymmetric in it is post-quantum, and nothing else is taken. `MLKEM1024` is the one size of ML-KEM by itself that
 BoringSSL, NSS, Go, OpenSSL, AWS-LC, s2n, rustls and GnuTLS all have. **Web** makes two exceptions, no more: X25519 beside ML-KEM and never by itself, and a
 certificate of P-384, for want of post-quantum ones that a browser would trust. P-256 and RSA are taken by neither.
+RFC 9846 would have a server take AES-128-GCM, P-256 and RSA as well, unless a profile says otherwise (9.1): these two do.
 
 What follows, in December 2026:
 
@@ -168,6 +169,11 @@ io_uring and on .NET's sockets. What they found wrong is mended, and has a test 
 | | The requests of AWS (http-desync-guardian), Node.js (llhttp), and the attacks that the HTTP Garden found in other servers | nothing is taken for another request than it is. Codings of the body other than chunks are refused, as RFC 9112 lets a server do |
 | | HTTPWookiee, Smuggler | nothing but what this server refuses and might take, as two spaces in the first line |
 | WebSockets | Autobahn | 493 of 517. The 24 others send messages of more than 1 MB, which is the most here; with more room, they go through |
+| TLS 1.3 | BoGo, that of BoringSSL, over TCP and over QUIC. It was given the algorithms of a profile in the place of its own | 1,321 tests are for a server of TLS 1.3, and four fifths of them want what this one has not: clients with a certificate, ECH, other algorithms, 0-RTT. Of the others, 175 of 249 with web and 195 of 277 with strict, that for CNSA 2.0 among them. Those left were looked at one by one: they want an older version, another algorithm, an extension that is not known here, another alert, or what BoringSSL wants and RFC 9846 does not |
+| | tlsfuzzer: the 32 scripts of its TLS 1.3 that apply to web, and 31 to strict | 2,161 cases with web and 1,768 with strict. The others want an algorithm or a version that is not here, or a message longer than there is room for, but for 34: 17 want a second hello to be compared with the first extension by extension, 11 want a session for a client that does not say how it would go on with one (4.7.1), 3 want a second `change_cipher_spec` to be refused, which is to be dropped (5), and 3 miss the alert that they want, which comes while they still send |
+| | TLS-Anvil, with web: its client does not speak strict | 114 of 121. Two want AES-128-GCM and P-256, two want a `KeyUpdate` to be answered at once and not before the next data (4.7.3), and in three its client fails, or sends an empty list of groups |
+| | Wycheproof: keys of ML-KEM-768, ML-KEM-1024 and X25519, right, wrong and odd | 1,375 of 1,375 |
+| | testssl.sh, with both profiles | TLS 1.3 alone, one key exchange, and none of the known attacks |
 
 Two things are not covered. The suites for caches and proxies (cache-tests, Co-Advisor, VTest) have nothing to ask of an origin server. And the clients of QUIC that offer no post-quantum
 exchange of keys are refused, as any that has none: those of Meta, Alibaba and LiteSpeed, kwik, quinn and that of Go.
