@@ -1,16 +1,16 @@
+namespace Evariops.Http.Crypto.Bench;
+
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
-namespace Evariops.Http.Crypto.Bench;
-
-/// <summary>AES-256-GCM under one key. A text is sealed and opened where it lies, as the server does it.</summary>
+/// <summary>AES-256-GCM under one key. What goes in may lie where what comes out goes.</summary>
 internal interface ICipher : IDisposable
 {
     const int KeyLength = 32, Nonce = 12, Tag = 16;
 
-    void Seal(ReadOnlySpan<byte> nonce, Span<byte> text, Span<byte> tag, ReadOnlySpan<byte> shown);
+    void Seal(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, Span<byte> tag, ReadOnlySpan<byte> shown);
 
-    bool TryOpen(ReadOnlySpan<byte> nonce, Span<byte> text, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown);
+    bool TryOpen(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown);
 }
 
 /// <summary>AES-256 of one block, for the numbers of QUIC's packets.</summary>
@@ -47,6 +47,8 @@ internal interface ICrypto : IDisposable
 
     void Hmac(ReadOnlySpan<byte> key, ReadOnlySpan<byte> bytes, Span<byte> into);
 
+    void Extract(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> salt, Span<byte> into);
+
     /// <summary>HKDF-Expand by SHA-384, of a hash at most: TLS never asks for more.</summary>
     void Expand(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> info, Span<byte> into);
 }
@@ -54,8 +56,6 @@ internal interface ICrypto : IDisposable
 /// <summary>With what else a handshake takes.</summary>
 internal interface IHandshakeCrypto : ICrypto
 {
-    void Extract(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> salt, Span<byte> into);
-
     void Encapsulate(MLKemAlgorithm algorithm, ReadOnlySpan<byte> key, Span<byte> ciphertext, Span<byte> secret);
 
     void AgreeX25519(ReadOnlySpan<byte> theirs, Span<byte> ours, Span<byte> secret);

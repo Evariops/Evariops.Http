@@ -1,7 +1,7 @@
+namespace Evariops.Http.Crypto.Bench;
+
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-
-namespace Evariops.Http.Crypto.Bench;
 
 /// <summary>
 /// The OpenSSL that .NET uses, called without .NET between, and with nothing made anew that can be kept. It tells what comes of a library and what of the way to it, and
@@ -48,7 +48,7 @@ internal sealed unsafe partial class OpenSslCrypto : ICrypto
     private static readonly nint s_gcm = Fetch("AES-256-GCM\0"u8, &EVP_CIPHER_fetch), s_ecb = Fetch("AES-256-ECB\0"u8, &EVP_CIPHER_fetch),
         s_sha384 = Fetch("SHA2-384\0"u8, &EVP_MD_fetch), s_hmac = Fetch("HMAC\0"u8, &EVP_MAC_fetch);
 
-    private readonly nint _mac = EVP_MAC_CTX_new(s_hmac);
+    private nint _mac = EVP_MAC_CTX_new(s_hmac);
 
     public OpenSslCrypto()
     {
@@ -107,6 +107,9 @@ internal sealed unsafe partial class OpenSslCrypto : ICrypto
         }
     }
 
+    /// <summary>It is one HMAC, whose key is the salt (RFC 5869, 2.2).</summary>
+    public void Extract(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> salt, Span<byte> into) => Hmac(salt, secret, into);
+
     /// <summary>Of a hash at most, it is one HMAC, of the information and of a 1 (RFC 5869, 2.3).</summary>
     public void Expand(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> info, Span<byte> into)
     {
@@ -117,11 +120,11 @@ internal sealed unsafe partial class OpenSslCrypto : ICrypto
         hash[..into.Length].CopyTo(into);
     }
 
-    public void Dispose() => EVP_MAC_CTX_free(_mac);
+    public void Dispose() => EVP_MAC_CTX_free(Interlocked.Exchange(ref _mac, 0));
 
     private sealed class Cipher : ICipher
     {
-        private readonly nint _seals = EVP_CIPHER_CTX_new(), _opens = EVP_CIPHER_CTX_new();
+        private nint _seals = EVP_CIPHER_CTX_new(), _opens = EVP_CIPHER_CTX_new();
 
         public Cipher(ReadOnlySpan<byte> key)
         {
@@ -132,26 +135,26 @@ internal sealed unsafe partial class OpenSslCrypto : ICrypto
             }
         }
 
-        public void Seal(ReadOnlySpan<byte> nonce, Span<byte> text, Span<byte> tag, ReadOnlySpan<byte> shown)
+        public void Seal(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, Span<byte> tag, ReadOnlySpan<byte> shown)
         {
-            fixed (byte* n = nonce, t = text, g = tag, s = shown)
+            fixed (byte* n = nonce, t = text, i = into, g = tag, s = shown)
             {
                 Check(EVP_CipherInit_ex2(_seals, 0, null, n, 1, 0));
                 Check(EVP_CipherUpdate(_seals, null, out _, s, shown.Length));
-                Check(EVP_CipherUpdate(_seals, t, out _, t, text.Length));
+                Check(EVP_CipherUpdate(_seals, i, out _, t, text.Length));
                 Check(EVP_CipherFinal_ex(_seals, g, out _)); // which writes nothing
                 Check(EVP_CIPHER_CTX_ctrl(_seals, GetTag, tag.Length, g));
             }
         }
 
-        public bool TryOpen(ReadOnlySpan<byte> nonce, Span<byte> text, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown)
+        public bool TryOpen(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown)
         {
             byte none;
-            fixed (byte* n = nonce, t = text, g = tag, s = shown)
+            fixed (byte* n = nonce, t = text, i = into, g = tag, s = shown)
             {
                 Check(EVP_CipherInit_ex2(_opens, 0, null, n, 0, 0));
                 Check(EVP_CipherUpdate(_opens, null, out _, s, shown.Length));
-                Check(EVP_CipherUpdate(_opens, t, out _, t, text.Length));
+                Check(EVP_CipherUpdate(_opens, i, out _, t, text.Length));
                 Check(EVP_CIPHER_CTX_ctrl(_opens, SetTag, tag.Length, g));
                 return EVP_CipherFinal_ex(_opens, &none, out _) == 1;
             }
@@ -159,14 +162,14 @@ internal sealed unsafe partial class OpenSslCrypto : ICrypto
 
         public void Dispose()
         {
-            EVP_CIPHER_CTX_free(_seals);
-            EVP_CIPHER_CTX_free(_opens);
+            EVP_CIPHER_CTX_free(Interlocked.Exchange(ref _seals, 0)); // the server may do it twice, and 0 is nothing to free
+            EVP_CIPHER_CTX_free(Interlocked.Exchange(ref _opens, 0));
         }
     }
 
     private sealed class Block : IBlock
     {
-        private readonly nint _context = EVP_CIPHER_CTX_new();
+        private nint _context = EVP_CIPHER_CTX_new();
 
         public Block(ReadOnlySpan<byte> key)
         {
@@ -181,12 +184,12 @@ internal sealed unsafe partial class OpenSslCrypto : ICrypto
                 Check(EVP_CipherUpdate(_context, i, out _, f, IBlock.Length));
         }
 
-        public void Dispose() => EVP_CIPHER_CTX_free(_context);
+        public void Dispose() => EVP_CIPHER_CTX_free(Interlocked.Exchange(ref _context, 0));
     }
 
     private sealed class Hash : IHash
     {
-        private readonly nint _all = EVP_MD_CTX_new(), _now = EVP_MD_CTX_new();
+        private nint _all = EVP_MD_CTX_new(), _now = EVP_MD_CTX_new();
 
         public Hash() => Check(EVP_DigestInit_ex2(_all, s_sha384, 0));
 
@@ -207,8 +210,8 @@ internal sealed unsafe partial class OpenSslCrypto : ICrypto
 
         public void Dispose()
         {
-            EVP_MD_CTX_free(_all);
-            EVP_MD_CTX_free(_now);
+            EVP_MD_CTX_free(Interlocked.Exchange(ref _all, 0));
+            EVP_MD_CTX_free(Interlocked.Exchange(ref _now, 0));
         }
     }
 }

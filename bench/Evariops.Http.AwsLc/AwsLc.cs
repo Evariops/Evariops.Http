@@ -16,6 +16,8 @@ public static unsafe class AwsLc
     /// <summary>The bytes of SHA-384, which every hash is here.</summary>
     public const int HashLength = 48;
 
+    private const int X25519Length = 32;
+
     internal static readonly nint Sha384 = Native.EVP_sha384();
 
     /// <summary>Whether the library is beside the program. It is made by <c>dotnet build bench/Evariops.Http.AwsLc -t:BuildAwsLc</c>.</summary>
@@ -78,25 +80,28 @@ public static unsafe class AwsLc
         }
     }
 
-    /// <summary>Makes a key of X25519 for this once, and the secret that it has with <paramref name="theirs"/>.</summary>
-    public static void AgreeX25519(ReadOnlySpan<byte> theirs, Span<byte> ours, Span<byte> secret)
+    /// <summary>Makes a key of X25519, both halves of 32 bytes.</summary>
+    public static void MakeX25519(Span<byte> publicKey, Span<byte> privateKey)
     {
-        const int Length = 32;
-        ArgumentOutOfRangeException.ThrowIfNotEqual(theirs.Length, Length);
-        ArgumentOutOfRangeException.ThrowIfNotEqual(ours.Length, Length);
-        ArgumentOutOfRangeException.ThrowIfNotEqual(secret.Length, Length);
-        Span<byte> key = stackalloc byte[Length];
-        fixed (byte* k = key, t = theirs, o = ours, s = secret)
-        {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(publicKey.Length, X25519Length);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(privateKey.Length, X25519Length);
+        fixed (byte* o = publicKey, k = privateKey)
             Native.X25519_keypair(o, k);
-            Check(Native.X25519(s, k, t) == 1);
-        }
+    }
 
-        CryptographicOperations.ZeroMemory(key);
+    /// <summary>The secret that a key has with that of somebody else.</summary>
+    /// <exception cref="CryptographicException">Theirs makes the same secret with any other.</exception>
+    public static void AgreeX25519(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> theirs, Span<byte> secret)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(privateKey.Length, X25519Length);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(theirs.Length, X25519Length);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(secret.Length, X25519Length);
+        fixed (byte* k = privateKey, t = theirs, s = secret)
+            Check(Native.X25519(s, k, t) == 1);
     }
 }
 
-/// <summary>AES-256-GCM under one key, which any number of threads may use at once. A text is sealed and opened where it lies.</summary>
+/// <summary>AES-256-GCM under one key, which any number of threads may use at once. What goes in may lie where what comes out goes, or elsewhere, and not half in it.</summary>
 public sealed unsafe class AwsLcAesGcm : IDisposable
 {
     public const int KeyLength = 32, Nonce = 12, Tag = 16;
@@ -113,20 +118,23 @@ public sealed unsafe class AwsLcAesGcm : IDisposable
 
     /// <param name="nonce">Never the same twice under a key.</param>
     /// <param name="text">What becomes unreadable.</param>
+    /// <param name="into">Where it does: as many bytes.</param>
     /// <param name="tag">What shows later that nothing was changed.</param>
     /// <param name="shown">What everybody may read, and nobody change.</param>
-    public void Seal(ReadOnlySpan<byte> nonce, Span<byte> text, Span<byte> tag, ReadOnlySpan<byte> shown)
+    public void Seal(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, Span<byte> tag, ReadOnlySpan<byte> shown)
     {
-        fixed (byte* n = nonce, t = text, g = tag, s = shown)
-            AwsLc.Check(Native.EVP_AEAD_CTX_seal_scatter(_context, t, g, out _, (nuint)tag.Length, n, (nuint)nonce.Length, t, (nuint)text.Length, null, 0, s, (nuint)shown.Length) == 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(into.Length, text.Length);
+        fixed (byte* n = nonce, t = text, i = into, g = tag, s = shown)
+            AwsLc.Check(Native.EVP_AEAD_CTX_seal_scatter(_context, i, g, out _, (nuint)tag.Length, n, (nuint)nonce.Length, t, (nuint)text.Length, null, 0, s, (nuint)shown.Length) == 1);
     }
 
     /// <summary>False when it is not what was sealed. The text is lost then.</summary>
-    public bool TryOpen(ReadOnlySpan<byte> nonce, Span<byte> text, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown)
+    public bool TryOpen(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown)
     {
-        fixed (byte* n = nonce, t = text, g = tag, s = shown)
+        ArgumentOutOfRangeException.ThrowIfLessThan(into.Length, text.Length);
+        fixed (byte* n = nonce, t = text, i = into, g = tag, s = shown)
         {
-            if (Native.EVP_AEAD_CTX_open_gather(_context, t, n, (nuint)nonce.Length, t, (nuint)text.Length, g, (nuint)tag.Length, s, (nuint)shown.Length) == 1)
+            if (Native.EVP_AEAD_CTX_open_gather(_context, i, n, (nuint)nonce.Length, t, (nuint)text.Length, g, (nuint)tag.Length, s, (nuint)shown.Length) == 1)
                 return true;
         }
 

@@ -31,7 +31,7 @@ internal sealed class Handshake : IDisposable
         _certificate = new byte[13 + identity.Certificate.RawDataMemory.Length];
         _signer = crypto.NewSigner(identity);
         _sessions = crypto.NewCipher(new byte[ICipher.KeyLength]);
-        _sessions.Seal(new byte[ICipher.Nonce], _session.AsSpan(0, SessionText), _session.AsSpan(SessionText), new byte[SessionName]);
+        _sessions.Seal(new byte[ICipher.Nonce], new byte[SessionText], _session.AsSpan(0, SessionText), _session.AsSpan(SessionText), new byte[SessionName]);
     }
 
     private static byte[] NewPoint()
@@ -53,8 +53,7 @@ internal sealed class Handshake : IDisposable
         if (_isResumed)
         {
             Span<byte> session = _record.AsSpan(0, _session.Length);
-            _session.CopyTo(session);
-            if (!_sessions.TryOpen(new byte[ICipher.Nonce], session[..SessionText], session[SessionText..], new byte[SessionName]))
+            if (!_sessions.TryOpen(new byte[ICipher.Nonce], _session.AsSpan(0, SessionText), session[..SessionText], _session.AsSpan(SessionText), new byte[SessionName]))
                 throw new CryptographicException("A session is not what was sealed.");
             _crypto.Extract(session[..Length], none, secret);
             Label(secret, "res binder"u8, _ofNothing, client);
@@ -119,7 +118,7 @@ internal sealed class Handshake : IDisposable
         }
     }
 
-    private void Seal(ICipher cipher, int length) => cipher.Seal(new byte[ICipher.Nonce], _record.AsSpan(0, length), _record.AsSpan(length, ICipher.Tag), _hello.AsSpan(0, 5));
+    private void Seal(ICipher cipher, int length) => cipher.Seal(new byte[ICipher.Nonce], _record.AsSpan(0, length), _record.AsSpan(0, length), _record.AsSpan(length, ICipher.Tag), _hello.AsSpan(0, 5));
 
     /// <summary>The keys of one way of a connection.</summary>
     private ICipher NewKeys(ReadOnlySpan<byte> secret)

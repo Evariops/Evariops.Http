@@ -267,6 +267,7 @@ exchange of keys are refused, as any that has none: those of Meta, Alibaba and L
 | `samples/WebServer` | the smallest server that shows each part |
 | `bench/Evariops.Http.AwsLc` | what the server takes of cryptography, by AWS-LC: only to be measured, nothing in `src` knows of it |
 | `bench/Evariops.Http.Crypto.Bench` | that against what the server has, call by call and for a whole connection |
+| `bench/Evariops.Http.Server.Bench` | the server itself with either, and what a request costs it |
 
 Still to come, each of them in C#:
 

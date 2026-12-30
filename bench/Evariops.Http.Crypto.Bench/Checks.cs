@@ -30,10 +30,16 @@ internal static class Checks
         Agree(one, known, "HKDF-Expand, short", (c, into) => c.Expand(secret, text, into[..12]));
         Agree(one, known, "a hash on the way", (c, into) => Hashes(c, text, into, asksOnTheWay: true));
         Agree(one, known, "a hash", (c, into) => Hashes(c, text, into, asksOnTheWay: false));
+        foreach (IDisposable kept in (IDisposable[])[one.NewCipher(key), one.NewBlock(key), one.NewHash()])
+        {
+            kept.Dispose();
+            kept.Dispose(); // as the server may
+        }
+
+        Agree(one, known, "HKDF-Extract", (c, into) => c.Extract(secret, text, into));
         if (one is not IHandshakeCrypto whole)
             return;
 
-        Agree(one, known, "HKDF-Extract", (c, into) => ((IHandshakeCrypto)c).Extract(secret, text, into));
         foreach (MLKemAlgorithm algorithm in (MLKemAlgorithm[])[MLKemAlgorithm.MLKem768, MLKemAlgorithm.MLKem1024])
         {
             using MLKem client = MLKem.GenerateKey(algorithm);
@@ -67,12 +73,15 @@ internal static class Checks
     {
         byte[] text = RandomNumberGenerator.GetBytes(length), sealedText = [.. text], tag = new byte[ICipher.Tag];
         using ICipher ours = seals.NewCipher(key), theirs = opens.NewCipher(key);
-        ours.Seal(nonce, sealedText, tag, shown);
-        byte[] changed = [.. sealedText], opened = [.. sealedText];
-        Right(theirs.TryOpen(nonce, opened, tag, shown), $"{length} bytes, opened");
+        ours.Seal(nonce, text, sealedText, tag, shown);
+        byte[] changed = [.. sealedText], opened = new byte[length];
+        Right(theirs.TryOpen(nonce, sealedText, opened, tag, shown), $"{length} bytes, opened");
         Same(text, opened, $"{length} bytes, sealed and opened");
+        ours.Seal(nonce, opened, opened, tag, shown);
+        Same(sealedText, opened, $"{length} bytes, sealed where they lie");
+        Right(theirs.TryOpen(nonce, opened, opened, tag, shown) && opened.AsSpan().SequenceEqual(text), $"{length} bytes, opened where they lie");
         tag[^1] ^= 1;
-        Right(!theirs.TryOpen(nonce, changed, tag, shown), $"{length} bytes, with a wrong tag");
+        Right(!theirs.TryOpen(nonce, changed, changed, tag, shown), $"{length} bytes, with a wrong tag");
     }
 
     private delegate void Fills(ICrypto crypto, Span<byte> into);

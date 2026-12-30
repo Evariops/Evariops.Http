@@ -35,3 +35,22 @@ dotnet run --project bench/Evariops.Http.Crypto.Bench -c Release -- 8 GCM
 - **Connection** is all the cryptography of one over TCP, from the hello of the client to its sessions, for both profiles. There is no network, no parsing and no request in
   it: a server gains less than these rows do.
 - Before anything is measured, each library has to agree with .NET: what one seals the other opens, what was changed is refused, and secrets and signatures are checked.
+
+## The server, by whose cryptography it has
+
+What a call costs says little of what a request does. `Evariops.Http.Server.Bench` compiles the server from its own sources, as they are, with types named `AesGcm`, `HKDF` or
+`MLKem` that C# finds before those of .NET. The same server runs so with any of the three, chosen as it starts, and is asked over the loopback:
+
+```sh
+dotnet run --project bench/Evariops.Http.Server.Bench -c Release              # some minutes
+dotnet run --project bench/Evariops.Http.Server.Bench -c Release -- "64 KiB"  # one row
+```
+
+It is for Linux, with four cores or more, and wants the library of above.
+
+- The server has one core, that its clients keep busy, and nothing else is put there. What is told is **for how long a request keeps that core busy**, the network of the kernel included, which is
+  not in what a process is said to take.
+- **OpenSSL, directly** has the records and the secrets so. Signatures and exchanges of keys are .NET's there, for OpenSSL is slow at these by itself.
+- .NET goes on compiling for seconds. A row is over once five turns of each server are within 3% of each other; a question mark says that they never were: something else runs on the
+  machine, or, for the strict profile, ML-DSA tries again as often as chance has it.
+- HTTP/3 is asked by the QUIC of OpenSSL, in the tests of this repository, which does not keep the server busy: how many it answers in a second is the client's measure, and not the server's.

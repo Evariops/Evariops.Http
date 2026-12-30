@@ -1,8 +1,8 @@
+namespace Evariops.Http.Crypto.Bench;
+
 using System.Security.Cryptography;
 using Evariops.Http.AwsLc;
 using Aws = Evariops.Http.AwsLc.AwsLc;
-
-namespace Evariops.Http.Crypto.Bench;
 
 /// <summary>AWS-LC, by <c>bench/Evariops.Http.AwsLc</c>.</summary>
 internal sealed class AwsLcCrypto : IHandshakeCrypto
@@ -22,7 +22,13 @@ internal sealed class AwsLcCrypto : IHandshakeCrypto
     public void Encapsulate(MLKemAlgorithm algorithm, ReadOnlySpan<byte> key, Span<byte> ciphertext, Span<byte> secret) =>
         Aws.Encapsulate(algorithm == MLKemAlgorithm.MLKem768 ? KemAlgorithm.MlKem768 : KemAlgorithm.MlKem1024, key, ciphertext, secret);
 
-    public void AgreeX25519(ReadOnlySpan<byte> theirs, Span<byte> ours, Span<byte> secret) => Aws.AgreeX25519(theirs, ours, secret);
+    public void AgreeX25519(ReadOnlySpan<byte> theirs, Span<byte> ours, Span<byte> secret)
+    {
+        Span<byte> key = stackalloc byte[32];
+        Aws.MakeX25519(ours, key);
+        Aws.AgreeX25519(key, theirs, secret);
+        CryptographicOperations.ZeroMemory(key);
+    }
 
     public ISigner NewSigner(Identity identity) => new Signer(identity);
 
@@ -34,9 +40,9 @@ internal sealed class AwsLcCrypto : IHandshakeCrypto
     {
         private readonly AwsLcAesGcm _cipher = new(key);
 
-        public void Seal(ReadOnlySpan<byte> nonce, Span<byte> text, Span<byte> tag, ReadOnlySpan<byte> shown) => _cipher.Seal(nonce, text, tag, shown);
+        public void Seal(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, Span<byte> tag, ReadOnlySpan<byte> shown) => _cipher.Seal(nonce, text, into, tag, shown);
 
-        public bool TryOpen(ReadOnlySpan<byte> nonce, Span<byte> text, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown) => _cipher.TryOpen(nonce, text, tag, shown);
+        public bool TryOpen(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown) => _cipher.TryOpen(nonce, text, into, tag, shown);
 
         public void Dispose() => _cipher.Dispose();
     }

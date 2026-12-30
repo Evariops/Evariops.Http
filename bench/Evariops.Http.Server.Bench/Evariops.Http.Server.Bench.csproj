@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The server itself, whose cryptography is chosen as it starts: from its own sources, that are as they are. What they name AesGcm, HKDF or MLKem is here what
+    Shims.cs has by that name in Evariops.Http, which C# finds before what System.Security.Cryptography has.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../../src/Evariops.Http/**/*.cs" Exclude="../../src/Evariops.Http/obj/**;../../src/Evariops.Http/bin/**" LinkBase="Server" />
+    <Compile Include="../../src/Evariops.Http.Quic/**/*.cs" Exclude="../../src/Evariops.Http.Quic/obj/**;../../src/Evariops.Http.Quic/bin/**" LinkBase="Quic" />
+    <Compile Include="../Evariops.Http.Crypto.Bench/*Crypto.cs" LinkBase="Crypto" />
+    <!-- A client of HTTP/3 that is not ours -->
+    <Compile Include="../../tests/Evariops.Http.Tests/Quic/OpenSslQuic.cs" LinkBase="Client" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(RingsSource)/src/Evariops.IO.Rings.Transport/Evariops.IO.Rings.Transport.csproj" />
+    <ProjectReference Include="../Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
+    <PackageReference Include="ManagedCompressions.Brotli" />
+    <PackageReference Include="ManagedCompressions.Zlib" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+</Project>

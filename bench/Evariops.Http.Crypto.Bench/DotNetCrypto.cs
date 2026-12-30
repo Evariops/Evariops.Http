@@ -1,7 +1,7 @@
+namespace Evariops.Http.Crypto.Bench;
+
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-
-namespace Evariops.Http.Crypto.Bench;
 
 /// <summary>What the server has: <c>System.Security.Cryptography</c>, by the same calls as in <c>src/</c>. On Linux, it is OpenSSL.</summary>
 internal sealed class DotNetCrypto : IHandshakeCrypto
@@ -41,13 +41,13 @@ internal sealed class DotNetCrypto : IHandshakeCrypto
     {
         private readonly AesGcm _cipher = new(key, ICipher.Tag);
 
-        public void Seal(ReadOnlySpan<byte> nonce, Span<byte> text, Span<byte> tag, ReadOnlySpan<byte> shown) => _cipher.Encrypt(nonce, text, text, tag, shown);
+        public void Seal(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, Span<byte> tag, ReadOnlySpan<byte> shown) => _cipher.Encrypt(nonce, text, into, tag, shown);
 
-        public bool TryOpen(ReadOnlySpan<byte> nonce, Span<byte> text, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown)
+        public bool TryOpen(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> shown)
         {
             try
             {
-                _cipher.Decrypt(nonce, text, tag, text, shown);
+                _cipher.Decrypt(nonce, text, tag, into, shown);
                 return true;
             }
             catch (AuthenticationTagMismatchException)

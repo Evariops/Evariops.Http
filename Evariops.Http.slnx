@@ -11,6 +11,7 @@
   <Folder Name="/bench/">
     <Project Path="bench/Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
     <Project Path="bench/Evariops.Http.Crypto.Bench/Evariops.Http.Crypto.Bench.csproj" />
+    <Project Path="bench/Evariops.Http.Server.Bench/Evariops.Http.Server.Bench.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/WebServer/WebServer.csproj" />

@@ -6,7 +6,7 @@ using Evariops.Http.Crypto.Bench;
 // What the cryptography of a connection costs, by the library that the server has and by AWS-LC:
 //   dotnet run --project bench/Evariops.Http.Crypto.Bench -c Release -- [threads] [what the names of the rows hold]
 int threads = args.Length > 0 && int.TryParse(args[0], out int asked) ? asked : Math.Max(Environment.ProcessorCount / 2, 1);
-string only = args.LastOrDefault(static a => !int.TryParse(a, out _)) ?? "";
+string only = args.Length > 1 ? args[1] : args.FirstOrDefault(static a => !int.TryParse(a, out _)) ?? "";
 if (!AwsLc.IsThere)
 {
     Console.Error.WriteLine("AWS-LC is not there. To make it, with git, CMake and a C compiler:\n  dotnet build bench/Evariops.Http.AwsLc -t:BuildAwsLc");
@@ -111,18 +111,17 @@ static Action Seal(ICrypto crypto, int length)
 {
     ICipher cipher = crypto.NewCipher(new byte[ICipher.KeyLength]);
     byte[] nonce = new byte[ICipher.Nonce], text = new byte[length], tag = new byte[ICipher.Tag], shown = new byte[5];
-    return () => cipher.Seal(nonce, text, tag, shown);
+    return () => cipher.Seal(nonce, text, text, tag, shown);
 }
 
 static Action Open(ICrypto crypto, int length)
 {
     ICipher cipher = crypto.NewCipher(new byte[ICipher.KeyLength]);
     byte[] nonce = new byte[ICipher.Nonce], kept = new byte[length], text = new byte[length], tag = new byte[ICipher.Tag], shown = new byte[5];
-    cipher.Seal(nonce, kept, tag, shown);
+    cipher.Seal(nonce, kept, kept, tag, shown);
     return () =>
     {
-        kept.CopyTo(text, 0);
-        if (!cipher.TryOpen(nonce, text, tag, shown))
+        if (!cipher.TryOpen(nonce, kept, text, tag, shown))
             throw new CryptographicException("It does not open what it sealed.");
     };
 }
