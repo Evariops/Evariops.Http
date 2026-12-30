@@ -32,6 +32,23 @@ internal sealed class Http2Connection
 
     private static ReadOnlySpan<byte> Preface => "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"u8;
 
+    /// <summary>
+    /// Whether a client speaks HTTP/2, by the first bytes that it sends (RFC 9113, 3.3 and 3.4): they were chosen to be no request of HTTP/1.1. Null while they may still become that.
+    /// </summary>
+    public static bool? IsSpokenBy(in ReadOnlySequence<byte> first)
+    {
+        scoped ReadOnlySpan<byte> came = first.FirstSpan;
+        Span<byte> whole = stackalloc byte[24];
+        if (came.Length < Preface.Length && !first.IsSingleSegment)
+        {
+            int length = (int)Math.Min(first.Length, Preface.Length);
+            first.Slice(0, length).CopyTo(whole);
+            came = whole[..length];
+        }
+
+        return came.Length >= Preface.Length ? came.StartsWith(Preface) : Preface.StartsWith(came) ? null : false;
+    }
+
     private readonly PipeReader _input;
     private readonly PipeWriter _output;
     private readonly Router _router;

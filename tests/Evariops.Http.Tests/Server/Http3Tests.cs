@@ -181,6 +181,25 @@ public abstract class Http3Tests : IAsyncDisposable
         Assert.Equal(1, _server.ConnectionCount);
     }
 
+    /// <summary>One that has nothing post-quantum, for a server that was told to take it.</summary>
+    [Fact]
+    public async Task An_older_client_is_served_where_it_may_be()
+    {
+        Assert.SkipUnless(_cryptography.Supports(TlsProfile.Compatible), "The cryptography below has not all of the profile.");
+        using var identity = new TestIdentity(TlsProfile.Compatible);
+        _server = NewServer().ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), identity.ToCertificate());
+        _server.Start();
+        foreach (string groups in (string[])["X25519", "X25519MLKEM768"])
+        {
+            OpenSslQuic client = await OpenSslQuic.ConnectAsync(_server.Addresses[0], identity.CertificateFile, groups);
+            lock (_clients)
+                _clients.Add(client);
+            OpenSslQuic.Stream control = await client.OpenAsync(isBidirectional: false);
+            await control.WriteAsync((byte[])[0, .. Frame(Settings)]);
+            await AssertHelloAsync(client);
+        }
+    }
+
     [Fact]
     public async Task Large_bodies_go_both_ways()
     {

@@ -36,6 +36,7 @@ internal sealed class OpenSslClient : IDisposable
     [DllImport(Ssl)] private static extern nint SSL_get1_session(nint ssl);
     [DllImport(Ssl)] private static extern int SSL_set_session(nint ssl, nint session);
     [DllImport(Ssl)] private static extern int SSL_session_reused(nint ssl);
+    [DllImport(Ssl)] private static extern nint SSL_get0_group_name(nint ssl);
     [DllImport(Ssl)] private static extern int SSL_SESSION_is_resumable(nint session);
     [DllImport(Ssl)] private static extern void SSL_SESSION_free(nint session);
     [DllImport(Crypto)] private static extern nint BIO_s_mem();
@@ -93,6 +94,9 @@ internal sealed class OpenSslClient : IDisposable
         if (!isDone)
             throw new InvalidOperationException($"OpenSSL: {LastError()}.");
     }
+
+    /// <summary>The key exchange that it agreed on, as OpenSSL names it.</summary>
+    public string? Group => Marshal.PtrToStringAnsi(SSL_get0_group_name(_ssl));
 
     public string Protocol
     {

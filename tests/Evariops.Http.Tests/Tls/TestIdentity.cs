@@ -24,7 +24,7 @@ internal sealed class TestIdentity : IDisposable
     /// <param name="hosts">What the certificate is of, when it is not <c>localhost</c>.</param>
     public TestIdentity(TlsProfile? profile = null, string? key = null, TimeProvider? clock = null, string[]? hosts = null)
     {
-        (_key, _hosts) = (key ?? (profile == TlsProfile.Web ? "P-384" : "ML-DSA-87"), hosts ?? ["localhost"]);
+        (_key, _hosts) = (key ?? (profile == TlsProfile.Web ? "P-384" : profile == TlsProfile.Compatible ? "RSA-2048" : "ML-DSA-87"), hosts ?? ["localhost"]);
         try
         {
             Replace();
@@ -81,6 +81,13 @@ internal sealed class TestIdentity : IDisposable
             using var key = RSA.Create(3072);
             pem = key.ExportPkcs8PrivateKeyPem();
             return Sign(new CertificateRequest(subject, key, HashAlgorithmName.SHA384, RSASignaturePadding.Pss), hosts);
+        }
+
+        if (of.StartsWith("RSA-", StringComparison.Ordinal)) // as public authorities sign them
+        {
+            using var key = RSA.Create(int.Parse(of.AsSpan(4), System.Globalization.CultureInfo.InvariantCulture));
+            pem = key.ExportPkcs8PrivateKeyPem();
+            return Sign(new CertificateRequest(subject, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), hosts);
         }
 
         using var point = ECDsa.Create(of switch { "P-256" => ECCurve.NamedCurves.nistP256, "P-384" => ECCurve.NamedCurves.nistP384, _ => ECCurve.NamedCurves.nistP521 });

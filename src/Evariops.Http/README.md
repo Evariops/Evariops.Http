@@ -182,8 +182,10 @@ app.Listen("http://localhost:8080");            // this machine alone, by both i
 app.Listen("http://*:8080");                    // whoever reaches it, by IPv4 and IPv6
 app.Listen("http://10.0.0.1");                  // one address, and port 80
 app.Listen("https://*", certificate);           // port 443, see below for the certificate
-app.ListenHttp2("http://localhost:8081");       // HTTP/2 in clear, for clients that speak it from their first byte on, as those of gRPC
+app.ListenHttp2("http://localhost:8081");       // HTTP/2 in clear, and nothing else
 ```
+
+Each serves HTTP/1.1 and HTTP/2. Over TLS a client chooses. In clear it begins to speak the one or the other, as the clients of gRPC do with HTTP/2, and is served so; nobody goes from one to the other on the way.
 
 A name that is not of this machine is refused. Port 0 takes a free one, which `Addresses` tells, but not with `localhost`: it is two addresses. Both methods take an `IPEndPoint` as well.
 
@@ -333,7 +335,7 @@ app.ListenProxyProtocol("http://*:8081"); // for those that carry TCP
 
 ## TLS
 
-TLS 1.3 alone, by two profiles. Each has one algorithm for each thing, and a certificate goes with one:
+TLS 1.3 alone, by two profiles, and a third for what is older (see below). A certificate goes with one:
 
 | | `TlsProfile.Strict`, that of a certificate unless told otherwise | `TlsProfile.Web` |
 |:--|:--|:--|
@@ -355,6 +357,18 @@ give that certificate alone.
 **No browser has the strict profile.** The web one refuses those from before Chrome 131, Firefox 132 and Safari 26, which have no post-quantum key exchange.
 A client that has neither is refused. One that comes back within two hours goes on with its session, with a new key and without the
 certificate, as long as the process is the same. `TlsCryptography.Supports` tells whether a profile can be had here; a server whose profile cannot does not start.
+
+### Older clients, and certificates of RSA
+
+```csharp
+var compatible = new TlsCertificate("rsa.crt", "rsa.key", TlsProfile.Compatible);
+```
+
+`TlsProfile.Compatible` is for clients that have no post-quantum key exchange, as those built on OpenSSL 3.4 or before, and for a certificate of RSA that you are given: of 2048 bits or more, which signs by RSA-PSS. A client
+that has `X25519MLKEM768` gets that, and is asked for its key if it did not send it; the others get `X25519` alone.
+
+**What these others say can be recorded today, and read once there is a quantum computer.** So no certificate is of this profile unless you say so. Beside those of the other two it is for the clients that have neither. TLS 1.3 and
+AES-256-GCM are the same, and P-256 is not taken by this one either. It needs what `Web` does.
 
 ### By whose algorithms
 

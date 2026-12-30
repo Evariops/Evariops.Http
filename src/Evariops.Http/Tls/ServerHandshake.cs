@@ -28,6 +28,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
     ];
 
     private ServerIdentity? _identity;  // that of the first hello, whatever its certificate becomes meanwhile
+    private TlsGroup? _group;           // of its key exchanges, the one with this client
     private readonly PooledBuffer _in = new(), _out = new();
     private HeldShare _share;           // of a message that has not come whole
     private KeySchedule? _keys;
@@ -116,10 +117,11 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
             throw new TlsException(TlsAlert.IllegalParameter, "The second hello is for another host.");
         ServerName = hello.ServerName.ToArray();
         _identity = Choose(hello);
+        _group ??= Best(Profile, hello)!;
         KeySchedule keys = _keys ??= new KeySchedule(offer.Cryptography, TlsProfile.Hash);
         HasEarlyData = hello.HasEarlyData;
         WantsDisguise = !hello.SessionId.IsEmpty;
-        if (!hello.TryFindShare(Profile.Group, out ReadOnlySpan<byte> theirs))
+        if (!hello.TryFindShare(_group.Number, out ReadOnlySpan<byte> theirs))
         {
             if (_start is not null)
                 throw new TlsException(TlsAlert.IllegalParameter, "The second hello has not the key that was asked.");
@@ -148,10 +150,12 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         {
             for (int bySession = 0; bySession < (hello.HasPreSharedKey ? 2 : 1); bySession++)
             {
-                bool isStrict = HasAllOf(TlsProfile.Strict, hello, bySession > 0), isWeb = HasAllOf(TlsProfile.Web, hello, bySession > 0);
-                if (_identity is null && offer.Find(hello.ServerName, isStrict, isWeb) is { } one)
+                uint has = 0;
+                foreach (TlsProfile profile in offer.Profiles)
+                    has |= HasAllOf(profile, hello, bySession > 0) ? profile.Bit : 0;
+                if (_identity is null && offer.Find(hello.ServerName, has) is { } one)
                     return one;
-                if (_identity is not null && (Profile == TlsProfile.Strict ? isStrict : isWeb))
+                if (_identity is not null && (has & Profile.Bit) != 0)
                     return _identity;
             }
         }
@@ -160,16 +164,32 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
     }
 
     private static bool HasAllOf(TlsProfile profile, in ClientHello hello, bool bySession) =>
-        ClientHello.Has(hello.Groups, profile.Group) && (bySession || ClientHello.Has(hello.Schemes, profile.Scheme));
+        Best(profile, hello) is not null && (bySession || ClientHello.Has(hello.Schemes, profile.Scheme));
+
+    /// <summary>The best key exchange of a profile that the client has, whether it sent its key or not.</summary>
+    private static TlsGroup? Best(TlsProfile profile, in ClientHello hello)
+    {
+        foreach (TlsGroup group in profile.Groups)
+        {
+            if (ClientHello.Has(hello.Groups, group.Number))
+                return group;
+        }
+
+        return null;
+    }
 
     /// <summary>What the client lacks, of what the certificates of this endpoint take. Whoever runs the server is told: this is how old browsers end.</summary>
     private TlsException NothingInCommon(in ClientHello hello)
     {
-        bool hasGroup = false;
-        foreach (TlsCertificate one in offer.Certificates)
-            hasGroup |= ClientHello.Has(hello.Groups, one.Profile.Group);
+        bool hasGroup = false, isPostQuantum = true;
+        foreach (TlsProfile profile in offer.Profiles)
+        {
+            hasGroup |= Best(profile, hello) is not null;
+            isPostQuantum &= profile != TlsProfile.Compatible;
+        }
+
         return new(TlsAlert.HandshakeFailure, !ClientHello.Has(hello.Suites, TlsProfile.Suite) ? "The client does not have AES-256-GCM."
-            : !hasGroup ? "The client has no post-quantum key exchange that the server takes."
+            : !hasGroup ? isPostQuantum ? "The client has no post-quantum key exchange that the server takes." : "The client has no key exchange that the server takes."
             : "The client does not take a certificate that is signed as the server's.");
     }
 
@@ -249,7 +269,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
     {
         _start = hello.Start.ToArray();
         _keys!.ShortenHello();
-        WriteHello(hello.SessionId, AsksAgain, [(byte)(Profile.Group >> 8), (byte)Profile.Group]);
+        WriteHello(hello.SessionId, AsksAgain, [(byte)(_group!.Number >> 8), (byte)_group.Number]);
         carrier.Send(TlsLevel.Hello, _out.Written);
         _out.Release();
     }
@@ -257,15 +277,16 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
     private void Answer(in ClientHello hello, ReadOnlySpan<byte> theirs)
     {
         KeySchedule keys = _keys!;
-        Span<byte> random = stackalloc byte[32], share = stackalloc byte[4 + TlsProfile.MostServerShare], shared = stackalloc byte[TlsProfile.MostSharedSecret];
-        share = share[..(4 + Profile.ServerShare)];
-        shared = shared[..Profile.SharedSecret];
+        TlsGroup group = _group!;
+        Span<byte> random = stackalloc byte[32], share = stackalloc byte[4 + TlsGroup.MostServerShare], shared = stackalloc byte[TlsGroup.MostSecret];
+        share = share[..(4 + group.ServerShare)];
+        shared = shared[..group.Secret];
         Span<byte> client = stackalloc byte[keys.Length], server = stackalloc byte[keys.Length];
         try
         {
-            KeyExchange.Answer(offer.Cryptography, Profile, theirs, share[4..], shared);
-            BinaryPrimitives.WriteUInt16BigEndian(share, Profile.Group);
-            BinaryPrimitives.WriteUInt16BigEndian(share[2..], (ushort)Profile.ServerShare);
+            KeyExchange.Answer(offer.Cryptography, group, theirs, share[4..], shared);
+            BinaryPrimitives.WriteUInt16BigEndian(share, group.Number);
+            BinaryPrimitives.WriteUInt16BigEndian(share[2..], (ushort)group.ServerShare);
             RandomNumberGenerator.Fill(random);
             WriteHello(hello.SessionId, random, share);
             carrier.Send(TlsLevel.Hello, _out.Written);

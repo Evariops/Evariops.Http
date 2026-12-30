@@ -19,6 +19,8 @@ internal enum HostMatch
 /// <summary>Who the server is: its certificate with those that vouch for it, as clients are sent them, and the key that signs for it.</summary>
 internal sealed class ServerIdentity : IDisposable
 {
+    private const int LeastRsa = 2048;
+
     private readonly X509Certificate2 _certificate;
     private readonly ConcurrentDictionary<TlsCryptography, TlsSigner> _signers = new(); // one for each that a server has, and they are one or two
 
@@ -60,7 +62,8 @@ internal sealed class ServerIdentity : IDisposable
             if (chain.Count == 0)
                 throw new CryptographicException("The file of the certificate has none.");
             if (!IsOfProfile(chain[0]))
-                throw new NotSupportedException(Profile == TlsProfile.Strict ? "The key of a certificate is of ML-DSA-87, and of nothing else." : "The key of a certificate for browsers is on the curve P-384.");
+                throw new NotSupportedException(Profile == TlsProfile.Strict ? "The key of a certificate is of ML-DSA-87, and of nothing else."
+                    : Profile == TlsProfile.Web ? "The key of a certificate for browsers is on the curve P-384." : $"The key of a certificate for older clients is of RSA, and has {LeastRsa} bits or more.");
             _certificate = X509Certificate2.CreateFromPem(certificates, key);
             Message = Write(chain);
             Hosts = HostsOf(_certificate);
@@ -83,11 +86,17 @@ internal sealed class ServerIdentity : IDisposable
 
     private bool IsOfProfile(X509Certificate2 certificate)
     {
-        const string P384 = "1.3.132.0.34";
+        const string P384 = "1.3.132.0.34", Rsa = "1.2.840.113549.1.1.1"; // one that is for PSS alone has another name, and another scheme
         if (Profile == TlsProfile.Strict)
         {
             using MLDsa? key = PublicKeyOf(certificate);
             return key?.Algorithm == MLDsaAlgorithm.MLDsa87;
+        }
+
+        if (Profile == TlsProfile.Compatible)
+        {
+            using RSA? numbers = certificate.PublicKey.Oid.Value == Rsa ? certificate.GetRSAPublicKey() : null;
+            return numbers?.KeySize >= LeastRsa;
         }
 
         using ECDsa? point = certificate.GetECDsaPublicKey();

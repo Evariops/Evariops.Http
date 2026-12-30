@@ -124,6 +124,19 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
         }
     }
 
+    /// <summary>Behind what it says, a client in clear begins as it would without it.</summary>
+    [Fact]
+    public async Task It_carries_either_version_in_clear()
+    {
+        await using HttpServer server = Start();
+        foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
+        {
+            using var handler = new SocketsHttpHandler { ConnectCallback = async (_, _) => new NetworkStream(await FromAsync(server, Proxy, Line("198.51.100.7:56324")), ownsSocket: true) };
+            using var client = new HttpClient(handler) { DefaultRequestVersion = version, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact };
+            Assert.Equal("[198.51.100.7:56324 http]", await client.GetStringAsync("http://localhost/", Cancelled));
+        }
+    }
+
     /// <summary>A proxy that carries TCP does not see the requests: what a client says of itself there is not to be believed, whoever carried it.</summary>
     [Fact]
     public async Task A_client_cannot_say_that_it_is_another()
@@ -247,7 +260,7 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
     public async Task The_log_says_where_it_is_spoken()
     {
         await using HttpServer server = Start();
-        Assert.Equal(["HTTP/1.1, PROXY protocol", "HTTP/1.1"], _book.Lines.Where(static l => l.Of.ContainsKey("Protocols")).Select(static l => (string)l.Of["Protocols"]!));
+        Assert.Equal(["HTTP/1.1, HTTP/2, PROXY protocol", "HTTP/1.1, HTTP/2"], _book.Lines.Where(static l => l.Of.ContainsKey("Protocols")).Select(static l => (string)l.Of["Protocols"]!));
     }
 
     /// <summary>HTTP/3 does not come over TCP: it is beside the endpoints that clients reach themselves, and there alone.</summary>

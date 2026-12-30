@@ -6,7 +6,7 @@ namespace Evariops.Http.Tls;
 
 /// <summary>
 /// A certificate of an endpoint, and what its connections agree on with it: TLS 1.3, by the algorithms of a profile, and the versions of HTTP above it. An endpoint may have
-/// several, of either profile and of any hosts.
+/// several, of any profiles and of any hosts.
 /// </summary>
 /// <remarks>
 /// It is renewed without a restart: a server follows the files, and takes what they have become once they have been left alone for some seconds. Connections that are open are not

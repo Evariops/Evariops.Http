@@ -9,7 +9,7 @@ internal sealed class DotNetCryptography : TlsCryptography
 {
     public override bool Supports(TlsProfile profile) => MLKem.IsSupported && (profile == TlsProfile.Strict ? MLDsa.IsSupported : HasX25519);
 
-    internal override string Lacks => "The cryptography of .NET lacks what a profile of TLS takes: ML-KEM and ML-DSA come with OpenSSL 3.5, and X25519, for browsers, with .NET 11.";
+    internal override string Lacks => "The cryptography of .NET lacks what a profile of TLS takes: ML-KEM and ML-DSA come with OpenSSL 3.5, and X25519, for all but the strict one, with .NET 11.";
 
     internal override TlsCipher NewCipher(ReadOnlySpan<byte> key) => new Cipher(key);
 
@@ -152,7 +152,7 @@ internal sealed class DotNetCryptography : TlsCryptography
         private readonly ConcurrentBag<IDisposable> _keys = []; // the same key, for one connection at a time each
 
 #pragma warning disable SYSLIB5006 // it was experimental in .NET 10, and is not in .NET 11
-        private IDisposable NewKey() => profile == TlsProfile.Strict ? certificate.GetMLDsaPrivateKey()! : certificate.GetECDsaPrivateKey()!;
+        private IDisposable NewKey() => profile == TlsProfile.Strict ? certificate.GetMLDsaPrivateKey()! : profile == TlsProfile.Web ? certificate.GetECDsaPrivateKey()! : certificate.GetRSAPrivateKey()!;
 #pragma warning restore SYSLIB5006
 
         public override int Sign(ReadOnlySpan<byte> content, Span<byte> into)
@@ -165,7 +165,8 @@ internal sealed class DotNetCryptography : TlsCryptography
                 length = lattice.Algorithm.SignatureSizeInBytes;
                 lattice.SignData(content, into[..length]);
             }
-            else if (!((ECDsa)key).TrySignData(content, into, HashAlgorithmName.SHA384, DSASignatureFormat.Rfc3279DerSequence, out length))
+            else if (!(key is RSA numbers ? numbers.TrySignData(content, into, HashAlgorithmName.SHA256, RSASignaturePadding.Pss, out length)
+                : ((ECDsa)key).TrySignData(content, into, HashAlgorithmName.SHA384, DSASignatureFormat.Rfc3279DerSequence, out length)))
             {
                 throw new CryptographicException("The certificate cannot sign.");
             }

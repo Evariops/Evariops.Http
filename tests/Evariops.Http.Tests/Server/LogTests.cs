@@ -42,7 +42,7 @@ public abstract class LogTests
         string profiles = UnderTest.Cryptography.Supports(TlsProfile.Web) ? "strict and web" : "strict";
         Assert.Equal(
         [
-            $"Listening at http://{server.Addresses[0]} (HTTP/1.1)",
+            $"Listening at http://{server.Addresses[0]} (HTTP/1.1, HTTP/2)",
             $"Listening at http://{server.Addresses[1]} (HTTP/2)",
             $"Listening at https://{server.Addresses[2]} (HTTP/1.1, HTTP/2, TLS {profiles})",
             $"Listening at https://{server.Addresses[3]} (HTTP/3, TLS {profiles})",

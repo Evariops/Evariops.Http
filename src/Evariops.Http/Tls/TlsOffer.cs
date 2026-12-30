@@ -3,8 +3,8 @@ using System.Text;
 namespace Evariops.Http.Tls;
 
 /// <summary>
-/// What the clients of an endpoint may agree on: who the server is, by certificates of its hosts and of its profiles, and the protocols above, the best first. A client that has
-/// the strict profile gets that one, whatever else it has, unless its host has the other alone: that is for those that do not.
+/// What the clients of an endpoint may agree on: who the server is, by certificates of its hosts and of its profiles, and the protocols above, the best first. A client
+/// gets the best profile that it has (<see cref="TlsProfile"/>), whatever it would rather have, unless its host has another alone.
 /// </summary>
 internal sealed class TlsOffer
 {
@@ -14,12 +14,16 @@ internal sealed class TlsOffer
     public TlsOffer(TlsCertificate[] certificates, byte[][] protocols, TlsCryptography? cryptography = null)
     {
         Cryptography = cryptography ?? TlsCryptography.DotNet;
-        Certificates = [.. certificates.OrderByDescending(static c => c.Profile == TlsProfile.Strict)];
+        Certificates = [.. certificates.OrderBy(static c => c.Profile.Rank)];
+        Profiles = [.. Certificates.Select(static c => c.Profile).Distinct()];
         Protocols = protocols;
     }
 
-    /// <summary>The strict ones first, and then as they were given.</summary>
+    /// <summary>Those of the best profile first, and then as they were given.</summary>
     public TlsCertificate[] Certificates { get; }
+
+    /// <summary>Those that the certificates are of, the best first.</summary>
+    public TlsProfile[] Profiles { get; }
 
     public byte[][] Protocols { get; }
 
@@ -63,24 +67,23 @@ internal sealed class TlsOffer
     }
 
     /// <summary>
-    /// Who the server is for a client. A certificate of its host goes before any other, and then a strict one before one for browsers, and then one that names the host before one that has a star for it.
+    /// Who the server is for a client. A certificate of its host goes before any other, and then one of a better profile, and then one that names the host before one that has a star for it.
     /// When none is of the host, or the client names none, it gets the first: whether that will do is the client's to say.
     /// </summary>
     /// <param name="host">The host that the client asks for, or nothing.</param>
-    /// <param name="isStrict">Whether the client has all of the strict profile.</param>
-    /// <param name="isWeb">Whether it has all of the other.</param>
+    /// <param name="has">The profiles that the client has all of (<see cref="TlsProfile.Bit"/>).</param>
     /// <returns>Null when the server has nothing for its profiles.</returns>
-    public ServerIdentity? Find(ReadOnlySpan<byte> host, bool isStrict, bool isWeb)
+    public ServerIdentity? Find(ReadOnlySpan<byte> host, uint has)
     {
         ServerIdentity? best = null;
         HostMatch match = HostMatch.None;
         foreach (TlsCertificate certificate in Certificates)
         {
             ServerIdentity one = certificate.Identity;
-            if (!(one.Profile == TlsProfile.Strict ? isStrict : isWeb))
+            if ((has & one.Profile.Bit) == 0)
                 continue;
             if (match != HostMatch.None && one.Profile != best!.Profile)
-                break; // the strict ones come first
+                break; // the best come first
             HostMatch its = one.Matches(host);
             if (best is null || its > match)
                 (best, match) = (one, its);

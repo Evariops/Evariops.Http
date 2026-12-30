@@ -90,7 +90,8 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
 
     void IRoutes.Add(Verb verb, string path, Handler handler) => ((IRoutes)_router).Add(verb, path, handler);
 
-    /// <summary>Adds an endpoint of HTTP/1.1 in clear, or of TLS, by its URL.</summary>
+    /// <summary>Adds an endpoint of HTTP/1.1 and HTTP/2, in clear or over TLS, by its URL.</summary>
+    /// <remarks>In clear, a client that speaks HTTP/2 does so from its first byte on, as those of gRPC do, and is served so. No client goes from one to the other on the way.</remarks>
     /// <param name="url">
     /// Where to listen: <c>http://localhost:8080</c>, for this machine alone; <c>http://*:8080</c>, for all that reach it; or one of its addresses, <c>http://10.0.0.1:8080</c>, <c>http://[::1]:8080</c>. Without a port,
     /// it is 80, or 443 for <c>https://</c>.
@@ -152,11 +153,11 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             throw new InvalidOperationException("The proxies that speak the PROXY protocol are to be named (HttpServerOptions.TrustedProxies): any client could name another address than its own.");
     }
 
-    /// <summary>Adds an endpoint of HTTP/1.1 in clear, or of TLS, over which each client chooses among the versions that this offers.</summary>
+    /// <summary>Adds an endpoint of HTTP/1.1 and HTTP/2, in clear, where a client begins to speak the one or the other, or over TLS, where it chooses among the versions that this offers.</summary>
     /// <param name="address">Where to listen. Port 0 takes a free one, that <see cref="Addresses"/> tells. IPv6's "any" address takes IPv4 too.</param>
     /// <param name="tls">
-    /// For TLS, a certificate, whose profile clients are to have (<see cref="TlsProfile"/>); or several, of either profile and of any hosts. A client gets one of the host that it asks for, and of those the strict one
-    /// if it has that profile. The first of a profile is for the clients that name no host, or one that no certificate is of. The server renews them as their files change (<see cref="TlsCertificate"/>). None: in clear.
+    /// For TLS, a certificate, whose profile clients are to have (<see cref="TlsProfile"/>); or several, of any profiles and of any hosts. A client gets one of the host that it asks for, and of those that of the best
+    /// profile that it has. The first of a profile is for the clients that name no host, or one that no certificate is of. The server renews them as their files change (<see cref="TlsCertificate"/>). None: in clear.
     /// </param>
     /// <returns>This server.</returns>
     /// <exception cref="ArgumentException">No client would get one of the certificates, for those before it are of all its hosts, or they do not offer the same versions of HTTP.</exception>
@@ -166,7 +167,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         return Add(new Endpoint(address, tls.Length == 0 ? null : TlsOffer.Of(tls, _options.Cryptography), isHttp2: false));
     }
 
-    /// <summary>Adds an endpoint of HTTP/2 in clear, for clients that speak it from their first byte on.</summary>
+    /// <summary>Adds an endpoint of HTTP/2 in clear, and of nothing else: that of <see cref="Listen(IPEndPoint, TlsCertificate[])"/> has HTTP/1.1 too.</summary>
     /// <param name="address">Where to listen.</param>
     /// <returns>This server.</returns>
     public HttpServer ListenHttp2(IPEndPoint address) => Add(new Endpoint(address, null, isHttp2: true));
@@ -291,9 +292,9 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             _journal.HasNoRings();
         foreach ((ServerListener listener, Endpoint endpoint) in _listeners)
         {
-            string protocols = endpoint.Tls is not { } tls ? endpoint.IsHttp2 ? "HTTP/2" : "HTTP/1.1"
+            string protocols = endpoint.Tls is not { } tls ? endpoint.IsHttp2 ? "HTTP/2" : "HTTP/1.1, HTTP/2"
                 : string.Join(", ", tls.Protocols.Reverse().Select(static p => p.AsSpan().SequenceEqual("h2"u8) ? "HTTP/2" : p.AsSpan().SequenceEqual("h3"u8) ? "HTTP/3" : "HTTP/1.1"))
-                    + ", TLS " + string.Join(" and ", tls.Certificates.Select(static c => c.Profile == TlsProfile.Strict ? "strict" : "web").Distinct());
+                    + ", TLS " + string.Join(" and ", tls.Profiles.Select(static p => p.Name));
             _journal.Listening($"{(endpoint.Tls is null ? "http" : "https")}://{listener.Address}", endpoint.IsProxied ? protocols + ", PROXY protocol" : protocols);
         }
 

@@ -19,11 +19,11 @@ server slower than it was is not taken.
 | Part | State |
 |:--|:--|
 | HTTP/1.1: strict parsing, chunks, pipelining, `100-continue`; HTTP/1.0 clients | there |
-| HTTP/2, over TLS and in clear, flow control both ways, limits against floods | there |
+| HTTP/2, over TLS and in clear, flow control both ways, limits against floods | there. In clear, one port serves it and HTTP/1.1: the first 24 bytes of a client tell (RFC 9113, 3.3). `Upgrade: h2c`, which that RFC gave up, is not taken |
 | HTTP/3, over a QUIC of our own | there, in a library beside the server (`Evariops.Http.Quic`); its table of headers is not used, and its speed was not looked at yet |
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
-| TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no early data (0-RTT), by choice |
+| TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers, and by a third for older clients, for who asks for it (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method, with parameters | there: the most precise route serves, whatever their order and their number. No constraint on a parameter, nor two in a segment. A path is one however its client writes it (RFC 3986, 6.2.2): needless escapes and segments of dots are gone before a route is looked for, and an escaped slash ends no segment. Empty segments stay, and a proxy in front may see that otherwise |
 | Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them, or sent from the system's cache without being read; no index of a directory. Each has the type that the end of its name says, for what browsers and players know (`FileTypes`); another is `application/octet-stream`, and an application cannot add to them yet |
 | Files that a client has already, wholly or in part: `ETag`, `Last-Modified`, the five conditions of RFC 9110 and `Range` | there (see below), one part at a time: who asks for several gets the whole file, as from ASP.NET Core |
@@ -53,7 +53,7 @@ server slower than it was is not taken.
 
 ## What production needs, and is missing
 
-- **Behind proxies**: the PROXY protocol is for HTTP/1.1, and for what a client chooses over TLS; not for HTTP/2 in clear, nor for HTTP/3. What a proxy tells beside the address of the client, as its certificate, goes no further.
+- **Behind proxies**: the PROXY protocol is not read over UDP, before HTTP/3. What a proxy tells beside the address of the client, as its certificate, goes no further.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
 - **OpenAPI**: nothing describes the routes. The generator sees what their handlers take and return, and most statuses by the `Reply` that they make; attributes could say the rest.
 - **WebSockets**: no subprotocol.
@@ -130,7 +130,7 @@ secrets, and is made to serve QUIC (RFC 9001) as well as TCP. QUIC needs those s
 The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later, or those of AWS-LC (`TlsCryptography`). Whose they are is told to a server, and each of its connections has them of one: the
 handshake, the records and the packets know neither.
 
-There are two profiles, each with one of each algorithm. A certificate goes with one, and an endpoint has certificates of one of them, or of both. With both for a host, **a
+There are two profiles, each with one of each algorithm, and a third that is not taken unless it is asked for (`TlsProfile.Compatible`, below). A certificate goes with one, and an endpoint has certificates of any of them. With both for a host, **a
 client that has all of strict gets strict**, whatever it would rather have, and asked for its key if it did not send it; one that has all of web gets web; and one that has
 some of each gets nothing.
 
@@ -142,10 +142,14 @@ some of each gets nothing.
 | Records | AES-256-GCM | AES-256-GCM |
 | .NET | 10 or later | 11, the first to have X25519; 10 with AWS-LC |
 
+**Compatible** takes what these two refuse, and is there for who has no choice: a certificate of RSA, of 2048 bits or more, that signs by `rsa_pss_rsae_sha256`, and clients that have X25519 and nothing post-quantum, as
+those of OpenSSL before 3.5. The key exchange is `X25519MLKEM768` with who has it, whatever it would rather have, and X25519 with the others. What these say can be recorded, and read by a quantum computer later: that is what
+the other two profiles are to prevent, and why none of this is on by itself. Beside them on an endpoint, it is for the clients that have neither. P-256, AES-128 and the versions before TLS 1.3 are refused by it too.
+
 **Strict** is the CNSA 2.0 profile of the NSA: what is asymmetric in it is post-quantum, and nothing else is taken. `MLKEM1024` is the one size of ML-KEM by itself that
 BoringSSL, NSS, Go, OpenSSL, AWS-LC, s2n, rustls and GnuTLS all have. **Web** makes two exceptions, no more: X25519 beside ML-KEM and never by itself, and a
-certificate of P-384, for want of post-quantum ones that a browser would trust. P-256 and RSA are taken by neither.
-RFC 9846 would have a server take AES-128-GCM, P-256 and RSA as well, unless a profile says otherwise (9.1): these two do.
+certificate of P-384, for want of post-quantum ones that a browser would trust. P-256 is taken by none of the three, and RSA by the last alone.
+RFC 9846 would have a server take AES-128-GCM, P-256 and RSA as well, unless a profile says otherwise (9.1): each of these does.
 
 What follows, in December 2026:
 

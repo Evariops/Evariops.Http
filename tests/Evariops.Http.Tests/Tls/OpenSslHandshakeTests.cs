@@ -11,8 +11,12 @@ public sealed class WebOpenSslHandshakeTests() : WebHandshakeTests(isAwsLc: fals
 
 public sealed class WebAwsLcHandshakeTests() : WebHandshakeTests(isAwsLc: true);
 
+public sealed class CompatibleOpenSslHandshakeTests() : CompatibleHandshakeTests(isAwsLc: false);
+
+public sealed class CompatibleAwsLcHandshakeTests() : CompatibleHandshakeTests(isAwsLc: true);
+
 /// <summary>What a server has unless it is told otherwise: post-quantum, and nothing else.</summary>
-public abstract class StrictHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(isStrict: true, isAwsLc)
+public abstract class StrictHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(TlsProfile.Strict, "MLKEM1024", isAwsLc)
 {
     /// <summary>
     /// The key that it begins with is of a group that the server does not take: it is asked for one that is. The browsers that have ML-KEM by itself do so, once
@@ -43,7 +47,7 @@ public abstract class StrictHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests
 }
 
 /// <summary>What a server has for browsers, when it is told so.</summary>
-public abstract class WebHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(isStrict: false, isAwsLc)
+public abstract class WebHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(TlsProfile.Web, "X25519MLKEM768", isAwsLc)
 {
     /// <summary>What Chrome, Firefox and Safari begin with, as they are installed; and one that has the group, and begins with another key.</summary>
     [Theory]
@@ -70,21 +74,78 @@ public abstract class WebHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(is
     public void Another_certificate_is_not_taken(string key) => Assert.Throws<NotSupportedException>(() => new TestIdentity(TlsProfile.Web, key));
 }
 
+/// <summary>What a server has for what is older, when it is told so, with a certificate of RSA.</summary>
+public abstract class CompatibleHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(TlsProfile.Compatible, "X25519", isAwsLc)
+{
+    /// <summary>What OpenSSL 3.0 to 3.4 begins with, and one that begins with a group that is not taken; then who has what is post-quantum: it gets that, though it has to be asked for the key.</summary>
+    [Theory]
+    [InlineData("X25519:P-256:X448:P-521:P-384", 1, "X25519")]
+    [InlineData("P-256:X25519", 2, "X25519")]
+    [InlineData("*X25519MLKEM768:*X25519:P-256:P-384", 1, "X25519MLKEM768")]
+    [InlineData("*X25519:*X25519MLKEM768", 1, "X25519MLKEM768")]
+    [InlineData("X25519:X25519MLKEM768", 2, "X25519MLKEM768")]
+    public Task A_client_gets_the_best_that_it_has(string groups, int hellos, string group) =>
+        AgreesAsync(groups, hellos, "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256", "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256", group);
+
+    /// <summary>The keys that public authorities sign, by either key exchange; and a client that comes back is not shown the certificate again.</summary>
+    [Theory]
+    [InlineData("RSA-2048")]
+    [InlineData("RSA-3072")]
+    [InlineData("RSA-4096")]
+    public async Task A_key_has_2048_bits_or_more(string key)
+    {
+        using var identity = new TestIdentity(TlsProfile.Compatible, key);
+        foreach (string group in (string[])["X25519", "X25519MLKEM768"])
+        {
+            using var first = new OpenSslClient(identity.CertificateFile, group, schemes: "rsa_pss_rsae_sha256");
+            await AgreeAsync(first, identity: identity.Server);
+            Assert.Equal((group, false), (first.Group?.Replace("x25519", "X25519", StringComparison.Ordinal), first.IsResumed));
+            using var again = new OpenSslClient(identity.CertificateFile, group, schemes: "rsa_pss_rsae_sha256");
+            again.Resume(first);
+            await AgreeAsync(again, identity: identity.Server);
+            Assert.True(again.IsResumed);
+        }
+
+        Assert.True(identity.Server.Identity.IsSignedBy(Cryptography));
+    }
+
+    /// <summary>It goes that far, and no further.</summary>
+    [Theory]
+    [InlineData("P-256:P-384:P-521:X448", null, null)]
+    [InlineData("MLKEM1024:MLKEM768:SecP256r1MLKEM768", null, null)]
+    [InlineData("X25519", "ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pss_pss_sha256:mldsa87", null)]
+    [InlineData("X25519", null, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")]
+    public Task A_client_without_the_profile_is_refused(string groups, string? schemes, string? suites) => RefusesAsync(groups, schemes, suites);
+
+    [Theory]
+    [InlineData("RSA-1024")]
+    [InlineData("P-256")]
+    [InlineData("P-384")]
+    [InlineData("ML-DSA-87")]
+    public void Another_certificate_is_not_taken(string key) => Assert.Throws<NotSupportedException>(() => new TestIdentity(TlsProfile.Compatible, key));
+}
+
 /// <summary>Handshakes with a client that is not ours, which checks the certificate, the signature and all that was said.</summary>
 public abstract class OpenSslHandshakeTests : IDisposable
 {
     private readonly TlsCryptography _cryptography;
+
+    /// <summary>By whose algorithms the server has its TLS.</summary>
+    private protected TlsCryptography Cryptography => _cryptography;
+
     private readonly TestIdentity _identity;
     private readonly string _group;
 
-    protected OpenSslHandshakeTests(bool isStrict, bool isAwsLc)
+    /// <param name="profile">That of the server.</param>
+    /// <param name="group">The one key exchange of a client that has all of it.</param>
+    /// <param name="isAwsLc">By whose algorithms the server has it.</param>
+    protected OpenSslHandshakeTests(TlsProfile profile, string group, bool isAwsLc)
     {
         _cryptography = isAwsLc ? UnderTest.AwsLc : UnderTest.Cryptography;
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
         Assert.SkipUnless(_cryptography.Supports(profile), "The cryptography below has not all of the profile.");
-        _identity = new TestIdentity(isStrict ? null : profile);
+        _identity = new TestIdentity(profile == TlsProfile.Strict ? null : profile);
         Assert.Same(profile, _identity.Server.Profile);
-        _group = isStrict ? "MLKEM1024" : "X25519MLKEM768";
+        _group = group;
     }
 
     public void Dispose()
@@ -93,10 +154,11 @@ public abstract class OpenSslHandshakeTests : IDisposable
         _identity?.Dispose();
     }
 
-    protected async Task AgreesAsync(string groups, int hellos, string? schemes = null, string? suites = null)
+    protected async Task AgreesAsync(string groups, int hellos, string? schemes = null, string? suites = null, string? group = null)
     {
         using var client = new OpenSslClient(_identity.CertificateFile, groups, suites ?? "TLS_AES_256_GCM_SHA384", schemes: schemes);
         Assert.Equal(hellos, (await AgreeAsync(client)).Hellos);
+        Assert.Equal(group ?? _group, client.Group, ignoreCase: true);
     }
 
     protected async Task RefusesAsync(string groups, string? schemes, string? suites)
@@ -116,7 +178,7 @@ public abstract class OpenSslHandshakeTests : IDisposable
     /// Bytes go from one to the other until both are done, so many at a time from the client; then each says something under the keys that they agreed on. Gives the
     /// hellos of the server too: 2, when it asked for another.
     /// </summary>
-    private async Task<(TlsEcho Server, int Hellos)> AgreeAsync(OpenSslClient client, string[]? protocols = null, int piece = int.MaxValue, long mostRecords = RecordKeys.MostRecords, TlsCertificate? identity = null)
+    private protected async Task<(TlsEcho Server, int Hellos)> AgreeAsync(OpenSslClient client, string[]? protocols = null, int piece = int.MaxValue, long mostRecords = RecordKeys.MostRecords, TlsCertificate? identity = null)
     {
         var server = new TlsEcho(identity ?? _identity.Server, protocols, mostRecords, _cryptography);
         int hellos = 0;

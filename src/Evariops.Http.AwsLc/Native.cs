@@ -9,6 +9,7 @@ internal static unsafe partial class Native
     public const string Library = "awslc"; // libawslc.so: libcrypto is also what OpenSSL is called
 
     public const int MlKem768 = 989, MlKem1024 = 990; // nid.h
+    public const int Pss = 6, AsLongAsDigest = -1;    // rsa.h: RSA_PKCS1_PSS_PADDING, RSA_PSS_SALTLEN_DIGEST
 
     /// <summary>CBS, of bytestring.h: bytes to be read.</summary>
     [StructLayout(LayoutKind.Sequential)]
@@ -54,7 +55,9 @@ internal static unsafe partial class Native
     [LibraryImport(Library)] public static partial KeyContextHandle EVP_PKEY_CTX_new(KeyHandle key, nint engine);
     [LibraryImport(Library)] public static partial void EVP_PKEY_CTX_free(nint context);
     [LibraryImport(Library)] public static partial int EVP_PKEY_encapsulate(KeyContextHandle context, byte* ciphertext, ref nuint ciphertextLength, byte* secret, ref nuint secretLength);
-    [LibraryImport(Library)] public static partial int EVP_DigestSignInit(DigestHandle context, nint keyContext, nint digest, nint engine, KeyHandle key);
+    [LibraryImport(Library)] public static partial int EVP_DigestSignInit(DigestHandle context, out nint keyContext, nint digest, nint engine, KeyHandle key); // that context goes with the other
+    [LibraryImport(Library)] public static partial int EVP_PKEY_CTX_set_rsa_padding(nint keyContext, int padding);
+    [LibraryImport(Library)] public static partial int EVP_PKEY_CTX_set_rsa_pss_saltlen(nint keyContext, int length);
     [LibraryImport(Library)] public static partial int EVP_DigestSign(DigestHandle context, byte* signature, ref nuint signatureLength, byte* bytes, nuint length);
 }
 

@@ -226,6 +226,7 @@ static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, System.Deleg
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Delegate! handler) -> T
+static Evariops.Http.Tls.TlsProfile.Compatible.get -> Evariops.Http.Tls.TlsProfile!
 static Evariops.Http.Tls.TlsProfile.Strict.get -> Evariops.Http.Tls.TlsProfile!
 static Evariops.Http.Tls.TlsProfile.Web.get -> Evariops.Http.Tls.TlsProfile!
 virtual Evariops.Http.Exchange.AcceptWebSocket(Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> Evariops.Http.WebSockets.WebSocketLink?

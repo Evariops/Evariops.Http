@@ -3,8 +3,8 @@ using System.Security.Cryptography;
 namespace Evariops.Http.Tls;
 
 /// <summary>
-/// What the TLS of a server is made of, one of each algorithm: a client has them all or not. A server is given a profile with its certificate
-/// (<see cref="TlsCertificate"/>). One that has a certificate for each agrees on the strict one with every client that has it, and on the other with the rest.
+/// What the TLS of a server is made of: a client has all of it or not. A server is given a profile with its certificate (<see cref="TlsCertificate"/>). One that has certificates of several agrees with each client
+/// on the best that this one has: on <see cref="Strict"/> before <see cref="Web"/>, and on that before <see cref="Compatible"/>.
 /// </summary>
 public sealed class TlsProfile
 {
@@ -12,24 +12,38 @@ public sealed class TlsProfile
     /// For services that one runs both ends of: <c>MLKEM1024</c>, a certificate of ML-DSA-87 and AES-256-GCM, which is the profile of the NSA (CNSA 2.0). What is asymmetric
     /// is post-quantum, and nothing else. No browser has it as it is installed, and no public authority gives such a certificate.
     /// </summary>
-    public static TlsProfile Strict { get; } = new(group: 0x0202, scheme: 0x0906, clientShare: 1568, serverShare: 1568, secret: 32);
+    public static TlsProfile Strict { get; } = new("strict", rank: 0, scheme: 0x0906, TlsGroup.MlKem1024);
 
     /// <summary>
     /// For browsers: <c>X25519MLKEM768</c>, whose secret holds as long as one of its two halves does, a certificate of ECDSA on the curve P-384, and AES-256-GCM. X25519 is not
     /// taken by itself: that refuses the browsers from before Chrome 131, Firefox 132 and Safari 26. It needs .NET 11.
     /// </summary>
-    public static TlsProfile Web { get; } = new(group: 0x11EC, scheme: 0x0503, clientShare: 1184 + 32, serverShare: 1088 + 32, secret: 32 + 32);
-
-    private TlsProfile(ushort group, ushort scheme, int clientShare, int serverShare, int secret) =>
-        (Group, Scheme, ClientShare, ServerShare, SharedSecret) = (group, scheme, clientShare, serverShare, secret);
+    public static TlsProfile Web { get; } = new("web", rank: 1, scheme: 0x0503, TlsGroup.X25519MlKem768);
 
     /// <summary>
-    /// Whether connections can agree on it here by the algorithms of .NET: it needs OpenSSL 3.5 below, and <see cref="Web"/> needs .NET 11. Those of another library say so themselves
+    /// For clients that have nothing better, and for a certificate of RSA that one is given: that key is of 2048 bits or more, and signs by RSA-PSS with SHA-256. The key exchange is <c>X25519MLKEM768</c> with every client
+    /// that has it, and <c>X25519</c> by itself with the others: <b>what these say can be recorded today, and read once there is a quantum computer</b>. AES-256-GCM and TLS 1.3 are the same as elsewhere. It needs .NET 11.
+    /// </summary>
+    public static TlsProfile Compatible { get; } = new("compatible", rank: 2, scheme: 0x0804, TlsGroup.X25519MlKem768, TlsGroup.X25519);
+
+    private TlsProfile(string name, int rank, ushort scheme, params TlsGroup[] groups) => (Name, Rank, Scheme, Groups) = (name, rank, scheme, groups);
+
+    /// <summary>
+    /// Whether connections can agree on it here by the algorithms of .NET: it needs OpenSSL 3.5 below, and all but <see cref="Strict"/> need .NET 11. Those of another library say so themselves
     /// (<see cref="TlsCryptography.Supports"/>).
     /// </summary>
     public bool IsSupported => TlsCryptography.DotNet.Supports(this);
 
-    /// <summary>TLS_AES_256_GCM_SHA384, for both.</summary>
+    /// <summary>In the log.</summary>
+    internal string Name { get; }
+
+    /// <summary>The lower, the better: of those that a client has, it gets the first.</summary>
+    internal int Rank { get; }
+
+    /// <summary>That of a profile in a set of them.</summary>
+    internal uint Bit => 1u << Rank;
+
+    /// <summary>TLS_AES_256_GCM_SHA384, for all.</summary>
     internal const ushort Suite = 0x1302;
 
     /// <summary>The bytes of the keys of the suite.</summary>
@@ -37,18 +51,12 @@ public sealed class TlsProfile
 
     internal static HashAlgorithmName Hash => HashAlgorithmName.SHA384;
 
-    /// <summary>The key exchange, and how the certificate signs, as they are numbered.</summary>
-    internal ushort Group { get; }
+    /// <summary>The key exchanges, the best first: a client that has it gets that one, and is asked for its key if it did not send it.</summary>
+    internal TlsGroup[] Groups { get; }
 
+    /// <summary>How the certificate signs, as TLS numbers it.</summary>
     internal ushort Scheme { get; }
 
-    /// <summary>The bytes of the key that a client sends, of what goes back, and of the secret that they make.</summary>
-    internal int ClientShare { get; }
-
-    internal int ServerShare { get; }
-
-    internal int SharedSecret { get; }
-
-    /// <summary>The most of these, and of a signature, that any profile has.</summary>
-    internal const int MostServerShare = 1568, MostSharedSecret = 64, MostSignature = 4627;
+    /// <summary>The bytes of a signature, at the most: those of ML-DSA-87. RSA would need a key of 37,000 bits for as many.</summary>
+    internal const int MostSignature = 4627;
 }

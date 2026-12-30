@@ -143,10 +143,12 @@ internal sealed unsafe class KeySigner : TlsSigner
 {
     private readonly KeyHandle _key;
     private readonly nint _digest; // 0: ML-DSA takes the content itself
+    private readonly bool _isRsa;
 
     public KeySigner(X509Certificate2 certificate, TlsProfile profile)
     {
-        _digest = profile == TlsProfile.Strict ? 0 : Digest.Of(HashAlgorithmName.SHA384).Handle;
+        _isRsa = profile == TlsProfile.Compatible;
+        _digest = profile == TlsProfile.Strict ? 0 : Digest.Of(_isRsa ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384).Handle;
         byte[] pkcs8 = Export(certificate, profile);
         fixed (byte* p = pkcs8)
         {
@@ -167,6 +169,12 @@ internal sealed unsafe class KeySigner : TlsSigner
             return lattice.ExportPkcs8PrivateKey();
         }
 
+        if (profile == TlsProfile.Compatible)
+        {
+            using RSA numbers = certificate.GetRSAPrivateKey()!;
+            return numbers.ExportPkcs8PrivateKey();
+        }
+
         using ECDsa point = certificate.GetECDsaPrivateKey()!;
         return point.ExportPkcs8PrivateKey();
     }
@@ -178,7 +186,8 @@ internal sealed unsafe class KeySigner : TlsSigner
         using DigestHandle context = Native.EVP_MD_CTX_new();
         fixed (byte* c = content, i = into)
         {
-            Errors.Check(!context.IsInvalid && Native.EVP_DigestSignInit(context, 0, _digest, 0, _key) == 1
+            Errors.Check(!context.IsInvalid && Native.EVP_DigestSignInit(context, out nint keyContext, _digest, 0, _key) == 1
+                && (!_isRsa || (Native.EVP_PKEY_CTX_set_rsa_padding(keyContext, Native.Pss) == 1 && Native.EVP_PKEY_CTX_set_rsa_pss_saltlen(keyContext, Native.AsLongAsDigest) == 1))
                 && Native.EVP_DigestSign(context, i, ref length, c, (nuint)content.Length) == 1);
         }
 

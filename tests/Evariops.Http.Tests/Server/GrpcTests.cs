@@ -28,7 +28,7 @@ public abstract class GrpcTests : IAsyncDisposable
             {
                 "Fail" => Fail(exchange),
                 _ => Echo(exchange),
-            }), new HttpServerOptions { Transport = transport }).ListenHttp2(new IPEndPoint(IPAddress.Loopback, 0));
+            }), new HttpServerOptions { Transport = transport }).Listen(new IPEndPoint(IPAddress.Loopback, 0)); // where HTTP/1.1 is served too
         _server.Start();
         _channel = GrpcChannel.ForAddress($"http://{_server.Addresses[0]}");
     }

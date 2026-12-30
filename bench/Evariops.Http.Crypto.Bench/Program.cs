@@ -27,8 +27,11 @@ TlsCryptography[] libraries = [TlsCryptography.DotNet, AwsLcCryptography.Instanc
     ("X25519, a key and a secret", static c => { using var key = X25519DiffieHellman.GenerateKey(); byte[] theirs = key.ExportPublicKey(), ours = new byte[32], secret = new byte[32]; return () => c.TryAgreeX25519(theirs, ours, secret); }),
     ("ML-KEM-768, encapsulate", static c => Encapsulate(c, MLKemAlgorithm.MLKem768)),
     ("ML-KEM-1024, encapsulate", static c => Encapsulate(c, MLKemAlgorithm.MLKem1024)),
-    ("ECDSA P-384, sign", static c => Sign(c, TlsProfile.Web)),
-    ("ML-DSA-87, sign", static c => Sign(c, TlsProfile.Strict)),
+    ("ECDSA P-384, sign", static c => Sign(c, TlsProfile.Web, Certificates.Web)),
+    ("ML-DSA-87, sign", static c => Sign(c, TlsProfile.Strict, Certificates.Strict)),
+    ("RSA 2048, sign", static c => Sign(c, TlsProfile.Compatible, Certificates.Rsa(2048))),
+    ("RSA 3072, sign", static c => Sign(c, TlsProfile.Compatible, Certificates.Rsa(3072))),
+    ("RSA 4096, sign", static c => Sign(c, TlsProfile.Compatible, Certificates.Rsa(4096))),
 ];
 
 Console.WriteLine($".NET {Environment.Version}; {AwsLcCryptography.Version}; {Environment.ProcessorCount} CPUs.");
@@ -117,10 +120,10 @@ static Action Encapsulate(TlsCryptography cryptography, MLKemAlgorithm algorithm
     return () => cryptography.TryEncapsulate(algorithm, theirs, ciphertext, secret);
 }
 
-static Action Sign(TlsCryptography cryptography, TlsProfile profile)
+static Action Sign(TlsCryptography cryptography, TlsProfile profile, X509Certificate2 certificate)
 {
     // Of one certificate for all threads, as a server has it
-    TlsSigner signer = cryptography.NewSigner(profile == TlsProfile.Strict ? Certificates.Strict : Certificates.Web, profile);
+    TlsSigner signer = cryptography.NewSigner(certificate, profile);
     byte[] content = new byte[64 + 34 + 48], signature = new byte[TlsProfile.MostSignature];
     return () => signer.Sign(content, signature);
 }
@@ -132,6 +135,8 @@ internal static class Certificates
 #pragma warning restore SYSLIB5006
 
     public static X509Certificate2 Web { get; } = Sign(new CertificateRequest("CN=localhost", ECDsa.Create(ECCurve.NamedCurves.nistP384), HashAlgorithmName.SHA384));
+
+    public static X509Certificate2 Rsa(int bits) => Sign(new CertificateRequest("CN=localhost", RSA.Create(bits), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
 
     private static X509Certificate2 Sign(CertificateRequest request) => request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
 }

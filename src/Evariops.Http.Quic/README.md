@@ -12,8 +12,8 @@ app.UseHttp3(); // the same port, of UDP
 await app.RunAsync();
 ```
 
-Handlers are those of the other versions of HTTP, and so are the profiles of TLS: post-quantum, always. A client that has neither profile is refused, and
-.NET's own is one of them: `HttpClient` offers no post-quantum key exchange over HTTP/3.
+Handlers are those of the other versions of HTTP, and so are the profiles of TLS. A client that has none of those that the server was given is refused, and
+.NET's own is one of them by the `Strict` and `Web` profiles: `HttpClient` offers no post-quantum key exchange over HTTP/3.
 
 Browsers come to it once a response over TLS has told them where it is: `UseHttp3` has the first response of each connection do so, by `alt-svc: h3=":443"`. When clients reach the
 server by another port than the one that it listens to, as behind the ports of a container, say which: `UseHttp3(announcedPort: 443)`.

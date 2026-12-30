@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
+using Evariops.Http.Http2;
 using Evariops.Http.Protocol;
 using Evariops.Http.WebSockets;
 using Evariops.IO.Rings.Transport;
@@ -17,7 +18,12 @@ namespace Evariops.Http.Http1;
 /// A connection of HTTP/1.1, and its one request at a time. Requests that came together are served one after the other, and their responses
 /// leave together.
 /// </summary>
-internal sealed class Http1Connection(PipeReader input, PipeWriter output, Router router, ConnectionWatch watch) : Exchange
+/// <param name="input">What the client sends.</param>
+/// <param name="output">What it gets.</param>
+/// <param name="router">What serves its requests.</param>
+/// <param name="watch">The watch of the connection.</param>
+/// <param name="mayBeHttp2">Whether the client may speak HTTP/2 from its first byte on: it is served so then.</param>
+internal sealed class Http1Connection(PipeReader input, PipeWriter output, Router router, ConnectionWatch watch, bool mayBeHttp2 = false) : Exchange
 {
     private const int MostUnflushed = 32 * 1024;
     private const int MostDrained = 256 * 1024; // of a body that its handler did not read
@@ -73,7 +79,21 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 _inputEnded = read.IsCompleted;
                 if (read.IsCanceled && _buffer.IsEmpty)
                     return; // the server stops, or no request came for long. One that came at that very moment is served
-                while (!_buffer.IsEmpty)
+                if (mayBeHttp2 && !_buffer.IsEmpty)
+                {
+                    bool? isHttp2 = Http2Connection.IsSpokenBy(_buffer);
+                    if (isHttp2 == true)
+                    {
+                        input.AdvanceTo(_buffer.Start); // it reads them again
+                        _buffer = default;
+                        await new Http2Connection(input, output, router, watch).RunAsync().ConfigureAwait(false);
+                        return;
+                    }
+
+                    mayBeHttp2 = isHttp2 is null; // the rest of it has to come
+                }
+
+                while (!_buffer.IsEmpty && !mayBeHttp2)
                 {
                     if (!TryTakeHead())
                         break;

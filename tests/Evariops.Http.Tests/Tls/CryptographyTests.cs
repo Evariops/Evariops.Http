@@ -157,20 +157,23 @@ public sealed class CryptographyTests
 
     /// <summary>By many threads at once, as a server does.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void What_it_signs_is_of_the_certificate(bool isStrict)
+    [InlineData(0, null)]
+    [InlineData(1, null)]
+    [InlineData(2, "RSA-2048")]
+    [InlineData(2, "RSA-3072")]
+    [InlineData(2, "RSA-4096")]
+    public void What_it_signs_is_of_the_certificate(int which, string? key)
     {
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        using var identity = new TestIdentity(profile);
+        TlsProfile profile = ((TlsProfile[])[TlsProfile.Strict, TlsProfile.Web, TlsProfile.Compatible])[which];
+        using var identity = new TestIdentity(profile, key);
         using X509Certificate2 certificate = X509CertificateLoader.LoadCertificateFromFile(identity.CertificateFile);
         Parallel.For(0, 64, i =>
         {
             byte[] content = Random(130), signature = new byte[TlsProfile.MostSignature];
             int length = identity.Server.Identity.Sign(_awsLc, content, signature);
 #pragma warning disable SYSLIB5006 // it was experimental in .NET 10, and is not in .NET 11
-            Assert.True(isStrict
-                ? certificate.GetMLDsaPublicKey()!.VerifyData(content, signature.AsSpan(0, length))
+            Assert.True(which == 0 ? certificate.GetMLDsaPublicKey()!.VerifyData(content, signature.AsSpan(0, length))
+                : which == 2 ? certificate.GetRSAPublicKey()!.VerifyData(content, signature.AsSpan(0, length), HashAlgorithmName.SHA256, RSASignaturePadding.Pss)
                 : certificate.GetECDsaPublicKey()!.VerifyData(content, signature.AsSpan(0, length), HashAlgorithmName.SHA384, DSASignatureFormat.Rfc3279DerSequence));
 #pragma warning restore SYSLIB5006
         });

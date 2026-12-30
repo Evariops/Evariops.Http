@@ -20,13 +20,13 @@ public static class HttpEngine
     /// <param name="transport">The bytes of the connection. The host ends it once this has.</param>
     /// <param name="router">What serves its requests.</param>
     /// <param name="watch">The watch of this connection.</param>
-    /// <param name="isHttp2">Whether the client speaks HTTP/2 from its first byte on, rather than HTTP/1.1.</param>
+    /// <param name="isHttp2">Whether the client speaks HTTP/2, and nothing else. Otherwise it speaks HTTP/1.1, or HTTP/2 if that is how it begins.</param>
     public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, bool isHttp2)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(watch);
-        return Serve(transport, router, watch, isHttp2);
+        return Serve(transport, router, watch, isHttp2, mayBeHttp2: true);
     }
 
     /// <summary>Serves a connection over TLS, until it is over. The client and the server agree on a profile, and on the version of HTTP.</summary>
@@ -34,7 +34,7 @@ public static class HttpEngine
     /// <param name="router">What serves its requests.</param>
     /// <param name="watch">The watch of this connection.</param>
     /// <param name="tls">
-    /// A certificate, or several, of either profile and of any hosts, as <see cref="HttpServer.Listen(System.Net.IPEndPoint, TlsCertificate[])"/> takes them. The host renews them (<see cref="TlsCertificate.Renew"/>).
+    /// A certificate, or several, of any profiles and of any hosts, as <see cref="HttpServer.Listen(System.Net.IPEndPoint, TlsCertificate[])"/> takes them. The host renews them (<see cref="TlsCertificate.Renew"/>).
     /// </param>
     /// <param name="cryptography">By whose algorithms, or null: those of .NET.</param>
     /// <exception cref="ArgumentException">There is none, one that no client would get, or they do not offer the same versions of HTTP.</exception>
@@ -70,7 +70,7 @@ public static class HttpEngine
             return;
         try
         {
-            await Serve(tls, router, watch, tls.Protocol.AsSpan().SequenceEqual("h2"u8)).ConfigureAwait(false);
+            await Serve(tls, router, watch, tls.Protocol.AsSpan().SequenceEqual("h2"u8), mayBeHttp2: false).ConfigureAwait(false); // over TLS it says so beforehand (RFC 9113, 3.2)
         }
         finally
         {
@@ -78,11 +78,11 @@ public static class HttpEngine
         }
     }
 
-    private static Task Serve(IDuplexPipe transport, Router router, ConnectionWatch watch, bool isHttp2)
+    private static Task Serve(IDuplexPipe transport, Router router, ConnectionWatch watch, bool isHttp2, bool mayBeHttp2)
     {
         PipeReader input = transport.Input;
         PipeWriter output = transport.Output;
-        return isHttp2 ? new Http2Connection(input, output, router, watch).RunAsync() : new Http1Connection(input, output, router, watch).RunAsync();
+        return isHttp2 ? new Http2Connection(input, output, router, watch).RunAsync() : new Http1Connection(input, output, router, watch, mayBeHttp2).RunAsync();
     }
 
     /// <summary>The client is gone: that is how most connections end.</summary>

@@ -32,7 +32,7 @@ rest that you deploy. `AwsLcCryptography.Version` tells which one runs. It is of
 
 - Linux on x64 or arm64, with glibc 2.27 or later, or with musl. `AwsLcCryptography.IsSupported` tells whether the library is there for a system; a server that is given it where it is not does not
   start, and says so.
-- For `TlsProfile.Web`, .NET 10 is enough, with any OpenSSL that .NET takes. .NET still reads the certificates by it, and makes the random numbers of the server.
+- For `TlsProfile.Web` and `TlsProfile.Compatible`, .NET 10 is enough, with any OpenSSL that .NET takes. .NET still reads the certificates by it, and makes the random numbers of the server.
 - For `TlsProfile.Strict`, OpenSSL 3.5: .NET reads certificates of ML-DSA with that one alone.
 
 ## Making the library
