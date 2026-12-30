@@ -25,7 +25,7 @@ public sealed class ServerFailure
     /// <summary>The method of the request whose handler failed, or null: it was that of none.</summary>
     public Verb? Verb { get; }
 
-    /// <summary>Its path, as it was sent and without its query, which may tell secrets.</summary>
+    /// <summary>Its path (<see cref="Exchange.Path"/>), without its query, which may tell secrets.</summary>
     public string? Path { get; }
 
     /// <summary>Whether its response had begun: the client sees that it is not whole. Otherwise it got a 500.</summary>

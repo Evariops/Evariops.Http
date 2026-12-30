@@ -15,6 +15,7 @@ Evariops.Http.Exchange.RespondNumber(long value) -> void
 Evariops.Http.Exchange.Rest.get -> System.ReadOnlySpan<byte>
 Evariops.Http.Exchange.Status.get -> int
 Evariops.Http.Exchange.Status.set -> void
+Evariops.Http.Exchange.Target.get -> System.ReadOnlySpan<byte>
 Evariops.Http.Exchange.TryGetHeader(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
 Evariops.Http.Exchange.TryGetQuery(System.ReadOnlySpan<byte> name, out long value) -> bool
 Evariops.Http.Exchange.TryGetTrailer(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool

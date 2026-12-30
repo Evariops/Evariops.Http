@@ -24,7 +24,7 @@ server slower than it was is not taken.
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no early data (0-RTT), by choice |
-| Routing by path and method | there, minimal |
+| Routing by path and method | there, minimal. A path is one however its client writes it (RFC 3986, 6.2.2): needless escapes and segments of dots are gone before a route is looked for, and an escaped slash ends no segment. Empty segments stay, and a proxy in front may see that otherwise |
 | Static files, with precompressed Brotli variants | there, those above 1 MB read piece by piece as their client takes them; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
@@ -45,7 +45,6 @@ server slower than it was is not taken.
 - **Settings**: the transport, the connections, the backlog and the time to stop can be set; every other limit and delay is a constant.
 - **Proxies that carry TCP**: the protocol that is named PROXY is not read, nor is `Forwarded` (RFC 7239). `X-Forwarded-For` is, from the proxies that the server is told to trust.
 - **The end of a request**: a handler is not told that its client has left.
-- **Paths**: percent signs and dot segments are not normalized before routing.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
 - **WebSockets**: no subprotocol.
 - **HTTP/3**: a browser comes to it once a response has told it where it is (`alt-svc`), and handlers have to add that field themselves.

@@ -11,7 +11,7 @@ namespace Evariops.Http;
 public abstract class Exchange
 {
     private protected Head Head = null!;
-    private int _target, _pathLength, _queryLength; // of the target, in the head
+    private int _target, _targetLength, _path, _pathLength, _queryLength; // in the head
 
     private protected Exchange()
     {
@@ -51,11 +51,17 @@ public abstract class Exchange
     /// <summary>The method of the request.</summary>
     public Verb Verb { get; private protected set; }
 
-    /// <summary>The path as it was sent, escapes included.</summary>
-    public ReadOnlySpan<byte> Path => Head.Bytes.AsSpan(_target, _pathLength);
+    /// <summary>
+    /// The path, in the one form that all those have that mean the same (RFC 3986, 6.2.2): letters, digits and <c>-._~</c> are not escaped, the escapes of others are in upper case, and segments of one dot or two
+    /// have been followed. An escaped slash is still escaped (<c>%2F</c>): it is part of a name. It is what routes are looked for by; <see cref="Target"/> is what was sent.
+    /// </summary>
+    public ReadOnlySpan<byte> Path => Head.Bytes.AsSpan(_path, _pathLength);
+
+    /// <summary>The path and the query as they were sent, for who has to know: a signature may be of these bytes.</summary>
+    public ReadOnlySpan<byte> Target => Head.Bytes.AsSpan(_target, _targetLength);
 
     /// <summary>What follows the question mark.</summary>
-    public ReadOnlySpan<byte> Query => _queryLength == 0 ? default : Head.Bytes.AsSpan(_target + _pathLength + 1, _queryLength);
+    public ReadOnlySpan<byte> Query => _queryLength == 0 ? default : Head.Bytes.AsSpan(_target + _targetLength - _queryLength, _queryLength);
 
     /// <summary>The host that the client asked, and perhaps its port: the authority of the target when it has one, or the Host field.</summary>
     public ReadOnlySpan<byte> Authority => _authorityLength > 0 ? Head.Bytes.AsSpan(_authority, _authorityLength) : TryGetHeader("host"u8, out ReadOnlySpan<byte> host) ? host : default;
@@ -73,13 +79,35 @@ public abstract class Exchange
 
     internal int RestAt;
 
+    /// <summary>Whether an escape of the path is not whole: it is as it was sent, and is that of nothing.</summary>
+    internal bool HasWrongPath { get; private set; }
+
     private protected void SetTarget(int at, int length)
     {
         ReadOnlySpan<byte> target = Head.Bytes.AsSpan(at, length);
         int question = target.IndexOf((byte)'?');
-        _target = at;
+        (_target, _targetLength) = (at, length);
+        _path = at;
         _pathLength = question < 0 ? length : question;
         _queryLength = question < 0 ? 0 : length - question - 1;
+        HasWrongPath = false;
+        if (UriText.MayNotBeNormal(target[.._pathLength]))
+            NormalizePath();
+    }
+
+    /// <summary>The path in its normal form, behind the head: what was sent stays as it is.</summary>
+    private void NormalizePath()
+    {
+        Head head = Head;
+        if (_pathLength > Head.MostTarget)
+            return; // it is refused for that
+        int at = head.Used;
+        head.Ensure(at + _pathLength);
+        HasWrongPath = !UriText.TryNormalize(Path, head.Bytes.AsSpan(at, _pathLength), out int length);
+        if (HasWrongPath)
+            return;
+        head.Used = at + length;
+        (_path, _pathLength) = (at, length);
     }
 
     /// <summary>The first field of the request that has this name, whatever its case.</summary>
@@ -122,28 +150,7 @@ public abstract class Exchange
     private static ReadOnlySpan<byte> Unescape(ReadOnlySpan<byte> text)
     {
         var into = new byte[text.Length];
-        return TryUnescape(text, into, out int length) ? into.AsSpan(0, length) : default;
-    }
-
-    /// <summary>False for a percent sign that no two hexadecimal digits follow.</summary>
-    internal static bool TryUnescape(ReadOnlySpan<byte> text, Span<byte> into, out int length)
-    {
-        length = 0;
-        for (int i = 0; i < text.Length; i++)
-        {
-            byte c = text[i];
-            if (c == '%')
-            {
-                if (i + 2 >= text.Length || !char.IsAsciiHexDigit((char)text[i + 1]) || !char.IsAsciiHexDigit((char)text[i + 2]))
-                    return false;
-                c = (byte)((Convert.FromHexString([(char)text[i + 1], (char)text[i + 2]]))[0]);
-                i += 2;
-            }
-
-            into[length++] = c;
-        }
-
-        return true;
+        return UriText.TryUnescape(text, into, out int length) ? into.AsSpan(0, length) : default;
     }
 
     // ---- The body of the request ----------------------------------------------------------------------------

@@ -113,8 +113,8 @@ public static class StaticFiles
     private static bool TryName(ReadOnlySpan<byte> path, Span<byte> into, out int length)
     {
         length = 0;
-        if (path.IsEmpty || path.Length > MostName || !Exchange.TryUnescape(path, into, out length))
-            return false;
+        if (path.IsEmpty || path.Length > MostName || path.IndexOf("%2F"u8) >= 0 || !UriText.TryUnescape(path, into, out length))
+            return false; // a slash that is part of a name is in no name here, and would hide from the routes where it leads
         ReadOnlySpan<byte> name = into[..length];
         if (name.IndexOfAny((byte)0, (byte)'\\') >= 0)
             return false;
