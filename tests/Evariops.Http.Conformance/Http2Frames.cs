@@ -104,6 +104,7 @@ public sealed class Http2Frames
         { "10.5.1: headers without end", Calm, [Begins(1, EndStream, Request()), .. Enumerable.Repeat(Frame(Continuation, 0, 1, new byte[16_384]), 5)] },
         { "10.5: thousands of resets (CVE-2023-44487)", Calm, [.. Enumerable.Range(0, 2_000).SelectMany(static i => new[] { Get(2 * i + 1, "/waits"), Frame(RstStream, 0, 2 * i + 1, Number(8)) })] },
         { "10.5: thousands of pings (CVE-2019-9512)", Calm, [.. Enumerable.Repeat(Frame(Ping, 0, 0, new byte[8]), 11_000)] },
+        { "10.5: thousands of priorities (CVE-2019-9513)", Calm, [Get(1, "/waits"), .. Enumerable.Range(0, 11_000).Select(static i => Frame(Priority, 0, 1, [.. Number((uint)(2 * i + 3)), 15]))] },
         { "10.5: thousands of settings (CVE-2019-9515)", Calm, [.. Enumerable.Repeat(Frame(Settings, 0, 0, []), 11_000)] },
         { "10.5.1: hundreds of heads that are too large", Calm, [.. Enumerable.Range(0, 150).Select(static i => Begins(2 * i + 1, EndHeaders | EndStream, [.. Request(), .. Enumerable.Repeat(Literal("x", new string('a', 120)), 100), .. Enumerable.Repeat(Literal("y", "b"), 5)]))] },
         { "10.5: thousands of empty frames (CVE-2019-9518)", Calm, [Get(1, "/waits"), .. Enumerable.Repeat(Frame(Data, 0, 1, []), 11_000)] },
@@ -316,6 +317,102 @@ public sealed class Http2Frames
     }
 
     // ---- Reproductions of CVEs ------------------------------------------------------------------------------------
+
+    /// <summary>What a client may send for the server to reset the stream itself.</summary>
+    private static readonly Dictionary<string, Func<int, byte[]>> s_resets = new()
+    {
+        // CVE-2025-8671, "MadeYouReset": of a request that runs. The sixth way, a second head, ends the connection at once: it is among the wrong frames above
+        ["a window of nothing more"] = static id => [.. Get(id, "/waits"), .. Frame(WindowUpdate, 0, id, Number(0))],
+        ["a window too large"] = static id => [.. Get(id, "/waits"), .. Frame(WindowUpdate, 0, id, Number(int.MaxValue))],
+        ["a priority of another size"] = static id => [.. Get(id, "/waits"), .. Frame(Priority, 0, id, new byte[4])],
+        ["a priority of the stream on itself"] = static id => [.. Get(id, "/waits"), .. Frame(Priority, 0, id, [.. Number((uint)id), 15])],
+        ["a body behind its end"] = static id => [.. Get(id, "/waits"), .. Frame(Data, 0, id, [1])],
+        ["a longer body than was told"] = static id => [.. Begins(id, EndHeaders, [.. Request("POST"), Literal("content-length", "1")]), .. Frame(Data, 0, id, [1, 2])],
+        // CVE-2019-9514: of requests that are none
+        ["a field without a name"] = static id => Begins(id, EndHeaders | EndStream, [.. Request(), Literal("", "a")]),
+        ["no path"] = static id => Begins(id, EndHeaders | EndStream, Request()[..2]),
+    };
+
+    public static TheoryData<string> Resets => [.. s_resets.Keys];
+
+    /// <summary>
+    /// The client takes back nothing, and has the server do it: the stream is over for both, and whoever serves it goes on. Each time costs as much as a reset of the client's, so that no more run than if it
+    /// had been one (CVE-2023-44487).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Resets))]
+    public async Task Who_has_the_server_reset_streams_all_the_time_is_cut(string what)
+    {
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync(Preface);
+        connection.TakeAnswer();
+        int streams = 0, resets = 0;
+        byte[]? end = null;
+        while (end is null && streams < 3_000)
+        {
+            await connection.SendAsync(s_resets[what](2 * streams++ + 1));
+            foreach ((byte type, _, _, byte[] payload) in Read(connection.TakeAnswer()))
+            {
+                resets += type == RstStream ? 1 : 0;
+                end = type == GoAway ? payload : end;
+            }
+        }
+
+        Assert.NotNull(end);
+        Assert.Equal((Calm, streams), (ErrorOf(end), resets));
+        Assert.InRange(streams, 900, 1_200);
+    }
+
+    /// <summary>
+    /// CVE-2026-49975: a block says a large field of the table again and again, a byte for each. What it would make is never made: up to 32 KB it is a head, up to four times that it is told that it is too
+    /// large, and behind that nothing more is read.
+    /// </summary>
+    [Theory]
+    [InlineData(5, 200)]
+    [InlineData(10, 431)]
+    [InlineData(16_000, 0)] // 62 MB
+    public async Task A_field_that_is_said_thousands_of_times_is_not_made_so(int times, int status)
+    {
+        const byte Newest = 0x80 | 62; // the first index behind the table of the protocol
+        byte[] large = [0x40, 1, (byte)'x', 0x7F, 0xBD, 0x1D, .. new byte[3_900].Select(static _ => (byte)'a')]; // 3,900 is 127, and 61 and 29 times 128
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(Begins(1, EndHeaders | EndStream, [.. Request(), large]));
+        Assert.Contains(got, static f => f is { Type: Data, Stream: 1 });
+
+        byte[] again = Begins(3, EndHeaders | EndStream, [.. Request(), [.. Enumerable.Repeat(Newest, times)]]);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Task sending = connection.SendAsync(again);
+        Assert.True(sending.IsCompleted); // the server has read it, on this thread
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 200_000);
+        await sending;
+        got = Read(connection.TakeAnswer());
+        if (status == 0)
+        {
+            Assert.Equal(Calm, ErrorOf(Assert.Single(got, static f => f.Type == GoAway).Payload));
+            return;
+        }
+
+        byte[] head = Assert.Single(got, static f => f is { Type: Headers, Stream: 3 }).Payload;
+        Assert.Equal(status, head[0] == 0x88 ? 200 : int.Parse(head.AsSpan(2, 3), System.Globalization.CultureInfo.InvariantCulture)); // a name of the table, and three digits
+        await connection.SendAsync(Get(5, "/"));
+        Assert.Contains(Read(connection.TakeAnswer()), static f => f is { Type: Data, Stream: 5 });
+    }
+
+    /// <summary>CVE-2019-9511: a client that takes a response byte after byte gets no more frames than it asks for, and nothing is sent in small pieces that it has asked for together.</summary>
+    [Fact]
+    public async Task A_client_that_takes_a_byte_at_a_time_costs_as_little_as_it_asks()
+    {
+        (EngineConnection connection, _) = await SendAsync(Frame(Settings, 0, 0, Setting(4, 0)), Get(1, "/large"));
+        byte[] one = Frame(WindowUpdate, 0, 1, Number(1));
+        for (int i = 0; i < 100; i++)
+        {
+            await connection.SendAsync(one);
+            Assert.Equal([1], Assert.Single(Read(connection.TakeAnswer())).Payload.Select(static _ => 1));
+        }
+
+        await connection.SendAsync([.. Enumerable.Repeat(one, 1_000).SelectMany(static f => f)]);
+        Assert.Equal(1_000, Assert.Single(Read(connection.TakeAnswer())).Payload.Length);
+        Assert.False(connection.Served.IsCompleted);
+    }
 
     /// <summary>CVE-2025-8671: a stream opened, reset, and opened again at the same identifier — the server refuses the second.</summary>
     [Fact]

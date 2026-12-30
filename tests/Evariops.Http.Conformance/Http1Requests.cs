@@ -206,6 +206,25 @@ public sealed class Http1Requests
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\"b\\\r\nabc\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a \r\nabc\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\"\u007f\"\r\nabc\r\n0\r\n\r\n", 400)]
+    // What other servers took for a request, or for the end of one, and proxies before them did not
+    [InlineData("GET / HTTP/1.1\r\n" + Host + "X: a\r\r\r", 400)] // CVE-2026-28367: the end of a head
+    [InlineData("GET / HTTP/1.1\r\n" + Host + "\rX", 400)] // CVE-2025-23167: the same
+    [InlineData("GET / HTTP/1.1\r\n" + Host + "X: a\rTransfer-Encoding: chunked\r\n\r\n", 400)] // CVE-2023-30589: the end of a field
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Content-Length: 3\r\nContent-Length: 3\r\n\r\nabc", 400)] // CVE-2019-16792: the length twice, though it is the same
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: \u000bchunked\r\n\r\n0\r\n\r\n", 400)] // CVE-2019-16786: what is no space
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\u000c\r\n\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n:\r\n0123456789\r\n0\r\n\r\n", 400)] // CVE-2026-14180: what is no digit, and has the bits of some
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n\u00b3\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\ng\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nabc", 400)] // CVE-2026-42580: -1, if it had a sign
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a\rb\r\nabc\r\n0\r\n\r\n", 400)] // CVE-2025-55315: a line that ends inside of an extension
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\"\r\nabc\r\n0\r\n\r\nGET /\"\r\n\r\n", 400)] // CVE-2026-33870 and CVE-2026-2332: the same, where it is quoted
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3\r\nabcXX0\r\n\r\n", 400)] // CVE-2024-53868: two bytes, whatever they are
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\n\r\n", 400)] // CVE-2025-22871: the last chunk
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\n\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\nX: a\n\r\n", 400)] // CVE-2023-45648: a trailer
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\nX: a\rb\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\n: a\r\n\r\n", 400)] // CVE-2023-25725: a field without a name
     // RFC 9110, 10.1.1
     [InlineData("GET / HTTP/1.1\r\n" + Host + "Expect: 200-maybe\r\n\r\n", 417)]

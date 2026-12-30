@@ -818,6 +818,57 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         Assert.True(payload.IndexOf((ReadOnlySpan<byte>)[FrameType.RetireConnectionId, 0]) >= 0);
     }
 
+    /// <summary>
+    /// 5.1.2, and CVE-2024-22189: a client that wants its name given up again and again, and never says that it has heard so, has the server remember them all. A few wait, and the next ends the connection,
+    /// whether the server had the time to tell of the others or not.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_client_that_changes_its_name_all_the_time_is_cut(bool isTold)
+    {
+        QuicClient client = Client().Connect();
+        var datagram = new byte[1200];
+        long largest = client.Numbers[Application][^1];
+        bool isOver = false;
+        int names = 0;
+        while (!isOver && names < 5_000)
+        {
+            names++;
+            client.Send(client.Packet(Application, [FrameType.NewConnectionId, .. Number(names), .. Number(names), 4, 91, 0, (byte)(names >> 8), (byte)names, .. new byte[16]]));
+            client.Now += 1_000;
+            if (!isTold && names < 40)
+                continue;
+            for (int length; (length = client.Link.Write(datagram, client.Now, out _, out _)) > 0;)
+            {
+                Assert.True(client.Keys!.TryOpen(datagram.AsSpan(0, length), 5, largest, out largest, out ReadOnlySpan<byte> payload)); // by any of its names, which all have four bytes
+                isOver |= payload.IndexOf((ReadOnlySpan<byte>)[FrameType.Close, (byte)QuicError.ConnectionIdLimit]) >= 0;
+            }
+        }
+
+        Assert.True(isOver && client.Link.IsOver);
+        Assert.InRange(names, 33, 1_000);
+    }
+
+    /// <summary>8.2.2, CVE-2023-49295 and CVE-2023-6193: whoever asks thousands of times whether the server is there gets a few answers, and may ask again.</summary>
+    [Fact]
+    public void Thousands_of_questions_have_a_few_answers()
+    {
+        QuicClient client = Client().Connect();
+        client.HearAll();
+        client.Heard.Clear();
+        client.Datagrams.Clear();
+        byte[] questions = [.. Enumerable.Range(0, 100).SelectMany(static i => new byte[] { FrameType.PathChallenge, 1, 2, 3, 4, 5, 6, 7, (byte)i })];
+        for (int i = 0; i < 100; i++)
+            client.Send(client.Packet(Application, questions));
+        client.Hear();
+        Assert.InRange(client.Heard.Count(static h => h.Type == FrameType.PathResponse), 1, 4);
+        Assert.InRange(client.Datagrams.Count, 1, 3);
+        client.Say(FrameType.PathChallenge, 8, 7, 6, 5, 4, 3, 2, 1);
+        Assert.Equal([8, 7, 6, 5, 4, 3, 2, 1], client.Heard.Last(static h => h.Type == FrameType.PathResponse).Bytes);
+        Assert.Empty(client.Ends);
+    }
+
     // ---- The end ----------------------------------------------------------------------------------------------------------------
 
     /// <summary>10.2: the client is told why it is over, once; and again when it goes on, less and less often.</summary>
