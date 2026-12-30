@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Formats.SimdJson;
+using Evariops.Http.Buffers;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Json;
@@ -95,7 +96,26 @@ internal static class JsonBodies
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private static async ValueTask<T?> WaitAsync<T>(ValueTask<ReadOnlySequence<byte>> body, bool isJson, Reader<T> reader) => Read(await body.ConfigureAwait(false), isJson, reader);
 
+    private const int Large = 1024 * 1024, TimesItsLength = 10; // what JSON takes in memory while it is read: six or seven times its length, and more if its values are small
+
     private static T? Read<T>(in ReadOnlySequence<byte> body, bool isJson, Reader<T> reader)
+    {
+        if (body.Length <= Large)
+            return ReadCounted(body, isJson, reader);
+        long room = TimesItsLength * body.Length;
+        if (!HeldBytes.TryTake(room))
+            throw new RequestException(503, "There is no memory left to read so large a JSON.");
+        try
+        {
+            return ReadCounted(body, isJson, reader);
+        }
+        finally
+        {
+            HeldBytes.Give(room); // the values are those of the application now
+        }
+    }
+
+    private static T? ReadCounted<T>(in ReadOnlySequence<byte> body, bool isJson, Reader<T> reader)
     {
         if (body.IsEmpty && default(T) is null)
             return default; // there is none, which a handler may allow

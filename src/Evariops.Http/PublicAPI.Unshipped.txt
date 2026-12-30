@@ -10,11 +10,16 @@ Evariops.Http.Exchange.HeaderCount.get -> int
 Evariops.Http.Exchange.Json<T>(System.Collections.Generic.IEnumerable<T>? values) -> void
 Evariops.Http.Exchange.Json<T>(System.ReadOnlySpan<T> values) -> void
 Evariops.Http.Exchange.Json<T>(T? value) -> void
+Evariops.Http.Exchange.MaxRequestBodySize.get -> long?
+Evariops.Http.Exchange.MaxRequestBodySize.set -> void
 Evariops.Http.Exchange.Path.get -> System.ReadOnlySpan<byte>
 Evariops.Http.Exchange.Problem(int status, string! detail) -> void
 Evariops.Http.Exchange.Query.get -> System.ReadOnlySpan<byte>
-Evariops.Http.Exchange.ReadJsonArrayAsync<T>(int most = 1048576) -> System.Threading.Tasks.ValueTask<T?[]?>
-Evariops.Http.Exchange.ReadJsonAsync<T>(int most = 1048576) -> System.Threading.Tasks.ValueTask<T?>
+Evariops.Http.Exchange.ReadJsonArrayAsync<T>() -> System.Threading.Tasks.ValueTask<T?[]?>
+Evariops.Http.Exchange.ReadJsonArrayAsync<T>(int most) -> System.Threading.Tasks.ValueTask<T?[]?>
+Evariops.Http.Exchange.ReadJsonAsync<T>() -> System.Threading.Tasks.ValueTask<T?>
+Evariops.Http.Exchange.ReadJsonAsync<T>(int most) -> System.Threading.Tasks.ValueTask<T?>
+Evariops.Http.Exchange.ReadWholeAsync() -> System.Threading.Tasks.ValueTask<System.Buffers.ReadOnlySequence<byte>>
 Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, in System.Buffers.ReadOnlySequence<byte> body) -> void
 Evariops.Http.Exchange.Respond(int status) -> void
 Evariops.Http.Exchange.RespondCompressed(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
@@ -78,6 +83,8 @@ Evariops.Http.HttpServerLimits.MaxConcurrentConnections.get -> int
 Evariops.Http.HttpServerLimits.MaxConcurrentConnections.init -> void
 Evariops.Http.HttpServerLimits.MaxConcurrentConnectionsPerAddress.get -> int?
 Evariops.Http.HttpServerLimits.MaxConcurrentConnectionsPerAddress.init -> void
+Evariops.Http.HttpServerLimits.MaxRequestBodySize.get -> long?
+Evariops.Http.HttpServerLimits.MaxRequestBodySize.init -> void
 Evariops.Http.HttpServerLimits.MaxRequestHeadersTotalSize.get -> int
 Evariops.Http.HttpServerLimits.MaxRequestHeadersTotalSize.init -> void
 Evariops.Http.HttpServerLimits.MaxRequestLineSize.get -> int

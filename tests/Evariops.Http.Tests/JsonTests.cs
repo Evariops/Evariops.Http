@@ -183,7 +183,7 @@ public sealed class JsonTests
         Assert.Equal((201, Json, """{"id":9,"name":"Ada","friend":null}"""), await AskAsync(router, "PUT", "/users/9?isNew=true", Ada));
         Assert.Equal(Refused(400, "'id', in the path, has to be a whole number from -2147483648 to 2147483647."), await AskAsync(router, "PUT", "/users/x", Ada));
         Assert.Equal((200, "text/plain; charset=utf-8", "2 Ada"), await AskAsync(router, "DELETE", "/bytes/%C3%A9", Ada));
-        Assert.StartsWith("HTTP/1.1 413 ", await EngineConnection.AnswerAsync(router, $"POST /users HTTP/1.1\r\nHost: a\r\nContent-Type: {Json}\r\nContent-Length: {1024 * 1024 + 1}\r\n\r\n{{"));
+        Assert.StartsWith("HTTP/1.1 413 ", await EngineConnection.AnswerAsync(router, $"POST /users HTTP/1.1\r\nHost: a\r\nContent-Type: {Json}\r\nContent-Length: 30000001\r\n\r\n{{"));
     }
 
     /// <summary>What is wrong, and where, by the names of JSON. The types of the application are its own.</summary>

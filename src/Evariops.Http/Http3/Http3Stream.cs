@@ -30,7 +30,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private int _given;                        // of these, to whoever reads the body, until the next read
     private long _left;                        // of the frame that is being read
     private long _skips;                       // of one that is not known
-    private long _bodyReceived;
+    private long _bodyReceived, _givenInAll;
     private int _room;                         // that the next read is given
     private bool _hasEnded;                    // the client has: what is left is in _in
     private bool _hasTrailers, _hasTold;
@@ -66,7 +66,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         BeginHead(isEnded: false);
         _given = 0;
         _room = LeastRoom;
-        _left = _skips = _bodyReceived = _kept = 0;
+        _left = _skips = _bodyReceived = _givenInAll = _kept = 0;
         _hasEnded = _hasTrailers = _hasTold = false;
         _started = _ended = _hasSentEnd = _isAborted = _isLeaving = false;
         _toWrite = -1;
@@ -315,8 +315,14 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     /// <summary>
     /// A client may stream for as long as it likes, and is late when nothing at all comes. It has to be quicker with what it told the length of, or has begun: a body, or a large message of a WebSocket.
     /// </summary>
-    public override ValueTask<ReadOnlySequence<byte>> ReadAsync() =>
-        ReadAsync(IsSocket ? IsInsideMessage ? For.RestOfMessage : For.Message : Length >= 0 ? For.Body : For.More);
+    public override ValueTask<ReadOnlySequence<byte>> ReadAsync()
+    {
+        if (IsSocket)
+            return ReadAsync(IsInsideMessage ? For.RestOfMessage : For.Message);
+        if (Length > MostOfBody)
+            RequestException.ThrowTooLarge(MostOfBody);
+        return ReadAsync(Length >= 0 ? For.Body : For.More);
+    }
 
     public override void WaitsForRestOfMessage(bool isWaited)
     {
@@ -353,6 +359,8 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         }
 
         _reads.Received(_given);
+        if (what == For.More && (_givenInAll += _given) > MostOfBody)
+            RequestException.ThrowTooLarge(MostOfBody); // the others are bounded by the length that they told, or by who reads them whole
         return _given == 0 ? default : new ReadOnlySequence<byte>(_in.WrittenMemory[.._given]);
     }
 

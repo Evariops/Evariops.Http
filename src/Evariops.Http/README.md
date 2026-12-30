@@ -7,7 +7,7 @@ HTTP/3, by `Evariops.Http.Quic`.
 var app = new HttpServer();
 
 app.MapGet("/hello", exchange => exchange.Text("hello"u8));
-app.MapPost("/length", async exchange => exchange.RespondNumber((await exchange.ReadWholeAsync(1024 * 1024)).Length));
+app.MapPost("/length", async exchange => exchange.RespondNumber((await exchange.ReadWholeAsync()).Length));
 app.MapFiles("/files", "/srv/www");
 
 await app.RunAsync("http://*:8080");
@@ -124,8 +124,9 @@ app.MapPost("/import", async exchange =>
 });
 ```
 
-A body may have 1 MiB, unless `ReadJsonAsync` is told otherwise, and more is a 413. It has to say that it is JSON in UTF-8 (`Content-Type: application/json`), or it is a 415: a browser sends a form from any other site
-without a question, and not this. To be read, it takes about ten times its length in memory, for that long and on that thread.
+A body may have as many bytes as `MaxRequestBodySize` says (see below), unless `ReadJsonAsync` is told otherwise, and more is a 413. It has to say that it is JSON in UTF-8 (`Content-Type: application/json`), or it is a 415: a browser sends a form from any other site
+without a question, and not this. To be read, it takes about ten times its length in memory, for that long and on that thread. Past 1 MB, that much is counted in
+`MaxTotalBufferSize` meanwhile, and a request for which there is no room gets a 503.
 
 ## Where it listens
 
@@ -164,6 +165,7 @@ What Kestrel has too has its name and its value here:
 | `KeepAliveTimeout` | 130 seconds | how long a connection may be there without a request. Behind a load balancer, more than that one keeps its own, or a request may come as its connection ends |
 | `MaxRequestHeadersTotalSize` | 32 KB, 1 MB at the most | the head of a request: a 431 past that. Large cookies need more |
 | `MaxRequestLineSize` | 8 KB, 64 KB at the most | its target: a 414 |
+| `MaxRequestBodySize` | 30,000,000 bytes, `null` for no bound | the body of a request, however its handler reads it: a 413. `exchange.MaxRequestBodySize = ...` says otherwise for one request, before its body is read |
 | `MaxConcurrentConnections`, `MaxConcurrentConnectionsPerAddress` | by the memory, see below | closed as they come |
 | `MaxTotalBufferSize` | a quarter of the memory | see below. Kestrel has none |
 

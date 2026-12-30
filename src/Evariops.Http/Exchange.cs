@@ -319,27 +319,63 @@ public abstract class Exchange
     /// <summary>The length the client gave to the body, or null: it did not say.</summary>
     public abstract long? ContentLength { get; }
 
-    /// <summary>The whole body, once it has come: it stays as it is until the exchange ends. One longer than <paramref name="most"/> bytes is refused.</summary>
+    private const long OfServer = -1;
+    private long _mostBody = OfServer;
+
+    /// <summary>
+    /// The bytes that the body of this request may have: those that the server lets it have (<see cref="HttpServerLimits.MaxRequestBodySize"/>), unless its handler says otherwise here before it reads it. Null: there is
+    /// no bound. A body that has more is a 413, that whoever reads it gets as a <see cref="RequestException"/>.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">It is less than 0.</exception>
+    public long? MaxRequestBodySize
+    {
+        get => _mostBody == OfServer ? Watch.Limits.MaxRequestBodySize : _mostBody == long.MaxValue ? null : _mostBody;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value ?? 0, nameof(value));
+            _mostBody = value ?? long.MaxValue;
+        }
+    }
+
+    /// <summary>The same, where no bound is a number too.</summary>
+    private protected long MostOfBody => _mostBody == OfServer ? Watch.Limits.MaxRequestBodySize ?? long.MaxValue : _mostBody;
+
+    /// <summary>The whole body, once it has come: it stays as it is until the exchange ends. One longer than <paramref name="most"/> bytes is refused, whatever <see cref="MaxRequestBodySize"/> is.</summary>
+    /// <param name="most">The bytes that it may have.</param>
+    /// <exception cref="RequestException">The client gets it, unless it is caught: a 413 for more than may be.</exception>
     public abstract ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most);
 
-    /// <summary>The longest JSON that is read unless it is told otherwise: 1 MiB.</summary>
-    private const int MostJson = 1024 * 1024;
+    /// <summary>The whole body, once it has come: it stays as it is until the exchange ends. One longer than <see cref="MaxRequestBodySize"/> is refused.</summary>
+    /// <exception cref="RequestException">The client gets it, unless it is caught: a 413 for more than may be.</exception>
+    public ValueTask<ReadOnlySequence<byte>> ReadWholeAsync() => ReadWholeAsync(MostAtOnce);
+
+    /// <summary>What fits in an array, of what the body may have.</summary>
+    private int MostAtOnce => (int)Math.Min(MostOfBody, 1 << 30);
 
     /// <summary>The whole body, a value in JSON.</summary>
     /// <typeparam name="T">What it is: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
-    /// <param name="most">The longest that it may be, 1 MiB unless it is told otherwise.</param>
+    /// <param name="most">The bytes that it may have, whatever <see cref="MaxRequestBodySize"/> is.</param>
     /// <returns>The value, which is not of this exchange: it may be kept. Null when the body is <c>null</c>, or there is none.</returns>
     /// <exception cref="RequestException">
     /// The client gets it, unless it is caught, and is told why: a 400 for what does not read as such a value, a 413 for more than may be, and a 415 for a body that does not say that it is JSON in UTF-8
     /// (<c>application/json</c>).
     /// </exception>
-    public ValueTask<T?> ReadJsonAsync<T>(int most = MostJson) where T : ISimdJsonSerializable<T> => JsonBodies.ReadAsync<T>(this, most);
+    public ValueTask<T?> ReadJsonAsync<T>(int most) where T : ISimdJsonSerializable<T> => JsonBodies.ReadAsync<T>(this, most);
+
+    /// <summary>The whole body, a value in JSON, of as many bytes as <see cref="MaxRequestBodySize"/> says.</summary>
+    /// <inheritdoc cref="ReadJsonAsync{T}(int)"/>
+    public ValueTask<T?> ReadJsonAsync<T>() where T : ISimdJsonSerializable<T> => JsonBodies.ReadAsync<T>(this, MostAtOnce);
 
     /// <summary>The whole body, an array of values in JSON.</summary>
     /// <inheritdoc cref="ReadJsonAsync{T}(int)"/>
-    public ValueTask<T?[]?> ReadJsonArrayAsync<T>(int most = MostJson) where T : ISimdJsonSerializable<T> => JsonBodies.ReadArrayAsync<T>(this, most);
+    public ValueTask<T?[]?> ReadJsonArrayAsync<T>(int most) where T : ISimdJsonSerializable<T> => JsonBodies.ReadArrayAsync<T>(this, most);
 
-    /// <summary>What has come of the body since the last call, which it takes the place of. Empty: the body is over.</summary>
+    /// <summary>The whole body, an array of values in JSON, of as many bytes as <see cref="MaxRequestBodySize"/> says.</summary>
+    /// <inheritdoc cref="ReadJsonAsync{T}(int)"/>
+    public ValueTask<T?[]?> ReadJsonArrayAsync<T>() where T : ISimdJsonSerializable<T> => JsonBodies.ReadArrayAsync<T>(this, MostAtOnce);
+
+    /// <summary>What has come of the body since the last call, which it takes the place of. Empty: the body is over. All together, it may have as many bytes as <see cref="MaxRequestBodySize"/> says.</summary>
+    /// <exception cref="RequestException">The client gets it, unless it is caught: a 413 for more than may be.</exception>
     public abstract ValueTask<ReadOnlySequence<byte>> ReadAsync();
 
     /// <summary>
@@ -596,6 +632,7 @@ public abstract class Exchange
         RestAt = 0;
         Route = null;
         UnknownVerb = null;
+        _mostBody = OfServer;
         _authorityLength = 0;
     }
 }

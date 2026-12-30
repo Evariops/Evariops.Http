@@ -2,6 +2,19 @@ using Evariops.Http.Buffers;
 
 namespace Evariops.Http.Resilience;
 
+/// <summary>A value that looks at what is counted while it is read.</summary>
+[Evariops.Formats.SimdJson.SimdJsonSerializable]
+public sealed partial class Number
+{
+    internal static long Held { get; private set; }
+
+    public int Value
+    {
+        get => field;
+        set => (field, Held) = (value, HeldBytes.Now);
+    }
+}
+
 /// <summary>What is counted of what a connection holds, whatever it does: never less than it holds, but for the little that is its own, and not much more. It is made small here: these run alone.</summary>
 [Collection(nameof(Alone))]
 public sealed class HeldShares : IDisposable
@@ -70,6 +83,39 @@ public sealed class HeldShares : IDisposable
         Assert.Equal(HeldBytes.Default, HeldBytes.Most);
 
         static HttpServer NewServer(HttpServerLimits limits) => new HttpServer(new HttpServerOptions { Limits = limits, Logger = null }).Listen("http://127.0.0.1:0");
+    }
+
+    /// <summary>A large JSON takes ten times its length while it is read, or is not read: a few of them would take all the memory. A small one asks nobody.</summary>
+    [Fact]
+    public async Task There_is_room_to_read_a_large_JSON_or_it_is_refused()
+    {
+        long during = 0;
+        Router router = new Router().MapPost("/", async exchange =>
+        {
+            Number?[]? numbers = await exchange.ReadJsonArrayAsync<Number>();
+            during = Number.Held;
+            exchange.RespondNumber(numbers!.Length);
+        });
+        byte[] large = Body(1_200_000), small = Body(900_000);
+        HeldBytes.Most = _before + 20_000_000;
+        Assert.StartsWith("HTTP/1.1 200 ", await SendAsync(large));
+        Assert.InRange(during - _before, 11_900_000, 14_000_000);
+        Assert.Equal(0, Counted);
+        HeldBytes.Most = _before + 11_000_000;
+        Assert.StartsWith("HTTP/1.1 503 ", await SendAsync(large));
+        Assert.Equal(0, Counted);
+        Assert.StartsWith("HTTP/1.1 200 ", await SendAsync(small));
+        Assert.InRange(during - _before, 0, 2_000_000);
+
+        static byte[] Body(int length) => System.Text.Encoding.ASCII.GetBytes("[" + string.Join(',', Enumerable.Repeat("""{"Value":123456}""", length / 17)) + "]");
+
+        async Task<string> SendAsync(byte[] body)
+        {
+            var connection = new EngineConnection(router);
+            await connection.SendAsync($"POST / HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\n\r\n");
+            await Task.WhenAny(connection.SendAsync(body), connection.Served); // of one that is refused, nobody takes the end from memory
+            return await connection.EndAsync();
+        }
     }
 
     [Fact]

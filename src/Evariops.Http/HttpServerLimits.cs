@@ -43,6 +43,15 @@ public sealed class HttpServerLimits
     public int MaxRequestLineSize { get; init => field = Positive(value, MostInAPath); } = 8 * 1024;
 
     /// <summary>
+    /// The bytes that the body of a request may have, whether its handler reads it whole, in JSON or piece by piece: 30,000,000 by default, and null for no bound. A request with more gets a 413, once its handler
+    /// reads it. A handler may say otherwise for its own request (<see cref="Exchange.MaxRequestBodySize"/>).
+    /// </summary>
+    /// <remarks>
+    /// JSON takes several times its length in memory while it is read. Ten times that is counted in <see cref="MaxTotalBufferSize"/> for a body of more than 1 MB, and a request for which there is no room gets a 503.
+    /// </remarks>
+    public long? MaxRequestBodySize { get; init => field = value is null or >= 0 ? value : throw OutOfRange(value); } = 30_000_000;
+
+    /// <summary>
     /// The bytes that the server keeps for its clients, all connections together: bodies that have not come whole, and responses that nobody has read yet. A quarter of the memory that the process may use unless it
     /// is told otherwise, and 16 MB at the least. Past that, a request that has no room gets a 503, and a response that has begun is cut. Kestrel bounds these for each connection alone.
     /// </summary>

@@ -42,6 +42,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private Chunks _chunks;
     private PooledBuffer? _body; // out of its chunks
     private long _held;          // of the buffer, what the last read gave to the handler
+    private long _given;         // of a body in chunks, piece by piece
     private HeldShare _share;    // of a body that has not come whole, and of what the client does not take
     private long _copied;        // of a large response, since what was written last left
     private bool _isCounted;     // it has its share already
@@ -182,6 +183,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         long drained = 0;
         if (_awaitsContinue && BodyIsLeft)
             _keepsAlive = false; // it was not told to send it
+        if (_keepsAlive && BodyIsLeft)
+            MaxRequestBodySize = null; // what nobody has read has a bound of its own
         while (_keepsAlive && BodyIsLeft)
         {
             ReadOnlySequence<byte> piece = await ReadAsync().ConfigureAwait(false);
@@ -347,6 +350,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         ResetRequest();
         _stage = Stage.Nothing;
+        _given = 0;
         _length = -1;
         _bodyLeft = _held = 0;
         _isChunked = _isCoded = _awaitsContinue = _isOld = _hasWaitedForBody = false;
@@ -636,12 +640,16 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             _body ??= new PooledBuffer();
             _body.Clear();
             Unchunk(Piece);
+            if (_body.Length > 0 && (_given += _body.Length) > MostOfBody)
+                RequestException.ThrowTooLarge(MostOfBody);
             return _body.Length > 0 || _chunks.IsOver ? new ValueTask<ReadOnlySequence<byte>>(new ReadOnlySequence<byte>(_body.WrittenMemory)) : ReadSlowly();
         }
 
         TakeHeld();
         if (_bodyLeft == 0)
             return default;
+        if (_length > MostOfBody)
+            RequestException.ThrowTooLarge(MostOfBody);
         if (_buffer.IsEmpty)
             return ReadSlowly();
         _held = Math.Min(_buffer.Length, _bodyLeft);

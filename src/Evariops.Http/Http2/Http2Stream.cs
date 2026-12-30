@@ -98,6 +98,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     }
 
     private long _before;
+    private long _given; // of the body, piece by piece
 
     /// <summary>The seconds since all of its response left, while its client has not ended its side.</summary>
     public int Lingered;
@@ -115,7 +116,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         BeginHead(isEnded);
         _wantsWhole = _hasTold = false;
         Lingered = _waited = _stuck = _silent = 0;
-        _bodyReceived = _before = 0;
+        _bodyReceived = _before = _given = 0;
         _started = _ended = false;
         _toWrite = -1;
     }
@@ -211,6 +212,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
                 if (_reading.Length > 0)
                 {
                     connection.Read(this, _reading.Length);
+                    if (!IsSocket && Math.Max(Length, _given += _reading.Length) > MostOfBody)
+                        RequestException.ThrowTooLarge(MostOfBody);
                     return new ReadOnlySequence<byte>(_reading.WrittenMemory);
                 }
 

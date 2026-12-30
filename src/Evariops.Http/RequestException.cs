@@ -20,5 +20,5 @@ public sealed class RequestException(int status, string reason) : Exception(reas
     internal static T Throw<T>(int status, string reason) => throw new RequestException(status, reason);
 
     [DoesNotReturn]
-    internal static void ThrowTooLarge(int most) => throw new RequestException(413, "The body is too large.") { Detail = $"The body may have {most} bytes at the most." };
+    internal static void ThrowTooLarge(long most) => throw new RequestException(413, "The body is too large.") { Detail = $"The body may have {most} bytes at the most." };
 }

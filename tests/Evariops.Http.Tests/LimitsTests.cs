@@ -70,7 +70,7 @@ public sealed class LimitsTests
     public void They_are_those_of_Kestrel_unless_told()
     {
         var limits = new HttpServerOptions().Limits;
-        Assert.Equal((TimeSpan.FromSeconds(130), 32 * 1024, 8 * 1024), (limits.KeepAliveTimeout, limits.MaxRequestHeadersTotalSize, limits.MaxRequestLineSize));
+        Assert.Equal((TimeSpan.FromSeconds(130), 32 * 1024, 8 * 1024, 30_000_000), (limits.KeepAliveTimeout, limits.MaxRequestHeadersTotalSize, limits.MaxRequestLineSize, limits.MaxRequestBodySize));
         Assert.Equal(TimeSpan.FromSeconds(30), new HttpServerOptions().ShutdownTimeout);
     }
 
@@ -86,6 +86,7 @@ public sealed class LimitsTests
             Assert.Throws<ArgumentOutOfRangeException>(() => new HttpServerLimits { MaxTotalBufferSize = v });
             Assert.Throws<ArgumentOutOfRangeException>(() => new HttpServerLimits { KeepAliveTimeout = TimeSpan.FromSeconds(v) });
         });
+        Assert.Throws<ArgumentOutOfRangeException>(static () => new HttpServerLimits { MaxRequestBodySize = -1 });
         Assert.Throws<ArgumentOutOfRangeException>(static () => new HttpServerLimits { MaxRequestLineSize = 65_536 });
         Assert.Throws<ArgumentOutOfRangeException>(static () => new HttpServerLimits { MaxRequestHeadersTotalSize = 1024 * 1024 + 1 });
         Assert.Throws<ArgumentNullException>(static () => new HttpServer(new HttpServerOptions { Limits = null! }));
@@ -153,6 +154,126 @@ public sealed class LimitsTests
         Assert.Equal([0, 6, 0, 1, 0x23, 0x45], Read(connection.TakeAnswer()).First(static f => f.Type == Settings).Payload[12..18]);
         QuicInMemoryStream control = await new QuicInMemory(s_router, limits: limits).Control;
         Assert.Equal([0, 4, 7, 6, 0x80, 1, 0x23, 0x45, 8, 1], await control.TakeAsync());
+    }
+
+    // ---- Bodies -----------------------------------------------------------------------------------------------
+
+    private static readonly Router s_bodies = new Router()
+        .MapPost("/whole", static async x => x.RespondNumber((await x.ReadWholeAsync()).Length))
+        .MapPost("/told", static async x => x.RespondNumber((await x.ReadWholeAsync(500)).Length))
+        .MapPost("/pieces", static async x =>
+        {
+            long length = 0;
+            while (await x.ReadAsync() is { IsEmpty: false } piece)
+                length += piece.Length;
+            x.RespondNumber(length);
+        })
+        .MapPost("/more/{most}", static async x =>
+        {
+            long? before = x.MaxRequestBodySize;
+            x.MaxRequestBodySize = x.TryGetParameter("most"u8, out long most) ? most : null;
+            long length = 0;
+            while (await x.ReadAsync() is { IsEmpty: false } piece)
+                length += piece.Length;
+            x.Text($"{before} {x.MaxRequestBodySize?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"} {length}");
+        })
+        .MapPost("/caught", static async x =>
+        {
+            try
+            {
+                while (!(await x.ReadAsync()).IsEmpty)
+                {
+                }
+            }
+            catch (RequestException e)
+            {
+                x.Text($"caught {e.Status}");
+            }
+        })
+        .MapPost("/ignored", static x => x.Text("ignored"u8))
+        .MapPost("/json", (Spot[] spots) => spots.Length);
+
+    /// <summary>What a server answers to a body of so many bytes, whose length was told or not, and whether it goes on with the connection.</summary>
+    private static async Task<(int Status, string Body)> SendAsync(int version, HttpServerLimits limits, string path, byte[] body, bool isLengthTold)
+    {
+        if (version == 3)
+        {
+            byte[][] fields = [.. Http3Client.Request("POST", path), Http3Client.Literal("content-type", "application/json"), .. isLengthTold ? [Http3Client.Literal("content-length", $"{body.Length}")] : (byte[][])[]];
+            List<(long Type, byte[] Payload)> frames = await (await new QuicInMemory(s_bodies, limits: limits).AskAsync([Http3Client.Block(fields), .. body.Chunk(700).Select(static p => Http3Client.Frame(Http3Client.Data, p))])).AnswerAsync();
+            return (Http3Client.StatusOf(frames[0].Payload), Encoding.UTF8.GetString(Http3Client.BodyOf(frames)));
+        }
+
+        var connection = new EngineConnection(s_bodies, isHttp2: version == 2, limits);
+        if (version == 1)
+        {
+            byte[] sent = isLengthTold ? body : [.. body.Chunk(700).SelectMany(static p => (byte[])[.. Encoding.ASCII.GetBytes($"{p.Length:x}\r\n"), .. p, .. "\r\n"u8]), .. "0\r\n\r\n"u8];
+            await connection.SendAsync($"POST {path} HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\n{(isLengthTold ? $"Content-Length: {body.Length}" : "Transfer-Encoding: chunked")}\r\n\r\n");
+            await connection.SendAsync(sent);
+            string answer = await connection.EndAsync();
+            return (int.Parse(answer.AsSpan(9, 3), System.Globalization.CultureInfo.InvariantCulture), answer[(answer.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..]);
+        }
+
+        byte[][] pieces = [.. body.Chunk(700)];
+        await connection.SendAsync([.. Preface, .. Frame(Headers, EndHeaders, 1, [0x83, 0x86, .. Literal(":path", path), .. Literal(":authority", "a"), .. Literal("content-type", "application/json"), .. isLengthTold ? Literal("content-length", $"{body.Length}") : []]),
+            .. pieces.SelectMany((p, i) => Frame(Data, i == pieces.Length - 1 ? EndStream : (byte)0, 1, p))]);
+        (byte Type, byte Flags, int Stream, byte[] Payload)[] got = [.. Read(connection.TakeAnswer()).Where(static f => f.Stream == 1)];
+        byte[] head = got.First(static f => f.Type == Headers).Payload;
+        return (head[0] == 0x88 ? 200 : int.Parse(Encoding.ASCII.GetString(head, 2, 3), System.Globalization.CultureInfo.InvariantCulture), Encoding.UTF8.GetString([.. got.Where(static f => f.Type == Data).SelectMany(static f => f.Payload)]));
+    }
+
+    public static readonly MatrixTheoryData<int, bool> Bodies = new([1, 2, 3], [true, false]);
+
+    /// <summary>The same bound for every way to read one, as Kestrel has it.</summary>
+    [Theory]
+    [MemberData(nameof(Bodies))]
+    public async Task A_body_may_have_as_many_bytes_as_is_told(int version, bool isLengthTold)
+    {
+        var limits = new HttpServerLimits { MaxRequestBodySize = 2000 };
+        const string Refused = """{"title":"Content Too Large","status":413,"detail":"The body may have 2000 bytes at the most."}""";
+        byte[] fits = new byte[2000], isTooLong = new byte[2001];
+        foreach (string path in (string[])["/whole", "/pieces"])
+        {
+            Assert.Equal((path, (200, "2000")), (path, await SendAsync(version, limits, path, fits, isLengthTold)));
+            Assert.Equal((path, (413, Refused)), (path, await SendAsync(version, limits, path, isTooLong, isLengthTold)));
+            Assert.Equal((path, (200, "2001")), (path, await SendAsync(version, new() { MaxRequestBodySize = null }, path, isTooLong, isLengthTold)));
+        }
+
+        Assert.Equal((200, "caught 413"), await SendAsync(version, limits, "/caught", isTooLong, isLengthTold));
+        Assert.Equal((200, "ignored"), await SendAsync(version, limits, "/ignored", isTooLong, isLengthTold)); // who does not read it does not mind
+        Assert.Equal((200, "500"), await SendAsync(version, new() { MaxRequestBodySize = 10 }, "/told", new byte[500], isLengthTold)); // its handler knows better
+        Assert.Equal(413, (await SendAsync(version, limits, "/told", new byte[501], isLengthTold)).Status);
+    }
+
+    [Theory]
+    [MemberData(nameof(Bodies))]
+    public async Task A_handler_may_say_otherwise_for_its_request(int version, bool isLengthTold)
+    {
+        var limits = new HttpServerLimits { MaxRequestBodySize = 1000 };
+        Assert.Equal((200, "1000 3000 3000"), await SendAsync(version, limits, "/more/3000", new byte[3000], isLengthTold));
+        Assert.Equal(413, (await SendAsync(version, limits, "/more/2999", new byte[3000], isLengthTold)).Status);
+        Assert.Equal((200, "1000 none 3000"), await SendAsync(version, limits, "/more/any", new byte[3000], isLengthTold));
+        Assert.Equal(413, (await SendAsync(version, limits, "/more/0", new byte[1], isLengthTold)).Status);
+    }
+
+    /// <summary>A lambda that takes what is in the body has no other way to say how much that may be.</summary>
+    [Theory]
+    [MemberData(nameof(Bodies))]
+    public async Task JSON_has_the_same_bound(int version, bool isLengthTold)
+    {
+        byte[] body = Encoding.ASCII.GetBytes("[" + string.Join(',', Enumerable.Repeat("""{"X":1,"Y":2}""", 100)) + "]");
+        Assert.Equal((200, "100"), await SendAsync(version, new() { MaxRequestBodySize = body.Length }, "/json", body, isLengthTold));
+        Assert.Equal(413, (await SendAsync(version, new() { MaxRequestBodySize = body.Length - 1 }, "/json", body, isLengthTold)).Status);
+    }
+
+    /// <summary>What is said for a request is not said for the next.</summary>
+    [Fact]
+    public async Task Each_request_begins_with_that_of_the_server()
+    {
+        var connection = new EngineConnection(s_bodies, limits: new() { MaxRequestBodySize = 5 });
+        const string Rest = " HTTP/1.1\r\nHost: a\r\nContent-Length: 6\r\n\r\nabcdef";
+        await connection.SendAsync("POST /more/6" + Rest + "POST /ignored" + Rest + "POST /more/6" + Rest + "POST /pieces" + Rest);
+        string answer = await connection.EndAsync();
+        Assert.Equal(["200", "200", "200", "413"], System.Text.RegularExpressions.Regex.Matches(answer, "HTTP/1.1 (\\d+)").Select(static m => m.Groups[1].Value));
     }
 
     // ---- Silence ----------------------------------------------------------------------------------------------
