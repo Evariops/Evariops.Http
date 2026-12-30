@@ -8,8 +8,28 @@ namespace Evariops.Http;
 public static class HttpServerExtensions
 {
     /// <summary>
-    /// Adds an endpoint of HTTP/3, over UDP. Browsers come to it once a response over TLS has told them where it is, by a field that is the handler's to add:
-    /// <c>alt-svc: h3=":443"</c>.
+    /// Serves HTTP/3 beside each endpoint of TLS, at the same address and with its certificates, over UDP. The first response of each connection over TLS tells the client that it is there
+    /// (<c>alt-svc</c>): that is how browsers come to it.
+    /// </summary>
+    /// <param name="server">The server. Its endpoints of TLS may be added before this or after.</param>
+    /// <param name="announcedPort">The port that clients are told, when they do not reach the server by the one that it listens to: 443, for one that is behind a redirection of ports.</param>
+    /// <returns>The server.</returns>
+    /// <remarks>To listen elsewhere, or with other certificates, there is <see cref="ListenHttp3"/> instead: not both.</remarks>
+    public static HttpServer UseHttp3(this HttpServer server, int? announcedPort = null)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        if (announcedPort is { } port)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(port, 1, nameof(announcedPort));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(port, IPEndPoint.MaxPort, nameof(announcedPort));
+        }
+
+        return server.UseHttp3(static (address, offer, context) => new QuicEndpoint(address, offer, context), announcedPort);
+    }
+
+    /// <summary>
+    /// Adds an endpoint of HTTP/3 alone, over UDP. Browsers come to it once a response over TLS has told them where it is, by a field that is the handler's to add:
+    /// <c>alt-svc: h3=":443"</c>. <see cref="UseHttp3"/> does it all, for one that is beside the others.
     /// </summary>
     /// <param name="server">The server.</param>
     /// <param name="address">Where to listen: the port of an endpoint of TLS may be taken again, since that one is of TCP.</param>

@@ -4,25 +4,36 @@ A small and very fast HTTP server for .NET, without ASP.NET Core: HTTP/1.1, HTTP
 HTTP/3, by `Evariops.Http.Quic`.
 
 ```csharp
-Router router = new Router().Map(Verb.Get, "/hello", static exchange =>
-{
-    exchange.Respond("text/plain"u8, "hello"u8);
-    return default;
-});
+var app = new HttpServer();
 
-await using HttpServer server = new HttpServer(router).Listen(new IPEndPoint(IPAddress.IPv6Any, 8080));
-await server.RunAsync();
+app.MapGet("/hello", exchange => exchange.Text("hello"u8));
+app.MapPost("/length", async exchange => exchange.RespondNumber((await exchange.ReadWholeAsync(1024 * 1024)).Length));
+app.MapFiles("/files", "/srv/www");
+
+await app.RunAsync("http://*:8080");
 ```
 
 | Namespace | Contents |
 |:--|:--|
-| `Evariops.Http` | `HttpServer`; `Router`, `Handler` and `Exchange`: a request and its response, the same whatever the version of HTTP |
+| `Evariops.Http` | `HttpServer`; `Routes`, the ways to say what serves a path; and `Exchange`: a request and its response, the same whatever the version of HTTP |
 | `Evariops.Http.Files` | static files |
 | `Evariops.Http.WebSockets` | the server's side of a WebSocket |
 | `Evariops.Http.Tls` | the certificate of an endpoint, and the profile that its clients are to have |
-| `Evariops.Http.Hosting` | for the connections of another transport: `HttpEngine.ServeAsync` serves any `IDuplexPipe`, with a `ConnectionWatch` |
+| `Evariops.Http.Hosting` | for the connections of another transport: `HttpEngine.ServeAsync` serves any `IDuplexPipe` by a `Router`, with a `ConnectionWatch` |
 
 Everything else is internal: `Http1`, `Http2`, `Http3`, `Compression`, `Protocol` (what the versions of HTTP share) and `Buffers`.
+
+## Where it listens
+
+```csharp
+app.Listen("http://localhost:8080");            // this machine alone, by both its addresses
+app.Listen("http://*:8080");                    // whoever reaches it, by IPv4 and IPv6
+app.Listen("http://10.0.0.1");                  // one address, and port 80
+app.Listen("https://*", certificate);           // port 443, see below for the certificate
+app.ListenHttp2("http://localhost:8081");       // HTTP/2 in clear, for clients that speak it from their first byte on, as those of gRPC
+```
+
+A name that is not of this machine is refused. Port 0 takes a free one, which `Addresses` tells, but not with `localhost`: it is two addresses. Both methods take an `IPEndPoint` as well.
 
 ## Handlers do not block
 
@@ -89,9 +100,9 @@ TLS 1.3 alone, by two profiles. Each has one algorithm for each thing, and a cer
 | Needs | .NET 10, OpenSSL 3.5 | .NET 11, OpenSSL 3.5 |
 
 ```csharp
-var strict = new TlsCertificate("strict.crt", "strict.key", offersHttp2: true);
-var web = new TlsCertificate("web.crt", "web.key", offersHttp2: true, TlsProfile.Web);
-server.Listen(address, strict, web);
+var strict = new TlsCertificate("strict.crt", "strict.key");
+var web = new TlsCertificate("web.crt", "web.key", TlsProfile.Web);
+app.Listen("https://*", strict, web);
 ```
 
 With both, a client that has the strict profile gets it, and the others get the web one. With one, all have that one or are refused: where nothing but the strict one will do,
@@ -106,10 +117,11 @@ certificate, as long as the process is the same. `IsSupported` tells whether a p
 It is of a library beside this one, `Evariops.Http.Quic`, which has QUIC in C#:
 
 ```csharp
-server.Listen(address, strict, web).ListenHttp3(address, strict, web); // the same port, of UDP
+app.Listen("https://*", strict, web);
+app.UseHttp3(); // the same port, of UDP
 ```
 
-Browsers come to it once a response over TLS has told them where it is, by a field that your handlers add: `alt-svc: h3=":443"`.
+Browsers come to it once a response over TLS has told them where it is: the first of each connection does (`alt-svc`).
 
 ## Stopping
 

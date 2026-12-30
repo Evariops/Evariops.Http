@@ -737,6 +737,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             contentType = body = default;
         }
 
+        Announce(watch);
         bool inOne = body.Length <= 16 * 1024 && Verb != Verb.Head;
         Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0) + (inOne ? body.Length : 0));
         int at = WriteHead(span, contentType, body.Length);
@@ -861,6 +862,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         Check(contentType, hasBody: false, _stage != Stage.Nothing);
         if (HasNoBody)
             length = 0;
+        Announce(watch);
         Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0));
         output.Advance(WriteHead(span, contentType, length));
         _toWrite = length;

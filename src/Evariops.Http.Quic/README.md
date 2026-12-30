@@ -3,20 +3,22 @@
 HTTP/3 for [Evariops.Http](https://github.com/Evariops/Evariops.Http): QUIC in C#, without a native library.
 
 ```csharp
-var address = new IPEndPoint(IPAddress.IPv6Any, 443);
-var strict = new TlsCertificate("strict.crt", "strict.key", offersHttp2: true);
-var web = new TlsCertificate("web.crt", "web.key", offersHttp2: true, TlsProfile.Web);
+var strict = new TlsCertificate("strict.crt", "strict.key");
+var web = new TlsCertificate("web.crt", "web.key", TlsProfile.Web);
 
-await using HttpServer server = new HttpServer(router)
-    .Listen(address, strict, web)
-    .ListenHttp3(address, strict, web); // the same port, of UDP
-await server.RunAsync();
+app.Listen("https://*", strict, web);
+app.UseHttp3(); // the same port, of UDP
+
+await app.RunAsync();
 ```
 
 Handlers are those of the other versions of HTTP, and so are the profiles of TLS: post-quantum, always. A client that has neither profile is refused, and
 .NET's own is one of them: `HttpClient` offers no post-quantum key exchange over HTTP/3.
 
-Browsers come to it once a response over TLS has told them where it is, by a field that your handlers add: `alt-svc: h3=":443"`.
+Browsers come to it once a response over TLS has told them where it is: `UseHttp3` has the first response of each connection do so, by `alt-svc: h3=":443"`. When clients reach the
+server by another port than the one that it listens to, as behind the ports of a container, say which: `UseHttp3(announcedPort: 443)`.
+
+`ListenHttp3` listens elsewhere than beside the others, or with other certificates, and tells nobody: that field is then your handlers' to add.
 
 UDP is carried by io_uring where the system has it, and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says for TCP. Handlers are run by the
 thread pool either way.

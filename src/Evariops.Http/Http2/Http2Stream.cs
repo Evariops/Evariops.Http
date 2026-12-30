@@ -284,6 +284,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     private void WriteHead(ReadOnlySpan<byte> contentType, long length, bool isLast)
     {
+        Announce(connection.Watch);
         connection.WriteHeaders(Id, StatusToTell, contentType, Status is 204 or 304 ? -1 : length, _fields is null ? default : _fields.Written, isLast);
         _fields?.Release();
         _started = true;

@@ -2,14 +2,15 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using Evariops.Http.Hosting;
 using Evariops.Http.Tls;
 using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http;
 
-/// <summary>An HTTP server: it listens, serves each connection with its router, watches over all of them once a second, and stops without cutting a request.</summary>
-public sealed class HttpServer : IAsyncDisposable
+/// <summary>An HTTP server: it listens, serves each connection by its routes, watches over all of them once a second, and stops without cutting a request.</summary>
+public sealed class HttpServer : IRoutes, IAsyncDisposable
 {
     private sealed class Endpoint(IPEndPoint address, TlsOffer? tls, bool isHttp2, Func<ListenerContext, ServerListener>? listens = null)
     {
@@ -17,6 +18,12 @@ public sealed class HttpServer : IAsyncDisposable
         public readonly TlsOffer? Tls = tls;
         public readonly bool IsHttp2 = isHttp2;
         public readonly Func<ListenerContext, ServerListener>? Listens = listens;
+
+        /// <summary>Whether the server does without it on a machine that has no such address.</summary>
+        public bool MayBeMissing { get; init; }
+
+        /// <summary>Where HTTP/3 is, for its connections to tell.</summary>
+        public byte[]? Announces;
 
         /// <summary>Who is told of its connections.</summary>
         public Observer Observer = Observer.None;
@@ -26,7 +33,8 @@ public sealed class HttpServer : IAsyncDisposable
     private readonly HttpServerOptions _options;
     private readonly List<Endpoint> _endpoints = [];
     private readonly Lock _hold = new(); // of what follows, up to the connections
-    private ServerListener[] _listeners = [];
+    private Http3Beside? _http3;
+    private (ServerListener Listener, Endpoint Endpoint)[] _listeners = [];
     private Task[] _accepting = [];
     private TlsCertificate[] _certificates = [];
     private Timer? _timer;
@@ -41,7 +49,20 @@ public sealed class HttpServer : IAsyncDisposable
     private int _isLooking, _isFollowing;
     private uint _looks;
 
-    /// <summary>Makes a server that does not listen yet.</summary>
+    /// <summary>Makes a server that has no route and does not listen yet.</summary>
+    public HttpServer()
+        : this(new Router())
+    {
+    }
+
+    /// <summary>Makes a server that has no route and does not listen yet.</summary>
+    /// <param name="options">Its settings, when the defaults will not do.</param>
+    public HttpServer(HttpServerOptions options)
+        : this(new Router(), options)
+    {
+    }
+
+    /// <summary>Makes a server that does not listen yet, for routes that are there already.</summary>
     /// <param name="router">What serves the requests. Routes are not to be added once the server has started.</param>
     /// <param name="options">Its settings, when the defaults will not do.</param>
     public HttpServer(Router router, HttpServerOptions? options = null)
@@ -59,6 +80,32 @@ public sealed class HttpServer : IAsyncDisposable
         if (_options.TrustedProxies.Count > 0)
             _proxies = new TrustedProxies(_options.TrustedProxies);
         ArgumentOutOfRangeException.ThrowIfLessThan(_options.StopTimeout, TimeSpan.Zero, nameof(options));
+    }
+
+    void IRoutes.Add(Verb verb, string path, Handler handler) => ((IRoutes)_router).Add(verb, path, handler);
+
+    /// <summary>Adds an endpoint of HTTP/1.1 in clear, or of TLS, by its URL.</summary>
+    /// <param name="url">
+    /// Where to listen: <c>http://localhost:8080</c>, for this machine alone; <c>http://*:8080</c>, for all that reach it; or one of its addresses, <c>http://10.0.0.1:8080</c>, <c>http://[::1]:8080</c>. Without a port,
+    /// it is 80, or 443 for <c>https://</c>.
+    /// </param>
+    /// <param name="tls">For <c>https://</c>, and for it alone, the certificates, as <see cref="Listen(IPEndPoint, TlsCertificate[])"/> takes them.</param>
+    /// <returns>This server.</returns>
+    /// <exception cref="ArgumentException">The URL does not say where to listen, or the certificates do not go with it, or not together.</exception>
+    public HttpServer Listen(string url, params TlsCertificate[] tls)
+    {
+        ArgumentNullException.ThrowIfNull(tls);
+        ListenUrl where = ListenUrl.Parse(url);
+        if (where.IsHttps != tls.Length > 0)
+            throw new ArgumentException(where.IsHttps ? $"'{url}' takes a certificate." : $"'{url}' is in clear, and takes no certificate: https:// does.", nameof(tls));
+        return Add(where, where.IsHttps ? TlsOffer.Of(tls) : null, isHttp2: false);
+    }
+
+    private HttpServer Add(ListenUrl where, TlsOffer? tls, bool isHttp2)
+    {
+        for (int i = 0; i < where.Addresses.Length; i++)
+            Add(new Endpoint(where.Addresses[i], tls, isHttp2) { MayBeMissing = i > 0 });
+        return this;
     }
 
     /// <summary>Adds an endpoint of HTTP/1.1 in clear, or of TLS, over which each client chooses among the versions that this offers.</summary>
@@ -80,6 +127,33 @@ public sealed class HttpServer : IAsyncDisposable
     /// <returns>This server.</returns>
     public HttpServer ListenHttp2(IPEndPoint address) => Add(new Endpoint(address, null, isHttp2: true));
 
+    /// <summary>Adds an endpoint of HTTP/2 in clear, by its URL.</summary>
+    /// <param name="url">Where to listen, as <see cref="Listen(string, TlsCertificate[])"/> takes it: <c>http://localhost:8081</c>.</param>
+    /// <returns>This server.</returns>
+    /// <exception cref="ArgumentException">The URL does not say where to listen, or is not in clear.</exception>
+    public HttpServer ListenHttp2(string url)
+    {
+        ListenUrl where = ListenUrl.Parse(url);
+        return where.IsHttps ? throw new ArgumentException($"'{url}' is not in clear: over TLS, clients choose HTTP/2 themselves.", nameof(url)) : Add(where, null, isHttp2: true);
+    }
+
+    /// <summary>What listens to HTTP/3 at each address of TLS, and under which port clients are told of it, when that is not the one that is listened to.</summary>
+    private sealed record Http3Beside(Func<IPEndPoint, TlsOffer, ListenerContext, ServerListener> Listens, int? AnnouncedPort);
+
+    /// <summary>Has another library serve HTTP/3 beside each endpoint of TLS, at the same address, and its clients told so.</summary>
+    /// <param name="listens">Begins to listen at an address, for an offer of <c>h3</c>.</param>
+    /// <param name="announcedPort">The port that clients are told, when it is not the one that is listened to.</param>
+    internal HttpServer UseHttp3(Func<IPEndPoint, TlsOffer, ListenerContext, ServerListener> listens, int? announcedPort)
+    {
+        lock (_hold)
+        {
+            ThrowIfStarted();
+            _http3 = new Http3Beside(listens, announcedPort);
+        }
+
+        return this;
+    }
+
     /// <summary>Adds an endpoint that another library listens to: HTTP/3 comes over UDP, that this one does not know.</summary>
     /// <param name="address">Where to listen.</param>
     /// <param name="tls">What its clients may agree on.</param>
@@ -92,8 +166,7 @@ public sealed class HttpServer : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(endpoint.Address, "address");
         lock (_hold)
         {
-            if (_timer is not null || _stopped is not null)
-                throw new InvalidOperationException("The server has started.");
+            ThrowIfStarted();
             endpoint.Observer = new Observer(_options, endpoint.Tls is not null);
             _endpoints.Add(endpoint);
         }
@@ -101,7 +174,13 @@ public sealed class HttpServer : IAsyncDisposable
         return this;
     }
 
-    /// <summary>Where the server listens, in the order the endpoints were added. Empty until it starts.</summary>
+    private void ThrowIfStarted()
+    {
+        if (_timer is not null || _stopped is not null)
+            throw new InvalidOperationException("The server has started.");
+    }
+
+    /// <summary>Where the server listens, in the order the endpoints were added, <c>localhost</c> being two; and then where HTTP/3 is beside them. Empty until it starts.</summary>
     public IReadOnlyList<IPEndPoint> Addresses { get; private set; } = [];
 
     /// <summary>The connections that are open now.</summary>
@@ -118,39 +197,82 @@ public sealed class HttpServer : IAsyncDisposable
     {
         lock (_hold)
         {
-            if (_timer is not null || _stopped is not null)
-                throw new InvalidOperationException("The server has started.");
+            ThrowIfStarted();
             if (_endpoints.Count == 0)
                 throw new InvalidOperationException("The server has nowhere to listen.");
+            if (_http3 is not null && (_endpoints.Exists(static e => e.Listens is not null) || !_endpoints.Exists(static e => e.Tls is not null)))
+                throw new InvalidOperationException("HTTP/3 goes beside endpoints of TLS: there is none, or it was given one of its own already.");
             foreach (Endpoint endpoint in _endpoints)
                 endpoint.Tls?.ThrowUnlessSupported();
             RingTransport? rings = RingsToUse();
             var context = new ListenerContext(_options, rings, _stopping.Token, Tell);
-            var listeners = new List<ServerListener>();
+            List<(ServerListener Listener, Endpoint Endpoint)> listeners = [], http3 = [];
             try
             {
                 foreach (Endpoint endpoint in _endpoints)
                 {
-                    listeners.Add(endpoint.Listens is not null
-                        ? endpoint.Listens(context)
-                        : rings is not null
-                        ? new RingListener(rings.Listen(endpoint.Address), _options.HandlersMayBlock, _stopping.Token)
-                        : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell));
+                    try
+                    {
+                        ListenTo(endpoint, context, listeners, http3);
+                    }
+                    catch (SocketException e) when (endpoint.MayBeMissing && e.SocketErrorCode == SocketError.AddressNotAvailable)
+                    {
+                    }
                 }
             }
             catch
             {
-                foreach (ServerListener listener in listeners)
-                    _ = listener.DisposeAsync().AsTask(); // nobody waits for its connections: it refuses them
+                foreach ((ServerListener listener, _) in listeners.Concat(http3))
+                    Forsake(listener);
                 throw;
             }
 
             IsOnRings = rings is not null;
-            _listeners = [.. listeners];
+            _listeners = [.. listeners, .. http3];
             _certificates = [.. _endpoints.SelectMany(static e => e.Tls?.Certificates ?? []).Distinct()];
-            Addresses = [.. listeners.Select(static l => l.Address)];
+            Addresses = [.. _listeners.Select(static l => l.Listener.Address)];
             _timer = new Timer(static s => ((HttpServer)s!).Look(), this, 1000, 1000);
-            _accepting = [.. listeners.Zip(_endpoints, (listener, endpoint) => Task.Run(() => AcceptAsync(listener, endpoint)))];
+            _accepting = [.. _listeners.Select(l => Task.Run(() => AcceptAsync(l.Listener, l.Endpoint)))];
+        }
+    }
+
+    /// <summary>Nobody waits for its connections: it refuses them.</summary>
+    private static void Forsake(ServerListener listener) => _ = listener.DisposeAsync().AsTask();
+
+    /// <summary>Listens to an endpoint, and to HTTP/3 beside it.</summary>
+    private void ListenTo(Endpoint endpoint, ListenerContext context, List<(ServerListener, Endpoint)> listeners, List<(ServerListener, Endpoint)> http3)
+    {
+        const int MostTries = 10;
+        for (int tries = 1; ; tries++)
+        {
+            ServerListener listener = endpoint.Listens is not null
+                ? endpoint.Listens(context)
+                : context.Rings is not null
+                ? new RingListener(context.Rings.Listen(endpoint.Address), _options.HandlersMayBlock, _stopping.Token)
+                : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell);
+            if (_http3 is not null && endpoint.Tls is not null)
+            {
+                try
+                {
+                    var address = new IPEndPoint(endpoint.Address.Address, listener.Address.Port);
+                    var beside = new Endpoint(address, TlsOffer.Of(endpoint.Tls.Certificates, "h3"u8.ToArray()), isHttp2: false) { Observer = endpoint.Observer };
+                    http3.Add((_http3.Listens(address, beside.Tls!, context), beside));
+                    endpoint.Announces = Encoding.ASCII.GetBytes($"h3=\":{_http3.AnnouncedPort ?? address.Port}\"");
+                }
+                catch (SocketException e) when (endpoint.Address.Port == 0 && e.SocketErrorCode == SocketError.AddressAlreadyInUse && tries < MostTries)
+                {
+                    Forsake(listener); // the port that the system chose is free for TCP, and not for UDP: it chooses again
+                    continue;
+                }
+                catch
+                {
+                    Forsake(listener);
+                    throw;
+                }
+            }
+
+            listeners.Add((listener, endpoint));
+            return;
         }
     }
 
@@ -183,6 +305,7 @@ public sealed class HttpServer : IAsyncDisposable
             }
 
             connection.Observer = endpoint.Observer;
+            connection.Announces = endpoint.Announces;
             endpoint.Observer.Opened();
             _connections[connection] = endpoint;
             ThreadPool.UnsafeQueueUserWorkItem(static c => _ = c.Server.ServeAsync(c.Connection, c.Endpoint), (Server: this, Connection: connection, Endpoint: endpoint), preferLocal: false);
@@ -305,10 +428,10 @@ public sealed class HttpServer : IAsyncDisposable
 
     private async Task StopOnceAsync(CancellationToken cancellationToken)
     {
-        foreach (ServerListener listener in _listeners)
+        foreach ((ServerListener listener, _) in _listeners)
             await listener.UnbindAsync().ConfigureAwait(false);
         await Task.WhenAll(_accepting).ConfigureAwait(false);
-        foreach (ServerListener listener in _listeners)
+        foreach ((ServerListener listener, _) in _listeners)
             await listener.DisposeAsync().ConfigureAwait(false);
         _stopping.Cancel();
         Look(); // those that wait for a request end now, and not at the next second
@@ -329,9 +452,17 @@ public sealed class HttpServer : IAsyncDisposable
         await _timer!.DisposeAsync().ConfigureAwait(false);
     }
 
+    /// <summary>Listens to a URL, and runs as <see cref="RunAsync()"/> does.</summary>
+    /// <param name="url">Where to listen, in clear, as <see cref="Listen(string, TlsCertificate[])"/> takes it: <c>http://localhost:8080</c>.</param>
+    /// <exception cref="ArgumentException">The URL does not say where to listen, or is not in clear.</exception>
+    public Task RunAsync(string url) => Listen(url).RunAsync();
+
     /// <summary>Starts, serves until the process is asked to end (Ctrl+C, SIGTERM), then stops as <see cref="StopAsync"/> does.</summary>
+    public Task RunAsync() => RunAsync(CancellationToken.None);
+
+    /// <inheritdoc cref="RunAsync()"/>
     /// <param name="cancellationToken">Asks it to stop as well.</param>
-    public async Task RunAsync(CancellationToken cancellationToken = default)
+    public async Task RunAsync(CancellationToken cancellationToken)
     {
         var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Ask(PosixSignalContext signal)

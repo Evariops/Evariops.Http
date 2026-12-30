@@ -6,28 +6,20 @@ namespace Evariops.Http;
 /// Routes by the first segment of the path. One that ends with a slash serves whatever follows (<see cref="Exchange.Rest"/>), any other one the
 /// path itself. When several serve a path, the first that was added does. However a client writes a path, it is the same one here (<see cref="Exchange.Path"/>).
 /// </summary>
-public sealed class Router
+public sealed class Router : IRoutes
 {
     private sealed record Route(byte[] Path, Verb Verb, Handler Handler, string Name);
 
     private readonly Route[][] _places = [.. Enumerable.Repeat<Route[]>([], 64)];
 
-    /// <summary>Adds a route.</summary>
-    /// <param name="verb">The method it serves. One of GET serves HEAD too.</param>
-    /// <param name="path">
-    /// The path it serves, or what the path starts with when this ends with a slash. It may be written as it is read, <c>/café</c>, or escaped, <c>/caf%C3%A9</c>. <c>*</c> is the server as a whole, for OPTIONS.
-    /// </param>
-    /// <param name="handler">What serves it.</param>
-    /// <returns>This router.</returns>
-    /// <exception cref="ArgumentException">It is no path: it does not begin with a slash, it has a query, or an escape that is not whole.</exception>
-    public Router Map(Verb verb, string path, Handler handler)
+    /// <inheritdoc/>
+    void IRoutes.Add(Verb verb, string path, Handler handler)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(handler);
         byte[] bytes = path == "*" ? [(byte)'*'] : UriText.PathOf(path) ?? throw new ArgumentException($"'{path}' is no path.", nameof(path));
         int place = PlaceOf(FirstSegment(bytes));
         _places[place] = [.. _places[place], new Route(bytes, verb, handler, path)];
-        return this;
     }
 
     private static ReadOnlySpan<byte> FirstSegment(ReadOnlySpan<byte> path)

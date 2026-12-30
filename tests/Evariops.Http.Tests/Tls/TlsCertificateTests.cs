@@ -12,10 +12,10 @@ public sealed class TlsCertificateTests
     public void A_certificate_is_of_the_strict_profile_unless_it_is_told_otherwise()
     {
         using TestIdentity strict = new(), web = new(TlsProfile.Web);
-        Assert.Same(TlsProfile.Strict, new TlsCertificate(strict.CertificateFile, strict.KeyFile, offersHttp2: true).Profile);
-        Assert.Same(TlsProfile.Web, new TlsCertificate(web.CertificateFile, web.KeyFile, offersHttp2: true, TlsProfile.Web).Profile);
-        Assert.Throws<NotSupportedException>(() => new TlsCertificate(web.CertificateFile, web.KeyFile, offersHttp2: true));
-        Assert.Throws<NotSupportedException>(() => new TlsCertificate(strict.CertificateFile, strict.KeyFile, offersHttp2: true, TlsProfile.Web));
+        Assert.Same(TlsProfile.Strict, new TlsCertificate(strict.CertificateFile, strict.KeyFile).Profile);
+        Assert.Same(TlsProfile.Web, new TlsCertificate(web.CertificateFile, web.KeyFile, TlsProfile.Web).Profile);
+        Assert.Throws<NotSupportedException>(() => new TlsCertificate(web.CertificateFile, web.KeyFile));
+        Assert.Throws<NotSupportedException>(() => new TlsCertificate(strict.CertificateFile, strict.KeyFile, TlsProfile.Web));
     }
 
     [Theory]
@@ -25,10 +25,10 @@ public sealed class TlsCertificateTests
     {
         TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
         using TestIdentity one = new(profile), other = new(profile);
-        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.CertificateFile, other.KeyFile, offersHttp2: true, profile));
-        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.KeyFile, one.KeyFile, offersHttp2: true, profile));
-        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.CertificateFile, one.CertificateFile, offersHttp2: true, profile));
-        Assert.ThrowsAny<IOException>(() => new TlsCertificate(one.CertificateFile + "x", one.KeyFile, offersHttp2: true, profile));
+        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.CertificateFile, other.KeyFile, profile));
+        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.KeyFile, one.KeyFile, profile));
+        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.CertificateFile, one.CertificateFile, profile));
+        Assert.ThrowsAny<IOException>(() => new TlsCertificate(one.CertificateFile + "x", one.KeyFile, profile));
     }
 
     /// <summary>All of them for the same versions of HTTP, else nobody could tell which one a client gets; and none that no client would get, for that is a mistake of who wrote it.</summary>
@@ -149,7 +149,7 @@ public sealed class TlsCertificateTests
         Directory.CreateSymbolicLink(data, Path.GetDirectoryName(one.CertificateFile)!);
         File.CreateSymbolicLink(certificateFile, Path.Combine(data, "server.crt"));
         File.CreateSymbolicLink(keyFile, Path.Combine(data, "server.key"));
-        var certificate = new TlsCertificate(certificateFile, keyFile, offersHttp2: true);
+        var certificate = new TlsCertificate(certificateFile, keyFile);
         Assert.Equal(one.Server.Identity.Message, certificate.Identity.Message);
 
         Directory.CreateSymbolicLink(data + ".next", Path.GetDirectoryName(other.CertificateFile)!);

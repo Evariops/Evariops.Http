@@ -14,20 +14,13 @@ handshake included. The cryptography underneath is OpenSSL's, through .NET: some
 ## Say hello
 
 ```csharp
-using System.Net;
 using Evariops.Http;
 
-Router router = new Router()
-    .Map(Verb.Get, "/", static exchange =>
-    {
-        exchange.Respond("text/plain"u8, "Hello!"u8);
-        return default; // nothing to wait for
-    });
+var app = new HttpServer();
 
-await using HttpServer server = new HttpServer(router)
-    .Listen(new IPEndPoint(IPAddress.Loopback, 8080));
+app.MapGet("/", exchange => exchange.Text("Hello!"u8));
 
-await server.RunAsync(); // until Ctrl+C
+await app.RunAsync("http://localhost:8080"); // until Ctrl+C
 ```
 
 ```console
@@ -36,7 +29,8 @@ Hello!
 ```
 
 That is a whole program. A handler gets an `Exchange`, which is the request and its response in one object, and it looks the same whichever version of HTTP the
-client speaks. The `u8` are there because the server works on UTF-8 bytes from end to end, so your text doesn't have to become a `string` along the way.
+client speaks. When it has something to wait for, make it `async`. The `u8` is there because the server works on UTF-8 bytes from end to end, so your text doesn't
+have to become a `string` along the way. A plain `"Hello!"` works too.
 
 ## Try it
 
@@ -51,7 +45,7 @@ dotnet run --project samples/WebServer -c Release -- ~/Pictures
 ```
 
 Now <http://localhost:8080> says hello, `/files/cat.jpg` shows your cat if there is a `cat.jpg` in that folder, and `/ws` is a WebSocket that repeats
-whatever you tell it. The [whole sample](samples/WebServer/Program.cs) is about 40 lines.
+whatever you tell it. The [whole sample](samples/WebServer/Program.cs) is about 30 lines.
 
 ## A few more things it does
 
@@ -60,20 +54,10 @@ you like:
 
 ```csharp
 using System.Text.Json;
-using Evariops.Http.Files;
 
-Router router = new Router()
-    .Map(Verb.Get, "/files/", StaticFiles.Of("/srv/www"))
-    .Map(Verb.Get, "/hello/", static exchange =>
-    {
-        exchange.Respond("text/plain"u8, [.. "Hello, "u8, .. exchange.Rest, .. "!"u8]);
-        return default;
-    })
-    .Map(Verb.Get, "/time", static exchange =>
-    {
-        exchange.RespondCompressed("application/json"u8, JsonSerializer.SerializeToUtf8Bytes(DateTimeOffset.UtcNow));
-        return default;
-    });
+app.MapFiles("/files", "/srv/www");
+app.MapGet("/hello/", exchange => exchange.Text([.. "Hello, "u8, .. exchange.Rest, .. "!"u8]));
+app.MapGet("/time", exchange => exchange.RespondCompressed("application/json"u8, JsonSerializer.SerializeToUtf8Bytes(DateTimeOffset.UtcNow)));
 ```
 
 **HTTPS, and HTTP/3 with it.** HTTP/3 lives in a second library, `Evariops.Http.Quic`, so you only take it if you want it:
@@ -81,12 +65,10 @@ Router router = new Router()
 ```csharp
 using Evariops.Http.Tls;
 
-var address = new IPEndPoint(IPAddress.IPv6Any, 8443);
-var certificate = new TlsCertificate("web.crt", "web.key", offersHttp2: true, TlsProfile.Web);
+app.Listen("https://*:8443", new TlsCertificate("web.crt", "web.key", TlsProfile.Web)); // HTTP/1.1 and HTTP/2, over TCP
+app.UseHttp3();                                                                          // and HTTP/3 beside them, over UDP
 
-await using HttpServer server = new HttpServer(router)
-    .Listen(address, certificate)        // HTTP/1.1 and HTTP/2, over TCP
-    .ListenHttp3(address, certificate);  // HTTP/3, over UDP
+await app.RunAsync();
 ```
 
 To try it at home with curl, this makes a certificate that the server accepts:
@@ -96,7 +78,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -noenc -days 30 \
     -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout web.key -out web.crt
 ```
 
-Browsers start with HTTP/2, and only move to HTTP/3 once a response tells them where it is. Your handlers do that, with `exchange.AddHeader("alt-svc"u8, "h3=\":8443\""u8)`.
+Browsers start with HTTP/2, and only move to HTTP/3 once a response tells them where it is. `UseHttp3` takes care of that too.
 
 When you renew a certificate, just replace the files: the server notices, and nobody is disconnected.
 

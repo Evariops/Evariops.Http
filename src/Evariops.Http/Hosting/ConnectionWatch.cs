@@ -83,6 +83,9 @@ public abstract class ConnectionWatch
     /// <summary>When its client is one of these: it says whom each request is of.</summary>
     internal TrustedProxies? Proxies { get; set; }
 
+    /// <summary>Where HTTP/3 is, as the first response of the connection tells it (RFC 7838, 3), or null: it is nowhere, or that was told.</summary>
+    internal byte[]? Announces { get; set; }
+
     /// <summary>Who is told of what becomes of the connection and of its requests.</summary>
     internal Observer Observer { get; set; } = Observer.None;
 

@@ -16,7 +16,7 @@ internal sealed class TestIdentity : IDisposable
     public TlsCertificate Server { get; }
 
     /// <summary>What an endpoint is given.</summary>
-    public TlsCertificate ToCertificate(bool offersHttp2 = true) => new(CertificateFile, KeyFile, offersHttp2, Server.Profile);
+    public TlsCertificate ToCertificate(bool offersHttp2 = true) => new(CertificateFile, KeyFile, Server.Profile, offersHttp2);
 
     /// <param name="profile">What the server is told, or null: nothing.</param>
     /// <param name="key">The key of the certificate, when it is not that of the profile.</param>
@@ -28,7 +28,7 @@ internal sealed class TestIdentity : IDisposable
         try
         {
             Replace();
-            Server = new TlsCertificate(CertificateFile, KeyFile, offersHttp2: true, profile, clock ?? TimeProvider.System);
+            Server = new TlsCertificate(CertificateFile, KeyFile, profile, offersHttp2: true, clock ?? TimeProvider.System);
         }
         catch
         {

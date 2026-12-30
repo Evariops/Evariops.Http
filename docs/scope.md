@@ -28,7 +28,9 @@ server slower than it was is not taken.
 | Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them, or sent from the system's cache without being read; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
 | A cache of these files (`FileCache`), bounded, that the application drives | there (see below). It keeps those asked for last, not yet those asked for most |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
+| Saying all this in few lines, in the manner of ASP.NET Core's minimal APIs: `MapGet`, `MapFiles`, `Text`, and URLs to listen to | there, but for what a route takes from its path, its query or its body, that handlers read themselves |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
+| Telling clients that HTTP/3 is there (`alt-svc`) | there with `UseHttp3`: the first response of each connection over TLS does, and not the others, which would cost its bytes each time |
 | Telling a handler that its client has left, or was cut (`Exchange.ClientLeft`) | there, over each version. Over HTTP/1.1, a client that ends its side is taken to have left, and answered all the same if the handler goes on |
 | A bound to what all clients together make the server hold | there (see below) |
 | Metrics and traces, by what .NET has for them and the names of OpenTelemetry; failures and accesses, to whom the options name | there; how they are written is the application's |
@@ -48,7 +50,6 @@ server slower than it was is not taken.
 - **Proxies that carry TCP**: the protocol that is named PROXY is not read, nor is `Forwarded` (RFC 7239). `X-Forwarded-For` is, from the proxies that the server is told to trust.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
 - **WebSockets**: no subprotocol.
-- **HTTP/3**: a browser comes to it once a response has told it where it is (`alt-svc`), and handlers have to add that field themselves.
 - **TLS**: no client certificate. Nobody is told that a certificate comes to its end: an application asks (`TlsCertificate.NotAfter`).
 
 ## What a release waits for
@@ -70,9 +71,8 @@ server slower than it was is not taken.
 ```csharp
 var cache = new FileCache(capacity: 256 << 20, mostPerFile: 4 << 20);
 cache.Preload("/srv/www");
-Router router = new Router()
-    .Map(Verb.Get, "/files/", StaticFiles.Of("/srv/www", cache))
-    .Map(Verb.Get, "/images/", StaticFiles.Of("/srv/images", cache)); // the same room for both
+app.MapFiles("/files", "/srv/www", cache);
+app.MapFiles("/images", "/srv/images", cache); // the same room for both
 ```
 
 - **It is never larger than it was told to be.** What it counts is what it takes: the bytes of the files, their names, and 256 bytes for each. What is being read, or sent after it left, is not in it.

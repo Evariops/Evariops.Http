@@ -41,5 +41,5 @@ internal static class Serving
     }
 
     private static TlsCertificate Read(string directory, string name, TlsProfile profile) =>
-        new(Path.Combine(directory, name + ".crt"), Path.Combine(directory, name + ".key"), offersHttp2: true, profile);
+        new(Path.Combine(directory, name + ".crt"), Path.Combine(directory, name + ".key"), profile);
 }

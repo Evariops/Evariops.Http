@@ -32,18 +32,18 @@ public sealed class TlsCertificate
     /// <summary>Reads the certificate and its key.</summary>
     /// <param name="certificate">The file of the certificate and of those that vouch for it, in PEM.</param>
     /// <param name="key">The file of its private key, in PEM.</param>
-    /// <param name="offersHttp2">Whether clients may choose HTTP/2 as well as HTTP/1.1.</param>
     /// <param name="profile">What clients are to have: <see cref="TlsProfile.Strict"/> unless it is told otherwise. The key of the certificate is of that profile.</param>
+    /// <param name="offersHttp2">Whether clients may choose HTTP/2 as well as HTTP/1.1: they may, unless it is told otherwise.</param>
     /// <exception cref="CryptographicException">They are no certificate and no key, or do not go together.</exception>
     /// <exception cref="NotSupportedException">The key is not of the profile.</exception>
     /// <exception cref="PlatformNotSupportedException">The system's cryptography does not know such a key.</exception>
-    public TlsCertificate(string certificate, string key, bool offersHttp2, TlsProfile? profile = null)
-        : this(certificate, key, offersHttp2, profile, TimeProvider.System)
+    public TlsCertificate(string certificate, string key, TlsProfile? profile = null, bool offersHttp2 = true)
+        : this(certificate, key, profile, offersHttp2, TimeProvider.System)
     {
     }
 
     /// <summary>One whose sessions are timed by a clock that a test moves.</summary>
-    internal TlsCertificate(string certificate, string key, bool offersHttp2, TlsProfile? profile, TimeProvider clock)
+    internal TlsCertificate(string certificate, string key, TlsProfile? profile, bool offersHttp2, TimeProvider clock)
     {
         (_certificateFile, _keyFile) = (Path.GetFullPath(certificate), Path.GetFullPath(key));
         (OffersHttp2, _clock) = (offersHttp2, clock);

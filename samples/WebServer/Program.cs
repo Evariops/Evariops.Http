@@ -1,22 +1,15 @@
-using System.Net;
 using Evariops.Http;
-using Evariops.Http.Files;
 using Evariops.Http.WebSockets;
 
 // The smallest server that shows each part: a response, the files of a directory, and a WebSocket
-Router router = new Router()
-    .Map(Verb.Get, "/", static exchange =>
-    {
-        exchange.RespondCompressed("text/plain; charset=utf-8"u8, "Hello from Evariops.Http"u8);
-        return default;
-    })
-    .Map(Verb.Get, "/files/", StaticFiles.Of(args is [var directory, ..] ? directory : Directory.GetCurrentDirectory()))
-    .Map(Verb.Get, "/ws", Echo);
+var app = new HttpServer(new HttpServerOptions { Failed = Console.Error.WriteLine });
 
-await using HttpServer server = new HttpServer(router, new HttpServerOptions { Failed = Console.Error.WriteLine })
-    .Listen(new IPEndPoint(IPAddress.Loopback, 8080));
+app.MapGet("/", exchange => exchange.RespondCompressed("text/plain; charset=utf-8"u8, "Hello from Evariops.Http"u8));
+app.MapFiles("/files", args is [var directory, ..] ? directory : Directory.GetCurrentDirectory());
+app.MapGet("/ws", Echo);
+
 Console.WriteLine("http://localhost:8080, until Ctrl+C");
-await server.RunAsync();
+await app.RunAsync("http://localhost:8080");
 
 static async ValueTask Echo(Exchange exchange)
 {

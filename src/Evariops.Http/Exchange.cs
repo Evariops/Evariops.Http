@@ -1,6 +1,8 @@
 using System.Buffers;
 using System.Buffers.Text;
 using System.Net;
+using System.Runtime.CompilerServices;
+using System.Text;
 using Evariops.Http.Compression;
 using Evariops.Http.Protocol;
 using Evariops.Http.WebSockets;
@@ -226,6 +228,16 @@ public abstract class Exchange
         WriteField(name, value);
     }
 
+    /// <summary>Before the head of each response: the first of a connection tells where HTTP/3 is, and a client remembers it for a day.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void Announce(Hosting.ConnectionWatch watch)
+    {
+        if (watch.Announces is not { } where)
+            return;
+        watch.Announces = null;
+        WriteField("alt-svc"u8, where);
+    }
+
     /// <summary>One more field, that is known to be right.</summary>
     private protected abstract void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value);
 
@@ -335,6 +347,24 @@ public abstract class Exchange
     {
         Status = status;
         Respond(default, default(ReadOnlySpan<byte>));
+    }
+
+    /// <summary>The whole response, a text.</summary>
+    /// <param name="utf8">The text, in UTF-8: <c>"Hello!"u8</c>.</param>
+    public void Text(ReadOnlySpan<byte> utf8) => Respond("text/plain; charset=utf-8"u8, utf8);
+
+    /// <summary>The whole response, a text.</summary>
+    /// <param name="text">The text. One that is there in UTF-8 already goes faster.</param>
+    [SkipLocalsInit]
+    public void Text(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        const int OnStack = 512, MostPerChar = 3;
+        byte[]? rented = null;
+        Span<byte> into = text.Length <= OnStack / MostPerChar ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
+        Text(into[..Encoding.UTF8.GetBytes(text, into)]);
+        if (rented is not null)
+            ArrayPool<byte>.Shared.Return(rented);
     }
 
     /// <summary>A number as text.</summary>
