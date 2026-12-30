@@ -76,7 +76,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         _reads = _writes = default;
     }
 
-    public override IPEndPoint? Client => connection.Client;
+    internal override ConnectionWatch Watch => connection.Watch;
 
     public override Version Version => HttpVersion.Version30;
 

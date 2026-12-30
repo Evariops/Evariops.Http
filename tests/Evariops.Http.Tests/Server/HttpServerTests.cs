@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Sockets;
@@ -276,6 +277,34 @@ public abstract class HttpServerTests
         }
     }
 
+    /// <summary>A proxy has the connections of all its clients, and says whom each request is of.</summary>
+    [Fact]
+    public async Task A_proxy_that_is_trusted_has_as_many_as_there_are()
+    {
+        var clients = new ConcurrentQueue<string>();
+        await using HttpServer server = Started(s_router, new HttpServerOptions
+        {
+            Transport = _transport, MaxConnections = 10, MaxConnectionsPerAddress = 1, TrustedProxies = [IPNetwork.Parse("127.0.0.2/32")], Served = (exchange, _) => clients.Enqueue(exchange.Client!.ToString()),
+        });
+        var all = new List<Socket>();
+        try
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                all.Add(await FromAsync(server, "127.0.0.2", Hello.Replace("\r\n\r\n", $"\r\nX-Forwarded-For: 198.51.100.{i}\r\n\r\n", StringComparison.Ordinal)));
+                Assert.EndsWith("hello", await ReadOnceAsync(all[i]));
+            }
+
+            Assert.Equal(["198.51.100.0:0", "198.51.100.1:0", "198.51.100.2:0"], clients);
+            using Socket alone = await FromAsync(server, "127.0.0.1"), another = await FromAsync(server, "127.0.0.1");
+            await IsRefusedAsync(another);
+        }
+        finally
+        {
+            all.ForEach(static s => s.Dispose());
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
@@ -296,14 +325,14 @@ public abstract class HttpServerTests
     }
 
     /// <summary>A client that asks for a word at once, from an address of this machine.</summary>
-    private static async Task<Socket> FromAsync(HttpServer server, string address)
+    private static async Task<Socket> FromAsync(HttpServer server, string address, string request = Hello)
     {
         var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         client.Bind(new IPEndPoint(IPAddress.Parse(address), 0));
         await client.ConnectAsync(server.Addresses[0], Cancelled);
         try
         {
-            await client.SendAsync(Encoding.ASCII.GetBytes(Hello), Cancelled);
+            await client.SendAsync(Encoding.ASCII.GetBytes(request), Cancelled);
         }
         catch (SocketException)
         {

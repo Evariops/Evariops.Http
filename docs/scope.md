@@ -43,6 +43,7 @@ server slower than it was is not taken.
 ## What production needs, and is missing
 
 - **Settings**: the transport, the connections, the backlog and the time to stop can be set; every other limit and delay is a constant.
+- **Proxies that carry TCP**: the protocol that is named PROXY is not read, nor is `Forwarded` (RFC 7239). `X-Forwarded-For` is, from the proxies that the server is told to trust.
 - **The end of a request**: a handler is not told that its client has left.
 - **Paths**: percent signs and dot segments are not normalized before routing.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
@@ -133,7 +134,8 @@ A large `Backlog` is not: what a connection sends before it is accepted stays in
 default are not.
 
 One address has three quarters of those connections at the most, or as many as `MaxConnectionsPerAddress` says. One of IPv6 counts with all those of its network of 64 bits. That leaves places to the others when a
-client wants them all, and does nothing against one that has many addresses. **Behind a proxy, all clients come from one address**: say how many it may have.
+client wants them all, and does nothing against one that has many addresses. **Behind a proxy, all clients come from one address**: name it in
+`TrustedProxies`, and it may have as many as there are.
 
 ## The QUIC in C#
 

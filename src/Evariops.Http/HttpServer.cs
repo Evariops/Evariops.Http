@@ -33,6 +33,7 @@ public sealed class HttpServer : IAsyncDisposable
 
     private readonly ConcurrentDictionary<ServerConnection, Endpoint> _connections = new();
     private readonly ClientCounts? _clients; // null: an address may have them all
+    private readonly TrustedProxies? _proxies;
     private readonly CancellationTokenSource _stopping = new();
     private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _open = 1; // the connections, and the server itself until it stops
@@ -52,6 +53,9 @@ public sealed class HttpServer : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ofOne, nameof(options));
         if (ofOne < _options.MaxConnections)
             _clients = new ClientCounts(ofOne);
+        ArgumentNullException.ThrowIfNull(_options.TrustedProxies, nameof(options));
+        if (_options.TrustedProxies.Count > 0)
+            _proxies = new TrustedProxies(_options.TrustedProxies);
         ArgumentOutOfRangeException.ThrowIfLessThan(_options.StopTimeout, TimeSpan.Zero, nameof(options));
     }
 
@@ -182,10 +186,14 @@ public sealed class HttpServer : IAsyncDisposable
         }
     }
 
-    /// <summary>Whether the address of its client may have one more.</summary>
+    /// <summary>Whether the address of its client may have one more. A proxy may: it has those of many clients.</summary>
     private bool HasPlace(ServerConnection connection)
     {
-        if (_clients is null || connection.Client is not { } client)
+        if ((_clients is null && _proxies is null) || connection.Client is not { } client)
+            return true;
+        if (_proxies is not null && _proxies.Has(client.Address))
+            connection.Proxies = _proxies;
+        if (_clients is null || connection.Proxies is not null)
             return true;
         ulong key = ClientCounts.KeyOf(client.Address);
         if (!_clients.TryAdd(key))

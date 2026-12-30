@@ -1,3 +1,5 @@
+using System.Net;
+
 namespace Evariops.Http;
 
 /// <summary>What a server may be told beside its endpoints.</summary>
@@ -24,9 +26,15 @@ public sealed class HttpServerOptions
 
     /// <summary>
     /// The connections that one address may have of those, so that no client alone takes the places of all the others. One more is closed as it comes. An address of IPv6 counts with those that share its first
-    /// 64 bits. Three quarters of <see cref="MaxConnections"/> unless it is told otherwise: behind a proxy, whose clients all come from its own address, tell it as many as there may be.
+    /// 64 bits. Three quarters of <see cref="MaxConnections"/> unless it is told otherwise. Those of <see cref="TrustedProxies"/> may have as many as there are.
     /// </summary>
     public int? MaxConnectionsPerAddress { get; init; }
+
+    /// <summary>
+    /// The proxies that stand between the server and its clients, by their networks: what they say of whom a request is of is believed (<c>X-Forwarded-For</c>, which each has to add to), and
+    /// <see cref="Exchange.Client"/> tells it. None unless told: any client could say as much of itself.
+    /// </summary>
+    public IReadOnlyList<IPNetwork> TrustedProxies { get; init; } = [];
 
     /// <summary>How long the requests that run have to end once the server stops: 30 seconds by default. What is left is cut then.</summary>
     public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);

@@ -40,7 +40,7 @@ a request whose body has no room gets a 503, and so does one whose large respons
 `IOException`, as it does for any client that is gone.
 
 `HttpServerOptions.MaxConnections` follows that memory too: one connection for each 512 KB, and 1024 at the least. Tell it another number if your clients are many and say little.
-One address has three quarters of them at the most. Behind a proxy, whose address is that of all your clients, set `MaxConnectionsPerAddress` to as many as it may open.
+One address has three quarters of them at the most, but for the proxies that you trust (see below).
 
 ## What the server tells
 
@@ -66,6 +66,15 @@ Whoever listens to .NET's metrics and traces, as the libraries of OpenTelemetry 
 | `evariops.http.held_memory`, `evariops.http.held_memory.limit` | what clients make the server hold, and what they may (see above) |
 
 The `ActivitySource` has an activity for each request, within that of its client when it sends a `traceparent`. What a handler does goes on within it.
+
+## Behind a proxy
+
+```csharp
+var options = new HttpServerOptions { TrustedProxies = [IPNetwork.Parse("10.0.0.0/8")] };
+```
+
+`Exchange.Client` tells then whom a request is of, and not which proxy it came by: the last address of `X-Forwarded-For` that is no proxy of yours. Name them all, and nobody else: a client could say
+anything of itself. Each of them has to add to that field what it was asked from, as they do unless told otherwise. These proxies may open as many connections as the server takes.
 
 ## TLS
 

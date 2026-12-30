@@ -23,8 +23,24 @@ public abstract class Exchange
     internal string? Route;
     internal System.Diagnostics.Activity? Activity;
 
-    /// <summary>Where the client is, or null: it has left already, or the host does not say.</summary>
-    public abstract IPEndPoint? Client { get; }
+    /// <summary>The connection that the request came by.</summary>
+    internal abstract Hosting.ConnectionWatch Watch { get; }
+
+    /// <summary>
+    /// Where the client is, or null: it has left already, or the host does not say. Behind a proxy that the server was told to trust (<see cref="HttpServerOptions.TrustedProxies"/>), whom that one says that the
+    /// request is of, with port 0 when it does not say it; and otherwise the proxy itself.
+    /// </summary>
+    public IPEndPoint? Client
+    {
+        get
+        {
+            if (Watch.Client is not { } peer)
+                return null;
+            if (peer.Address.IsIPv4MappedToIPv6)
+                peer = new IPEndPoint(Hosting.TrustedProxies.Plain(peer.Address), peer.Port);
+            return Watch.Proxies is { } proxies && Head is not null ? proxies.ClientOf(this, peer) : peer;
+        }
+    }
 
     /// <summary>The version of HTTP that it speaks (<see cref="HttpVersion"/>).</summary>
     public abstract Version Version { get; }

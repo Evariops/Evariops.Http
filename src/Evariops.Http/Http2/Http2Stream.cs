@@ -49,7 +49,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     /// <summary>Whether more of its body came than is read for nothing.</summary>
     public bool IsBodyLarge => _bodyReceived > 256 * 1024;
 
-    public override IPEndPoint? Client => connection.Client;
+    internal override ConnectionWatch Watch => connection.Watch;
 
     public override Version Version => HttpVersion.Version20;
 

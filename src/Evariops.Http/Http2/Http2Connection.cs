@@ -77,8 +77,7 @@ internal sealed class Http2Connection
         watch.WaitsFor = WaitsFor;
     }
 
-    /// <summary>Where its client is.</summary>
-    public IPEndPoint? Client => _watch.Client;
+    public ConnectionWatch Watch => _watch;
 
     private long _moved, _movedThen;     // bytes of bodies, sent and received
     private int _turns, _turnsThen;      // of frames read
@@ -720,7 +719,7 @@ internal sealed class Http2Connection
     {
         stream.IsServed = true;
         if (error is not null)
-            _watch.Observer.Failed(error, stream, Client);
+            _watch.Observer.Failed(error, stream, stream.Client);
         stream.End(error);
         if (stream.IsWatched)
             _watch.Observer.End(stream, error);

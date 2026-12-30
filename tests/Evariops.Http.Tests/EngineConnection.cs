@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using Evariops.Http.Hosting;
 
@@ -8,6 +9,8 @@ internal sealed class EngineConnection : WireInMemory
 {
     private sealed class Watch(EngineConnection connection, CancellationToken stopping) : ConnectionWatch(connection.Input, stopping)
     {
+        public override IPEndPoint? Client => connection.Client;
+
         protected internal override void Abort(string reason) => connection.Aborted = reason;
     }
 
@@ -18,6 +21,9 @@ internal sealed class EngineConnection : WireInMemory
         Clock = new Watch(this, _stopping.Token);
         Served = HttpEngine.ServeAsync(this, router, Clock, isHttp2);
     }
+
+    /// <summary>Where the client is.</summary>
+    public IPEndPoint? Client { get; set; }
 
     /// <summary>The engine's time, which a test moves by a second with <see cref="ConnectionWatch.Look"/>.</summary>
     public ConnectionWatch Clock { get; }

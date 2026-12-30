@@ -48,8 +48,7 @@ internal sealed class Http3Connection
 
     private const int OfStream = 8 * 1024; // that one costs by itself, with what QUIC has of it
 
-    /// <summary>Where its client is.</summary>
-    public IPEndPoint? Client => _watch.Client;
+    public ConnectionWatch Watch => _watch;
 
     private long _held; // of the responses, in memory of the connection
     private long _costs; // of the streams themselves, with their heads
@@ -253,7 +252,7 @@ internal sealed class Http3Connection
             catch (Exception e)
             {
                 error = e;
-                _watch.Observer.Failed(e, stream, Client);
+                _watch.Observer.Failed(e, stream, stream.Client);
             }
         }
         else

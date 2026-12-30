@@ -3,6 +3,7 @@ Evariops.Http.Exchange
 Evariops.Http.Exchange.AddHeader(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.AddTrailer(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.Authority.get -> System.ReadOnlySpan<byte>
+Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 Evariops.Http.Exchange.GetHeader(int index, out System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.HeaderCount.get -> int
 Evariops.Http.Exchange.Path.get -> System.ReadOnlySpan<byte>
@@ -53,6 +54,8 @@ Evariops.Http.HttpServerOptions.StopTimeout.get -> System.TimeSpan
 Evariops.Http.HttpServerOptions.StopTimeout.init -> void
 Evariops.Http.HttpServerOptions.Transport.get -> Evariops.Http.HttpTransport
 Evariops.Http.HttpServerOptions.Transport.init -> void
+Evariops.Http.HttpServerOptions.TrustedProxies.get -> System.Collections.Generic.IReadOnlyList<System.Net.IPNetwork>!
+Evariops.Http.HttpServerOptions.TrustedProxies.init -> void
 Evariops.Http.HttpTransport
 Evariops.Http.HttpTransport.Automatic = 0 -> Evariops.Http.HttpTransport
 Evariops.Http.HttpTransport.Rings = 1 -> Evariops.Http.HttpTransport
@@ -94,7 +97,6 @@ Evariops.Http.WebSockets.WebSocketLink.Dispose() -> void
 Evariops.Http.WebSockets.WebSocketLink.TryRead(out Evariops.Http.WebSockets.MessageKind kind, out System.ReadOnlySpan<byte> message) -> bool
 Evariops.Http.WebSockets.WebSocketLink.WaitAsync() -> System.Threading.Tasks.ValueTask<bool>
 Evariops.Http.WebSockets.WebSocketLink.Write(Evariops.Http.WebSockets.MessageKind kind, System.ReadOnlySpan<byte> message) -> void
-abstract Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 abstract Evariops.Http.Exchange.ContentLength.get -> long?
 abstract Evariops.Http.Exchange.FlushAsync() -> System.Threading.Tasks.ValueTask
 abstract Evariops.Http.Exchange.HasStarted.get -> bool

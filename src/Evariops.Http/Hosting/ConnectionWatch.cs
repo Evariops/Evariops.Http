@@ -70,6 +70,9 @@ public abstract class ConnectionWatch
     /// <summary>Where the client is, or null: it has left already, or the host does not say.</summary>
     public virtual IPEndPoint? Client => null;
 
+    /// <summary>When its client is one of these: it says whom each request is of.</summary>
+    internal TrustedProxies? Proxies { get; set; }
+
     /// <summary>Who is told of what becomes of the connection and of its requests.</summary>
     internal Observer Observer { get; set; } = Observer.None;
 

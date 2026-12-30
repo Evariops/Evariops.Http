@@ -93,7 +93,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         {
                             _failure = e;
                             if (_stage == Stage.Upgraded)
-                                watch.Observer.Failed(e, null, Client); // the request that began the WebSocket is forgotten
+                                watch.Observer.Failed(e, null, watch.Client); // the request that began the WebSocket is forgotten
                             else
                                 watch.Observer.Failed(e, this, Client);
                             watch.Told = e;
@@ -207,7 +207,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         trailers.Release();
     }
 
-    public override IPEndPoint? Client => watch.Client;
+    internal override ConnectionWatch Watch => watch;
 
     public override Version Version => _isOld ? HttpVersion.Version10 : HttpVersion.Version11;
 
