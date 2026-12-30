@@ -13,7 +13,7 @@ public sealed class TlsProfiles : IDisposable
 
     public TlsProfiles()
     {
-        Assert.SkipUnless(TlsProfile.Strict.IsSupported && TlsProfile.Web.IsSupported, "The cryptography below has not all of the profiles.");
+        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsProfile.Strict) && UnderTest.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profiles.");
         (_strict, _web) = (new TestIdentity(TlsProfile.Strict), new TestIdentity(TlsProfile.Web));
     }
 

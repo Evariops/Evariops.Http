@@ -15,10 +15,13 @@ public sealed class Http3OnRingsTests() : Http3Tests(HttpTransport.Rings);
 
 public sealed class Http3OnSocketsTests() : Http3Tests(HttpTransport.Sockets);
 
+public sealed class Http3ByAwsLcTests() : Http3Tests(HttpTransport.Automatic, isAwsLc: true);
+
 /// <summary>HTTP/3 over the network, from a port to a handler and back, asked by the QUIC of OpenSSL.</summary>
 public abstract class Http3Tests : IAsyncDisposable
 {
     private readonly HttpTransport _transport;
+    private readonly TlsCryptography _cryptography;
     private static readonly byte[] s_large = [.. Enumerable.Range(0, 5_000_000).Select(static i => (byte)(i * 31 >> 3))];
 
     private readonly TaskCompletionSource _began = new(TaskCreationOptions.RunContinuationsAsynchronously), _goesOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -28,8 +31,9 @@ public abstract class Http3Tests : IAsyncDisposable
     private readonly Router _router;
     private HttpServer _server;
 
-    protected Http3Tests(HttpTransport transport)
+    protected Http3Tests(HttpTransport transport, bool isAwsLc = false)
     {
+        _cryptography = isAwsLc ? UnderTest.AwsLc : UnderTest.Cryptography;
         Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
         _transport = transport;
         _router = new Router()
@@ -109,23 +113,23 @@ public abstract class Http3Tests : IAsyncDisposable
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
-    /// <summary>The certificates that can be had here: that of browsers needs .NET 11.</summary>
-    private TlsCertificate[] Certificates => TlsProfile.Web.IsSupported ? [_strict.ToCertificate(), _web.ToCertificate()] : [_strict.ToCertificate()];
+    /// <summary>The certificates that can be had here: that of browsers needs .NET 11, or AWS-LC.</summary>
+    private TlsCertificate[] Certificates => _cryptography.Supports(TlsProfile.Web) ? [_strict.ToCertificate(), _web.ToCertificate()] : [_strict.ToCertificate()];
 
     private HttpServer NewServer(int mostConnections = int.MaxValue, int? ofOneAddress = null) =>
-        new(_router, new HttpServerOptions { Transport = _transport, MaxConnections = mostConnections, MaxConnectionsPerAddress = ofOneAddress });
+        new(_router, new HttpServerOptions { Transport = _transport, MaxConnections = mostConnections, MaxConnectionsPerAddress = ofOneAddress, Cryptography = _cryptography });
 
     private void Start(int mostConnections = int.MaxValue, int? ofOneAddress = null)
     {
         _server = NewServer(mostConnections, ofOneAddress).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Certificates);
         _server.Start();
-        Assert.Equal(_transport == HttpTransport.Rings, _server.IsOnRings);
+        Assert.True(_transport == HttpTransport.Automatic || _server.IsOnRings == (_transport == HttpTransport.Rings));
     }
 
     /// <summary>A client of one profile or the other, that says of itself what it has to.</summary>
     private async Task<OpenSslQuic> ConnectAsync(bool isStrict = true, IPEndPoint? address = null)
     {
-        Assert.SkipUnless(isStrict || TlsProfile.Web.IsSupported, "The cryptography below has not all of the profile.");
+        Assert.SkipUnless(isStrict || _cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
         OpenSslQuic client = await OpenSslQuic.ConnectAsync(address ?? _server.Addresses[0], isStrict ? _strict.CertificateFile : _web.CertificateFile, isStrict ? "MLKEM1024" : "X25519MLKEM768");
         lock (_clients)
             _clients.Add(client);

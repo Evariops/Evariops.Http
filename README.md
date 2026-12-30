@@ -6,7 +6,7 @@
 A small, fast HTTP server for .NET that stands on its own. No ASP.NET Core, no framework: a server, a router, and your code.
 
 It speaks HTTP/1.1, HTTP/2, HTTP/3 and WebSockets, does its own TLS 1.3, serves static files and compresses responses. We wrote all of that in C#, QUIC and the TLS
-handshake included. The cryptography underneath is OpenSSL's, through .NET: some things are better not improvised.
+handshake included. The cryptography underneath is OpenSSL's, through .NET, or AWS-LC's if you add it: some things are better not improvised.
 
 > **This is an alpha.** There is no package yet, and the API will still change. Look around, play with it, tell us what breaks, but don't put it in
 > production just yet.
@@ -107,6 +107,15 @@ Browsers start with HTTP/2, and only move to HTTP/3 once a response tells them w
 
 When you renew a certificate, just replace the files: the server notices, and nobody is disconnected.
 
+**Faster TLS.** Most of what a new HTTPS connection costs is cryptography. A third library, `Evariops.Http.AwsLc`, does it with [AWS-LC](https://github.com/aws/aws-lc) instead of the system's
+OpenSSL, and halves that cost or better:
+
+```csharp
+var app = new HttpServer(new HttpServerOptions { Cryptography = AwsLcCryptography.Instance });
+```
+
+Your clients won't notice. You take on one duty, though: your distribution won't patch it for you, so keep the package up to date.
+
 **And also** logs that say why somebody could not connect, gRPC-ready trailers, WebSocket compression, OpenTelemetry-style metrics and traces, limits against slow or greedy clients, and a shutdown that lets
 running requests finish.
 
@@ -137,7 +146,7 @@ don't pass, with the reasons.
 - **It runs on Linux only**, for now.
 - **TLS is 1.3 with a post-quantum key exchange, or nothing.** That is on purpose, and it has a price: browsers older than Chrome and Edge 131, Firefox 132 or
   Safari 26 are turned away. By Cloudflare's count, that is still over a quarter of browser traffic.
-- **There are two TLS profiles.** `Web` is the one for browsers, and needs .NET 11. `Strict`, the default, is post-quantum down to the certificate: it is for
+- **There are two TLS profiles.** `Web` is the one for browsers, and needs .NET 11, or .NET 10 with `Evariops.Http.AwsLc`. `Strict`, the default, is post-quantum down to the certificate: it is for
   services where you run both ends, and no browser supports it yet. An endpoint can offer both.
 - **.NET's `HttpClient` can't reach it over HTTP/3**, because it offers no post-quantum key exchange there. Over HTTP/3, use a browser or a recent curl.
 - **Handlers shouldn't block.** Awaiting is fine; a `Task.Result` holds up other clients too. If you can't avoid it, there is an option: `HandlersMayBlock`.
@@ -148,6 +157,7 @@ don't pass, with the reasons.
 
 - [The guide to the server](src/Evariops.Http/README.md): options, memory, logs and metrics, proxies, TLS, stopping.
 - [The guide to HTTP/3](src/Evariops.Http.Quic/README.md).
+- [The guide to AWS-LC](src/Evariops.Http.AwsLc/README.md).
 - [The scope](docs/scope.md): what is covered, what is left out, what is still missing, and why.
 
 To build everything and run the tests, you also need the .NET 10 runtime:

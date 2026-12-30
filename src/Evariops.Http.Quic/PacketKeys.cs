@@ -7,30 +7,26 @@ namespace Evariops.Http.Quic;
 /// <summary>What hides the numbers of the packets of one way of a connection, and a few bits of their first byte (RFC 9001, 5.4): AES of what the packet holds.</summary>
 internal sealed class HeaderKey : IDisposable
 {
-    private const int Block = 16;
+    private const int Block = TlsBlock.Length;
 
     /// <summary>The bytes that a packet has at least from its number on.</summary>
     public const int LeastLength = PacketNumber.MostBytes + Block;
 
-    private readonly Aes _aes = Aes.Create();
-    private readonly ICryptoTransform _transform;
-    private readonly byte[] _sample = new byte[Block], _mask = new byte[Block]; // the one form of AES in .NET that makes nothing anew takes arrays
+    private readonly TlsBlock _aes;
+    private readonly byte[] _mask = new byte[Block];
 
-    public HeaderKey(HashAlgorithmName hash, int keyLength, ReadOnlySpan<byte> secret)
+    public HeaderKey(TlsCryptography cryptography, HashAlgorithmName hash, int keyLength, ReadOnlySpan<byte> secret)
     {
-        var key = new byte[keyLength];
-        KeySchedule.ExpandLabel(hash, secret, "quic hp"u8, default, key);
-        _aes.Mode = CipherMode.ECB; // of one block, which is no message
-        _aes.Padding = PaddingMode.None;
-        _transform = _aes.CreateEncryptor(key, null);
+        Span<byte> key = stackalloc byte[keyLength];
+        KeySchedule.ExpandLabel(cryptography, hash, secret, "quic hp"u8, default, key);
+        _aes = cryptography.NewBlock(key);
         CryptographicOperations.ZeroMemory(key);
     }
 
     /// <summary>Hides what is shown, and shows what is hidden, but for which bytes are the number: those are told by the first byte once that is shown.</summary>
     private ReadOnlySpan<byte> Mask(ReadOnlySpan<byte> packet, int numberAt)
     {
-        packet.Slice(numberAt + PacketNumber.MostBytes, Block).CopyTo(_sample);
-        _transform.TransformBlock(_sample, 0, Block, _mask, 0);
+        _aes.Encrypt(packet.Slice(numberAt + PacketNumber.MostBytes, Block), _mask);
         return _mask;
     }
 
@@ -57,32 +53,28 @@ internal sealed class HeaderKey : IDisposable
         return numberLength;
     }
 
-    public void Dispose()
-    {
-        _transform.Dispose();
-        _aes.Dispose();
-    }
+    public void Dispose() => _aes.Dispose();
 }
 
 /// <summary>What protects the payload of the packets of one way, by AES-GCM (RFC 9001, 5.3). They are opened and sealed where they lie.</summary>
 internal sealed class PayloadKey : IDisposable
 {
-    public const int Tag = 16;
+    public const int Tag = TlsCipher.Tag;
 
     /// <summary>The packets that a key may seal, and those that a connection may fail to open (RFC 9001, 6.6).</summary>
     public const long MostSealed = 1L << 23, MostFailed = 1L << 52;
 
-    private const int Nonce = 12;
+    private const int Nonce = TlsCipher.Nonce;
 
-    private readonly AesGcm _cipher;
+    private readonly TlsCipher _cipher;
     private readonly byte[] _iv = new byte[Nonce];
 
-    public PayloadKey(HashAlgorithmName hash, int keyLength, ReadOnlySpan<byte> secret)
+    public PayloadKey(TlsCryptography cryptography, HashAlgorithmName hash, int keyLength, ReadOnlySpan<byte> secret)
     {
         Span<byte> key = stackalloc byte[keyLength];
-        KeySchedule.ExpandLabel(hash, secret, "quic key"u8, default, key);
-        KeySchedule.ExpandLabel(hash, secret, "quic iv"u8, default, _iv);
-        _cipher = new AesGcm(key, Tag);
+        KeySchedule.ExpandLabel(cryptography, hash, secret, "quic key"u8, default, key);
+        KeySchedule.ExpandLabel(cryptography, hash, secret, "quic iv"u8, default, _iv);
+        _cipher = cryptography.NewCipher(key);
         CryptographicOperations.ZeroMemory(key);
     }
 
@@ -100,7 +92,7 @@ internal sealed class PayloadKey : IDisposable
     {
         Span<byte> nonce = stackalloc byte[Nonce], text = packet[payloadAt..^Tag];
         WriteNonce(nonce, number);
-        _cipher.Encrypt(nonce, text, text, packet[^Tag..], packet[..payloadAt]);
+        _cipher.Seal(nonce, text, text, packet[^Tag..], packet[..payloadAt]);
     }
 
     /// <summary>False when the packet was not made by this key and with this number, or was changed since.</summary>
@@ -110,15 +102,7 @@ internal sealed class PayloadKey : IDisposable
             return false;
         Span<byte> nonce = stackalloc byte[Nonce], text = packet[payloadAt..^Tag];
         WriteNonce(nonce, number);
-        try
-        {
-            _cipher.Decrypt(nonce, text, packet[^Tag..], text, packet[..payloadAt]);
-            return true;
-        }
-        catch (AuthenticationTagMismatchException)
-        {
-            return false;
-        }
+        return _cipher.TryOpen(nonce, text, packet[^Tag..], text, packet[..payloadAt]);
     }
 
     public void Dispose() => _cipher.Dispose();
@@ -133,32 +117,33 @@ internal sealed class PacketKeys : IDisposable
     private readonly HeaderKey _theirHeader, _ourHeader;
     private readonly PayloadKey _theirs, _ours;
 
-    private PacketKeys(HashAlgorithmName hash, int keyLength, ReadOnlySpan<byte> theirs, ReadOnlySpan<byte> ours)
+    private PacketKeys(TlsCryptography cryptography, HashAlgorithmName hash, int keyLength, ReadOnlySpan<byte> theirs, ReadOnlySpan<byte> ours)
     {
-        (_theirHeader, _ourHeader) = (new HeaderKey(hash, keyLength, theirs), new HeaderKey(hash, keyLength, ours));
-        (_theirs, _ours) = (new PayloadKey(hash, keyLength, theirs), new PayloadKey(hash, keyLength, ours));
+        (_theirHeader, _ourHeader) = (new HeaderKey(cryptography, hash, keyLength, theirs), new HeaderKey(cryptography, hash, keyLength, ours));
+        (_theirs, _ours) = (new PayloadKey(cryptography, hash, keyLength, theirs), new PayloadKey(cryptography, hash, keyLength, ours));
     }
 
     /// <summary>
     /// Those of the Initial (RFC 9001, 5.2), from the name that the client first gave the server. They hide nothing: they show that who answers has seen what the client sent.
     /// AES-128 is what the RFC has for them, whatever TLS agrees on later.
     /// </summary>
+    /// <param name="cryptography">By whose algorithms.</param>
     /// <param name="destination">The name.</param>
     /// <param name="isServer">Which end this is.</param>
-    public static PacketKeys OfInitial(ReadOnlySpan<byte> destination, bool isServer = true)
+    public static PacketKeys OfInitial(TlsCryptography cryptography, ReadOnlySpan<byte> destination, bool isServer = true)
     {
         ReadOnlySpan<byte> salt = [0x38, 0x76, 0x2C, 0xF7, 0xF5, 0x59, 0x34, 0xB3, 0x4D, 0x17, 0x9A, 0xE6, 0xA4, 0xC8, 0x0C, 0xAD, 0xCC, 0xBB, 0x7F, 0x0A];
         const int KeyLength = 16;
         HashAlgorithmName hash = HashAlgorithmName.SHA256;
         Span<byte> initial = stackalloc byte[SHA256.HashSizeInBytes], client = stackalloc byte[initial.Length], server = stackalloc byte[initial.Length];
-        HKDF.Extract(hash, destination, salt, initial);
-        KeySchedule.ExpandLabel(hash, initial, "client in"u8, default, client);
-        KeySchedule.ExpandLabel(hash, initial, "server in"u8, default, server);
-        return isServer ? new PacketKeys(hash, KeyLength, client, server) : new PacketKeys(hash, KeyLength, server, client);
+        cryptography.Extract(hash, destination, salt, initial);
+        KeySchedule.ExpandLabel(cryptography, hash, initial, "client in"u8, default, client);
+        KeySchedule.ExpandLabel(cryptography, hash, initial, "server in"u8, default, server);
+        return isServer ? new PacketKeys(cryptography, hash, KeyLength, client, server) : new PacketKeys(cryptography, hash, KeyLength, server, client);
     }
 
     /// <summary>Those of the Handshake, from the secrets of TLS.</summary>
-    public static PacketKeys OfHandshake(ReadOnlySpan<byte> theirs, ReadOnlySpan<byte> ours) => new(TlsProfile.Hash, TlsProfile.KeyLength, theirs, ours);
+    public static PacketKeys OfHandshake(TlsCryptography cryptography, ReadOnlySpan<byte> theirs, ReadOnlySpan<byte> ours) => new(cryptography, TlsProfile.Hash, TlsProfile.KeyLength, theirs, ours);
 
     /// <summary>Makes a packet of what lies there, whose header was written and whose last <see cref="PayloadKey.Tag"/> bytes are left.</summary>
     /// <param name="packet">The packet. Its number and its payload have <see cref="PacketNumber.MostBytes"/> bytes at least, padding included.</param>

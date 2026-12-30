@@ -12,6 +12,8 @@ using static Evariops.Http.Tests.Http2.FrameClient;
 namespace Evariops.Http.Tests;
 
 /// <summary>What is told of requests: to whoever the server was told of, and to those that listen to the metrics and the traces of .NET. The same, whatever the version of HTTP.</summary>
+/// <remarks>What .NET measures is of the whole process: no other server is to answer meanwhile.</remarks>
+[Collection(nameof(Alone))]
 public sealed class ObservingTests
 {
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
@@ -259,3 +261,7 @@ public sealed class ObservingTests
         Assert.Null(Activity.Current);
     }
 }
+
+/// <summary>Tests that run when no other does.</summary>
+[CollectionDefinition(nameof(Alone), DisableParallelization = true)]
+public sealed class Alone;

@@ -1,6 +1,4 @@
 using System.Net;
-using System.Reflection;
-using Evariops.Http.Quic;
 using Evariops.Http.Tls;
 
 namespace Evariops.Http.Server.Bench;
@@ -8,11 +6,10 @@ namespace Evariops.Http.Server.Bench;
 /// <summary>The server that is measured. It tells its ports, and stops once nobody listens to it.</summary>
 internal static class Serving
 {
-    public static async Task<int> RunAsync(string identities)
+    public const string DotNet = "dotnet", AwsLc = "aws-lc";
+
+    public static async Task<int> RunAsync(string cryptography, string identities)
     {
-        // Were it renamed in src/, the server would have .NET's again, and nobody would see
-        if (typeof(RecordKeys).GetField("_cipher", BindingFlags.Instance | BindingFlags.NonPublic)?.FieldType != typeof(AesGcm) || typeof(AesGcm).Assembly != typeof(Serving).Assembly)
-            throw new InvalidOperationException("The records are not of the cryptography that is chosen.");
         TlsCertificate web = Read(identities, "web", TlsProfile.Web), strict = Read(identities, "strict", TlsProfile.Strict);
         byte[] large = new byte[64 * 1024], huge = new byte[1024 * 1024];
         Router router = new Router()
@@ -31,9 +28,14 @@ internal static class Serving
                 exchange.RespondWith("application/octet-stream"u8, huge);
                 return default;
             });
+        var options = new HttpServerOptions
+        {
+            Cryptography = cryptography == AwsLc ? AwsLcCryptography.Instance : TlsCryptography.DotNet,
+            MaxConnections = 10_000,
+            MaxConnectionsPerAddress = 10_000,
+        };
         var here = new IPEndPoint(IPAddress.Loopback, 0);
-        await using HttpServer server = new HttpServer(router, new HttpServerOptions { MaxConnections = 10_000, MaxConnectionsPerAddress = 10_000 })
-            .Listen(here).Listen(here, web).Listen(here, strict).ListenHttp3(here, web);
+        await using HttpServer server = new HttpServer(router, options).Listen(here).Listen(here, web).Listen(here, strict).ListenHttp3(here, web);
         server.Start();
         Console.WriteLine(string.Join(',', server.Addresses.Select(static a => a.Port)));
         await Console.In.ReadToEndAsync();

@@ -9,8 +9,11 @@ using Evariops.IO.Rings.Transport;
 namespace Evariops.Http.Tests.Server;
 
 /// <summary>A server on ports of its own: HTTP/1.1 and HTTP/2 in clear, and both over TLS, by either of its profiles, with certificates made for the run.</summary>
-public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
+public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = false) : IAsyncLifetime
 {
+    /// <summary>By whose algorithms its TLS is made.</summary>
+    internal TlsCryptography Cryptography { get; } = isAwsLc ? AwsLcCryptography.Instance : UnderTest.Cryptography;
+
     private readonly TestIdentity _strict = new(), _web = new(TlsProfile.Web);
     private readonly string _directory = Directory.CreateTempSubdirectory("evariops-http-").FullName;
     private HttpServer? _server;
@@ -30,7 +33,7 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        if (transport == HttpTransport.Rings && !RingTransport.IsAvailable())
+        if ((transport == HttpTransport.Rings && !RingTransport.IsAvailable()) || (isAwsLc && !AwsLcCryptography.IsSupported))
             return; // its tests are skipped
         string files = Path.Combine(_directory, "files");
         Directory.CreateDirectory(files);
@@ -65,12 +68,12 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
             .Map(Verb.Get, "/ws", Echo);
 
         var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(router, new HttpServerOptions { Transport = transport })
+        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Cryptography = Cryptography })
             .Listen(any)
             .ListenHttp2(any)
-            .Listen(any, TlsProfile.Web.IsSupported ? [_web.ToCertificate(), _strict.ToCertificate()] : [_strict.ToCertificate()]);
+            .Listen(any, Cryptography.Supports(TlsProfile.Web) ? [_web.ToCertificate(), _strict.ToCertificate()] : [_strict.ToCertificate()]);
         _server.Start();
-        Assert.Equal(transport == HttpTransport.Rings, _server.IsOnRings);
+        Assert.True(transport == HttpTransport.Automatic || _server.IsOnRings == (transport == HttpTransport.Rings));
         (Http1Port, Http2Port, TlsPort) = (_server.Addresses[0].Port, _server.Addresses[1].Port, _server.Addresses[2].Port);
     }
 
@@ -103,3 +106,5 @@ public sealed class RingsFixture() : ServerFixture(HttpTransport.Rings);
 
 /// <summary>The same server on the sockets of .NET.</summary>
 public sealed class SocketsFixture() : ServerFixture(HttpTransport.Sockets);
+
+public sealed class AwsLcFixture() : ServerFixture(HttpTransport.Automatic, isAwsLc: true);

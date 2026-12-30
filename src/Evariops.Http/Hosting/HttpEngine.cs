@@ -36,14 +36,15 @@ public static class HttpEngine
     /// <param name="tls">
     /// A certificate, or several, of either profile and of any hosts, as <see cref="HttpServer.Listen(System.Net.IPEndPoint, TlsCertificate[])"/> takes them. The host renews them (<see cref="TlsCertificate.Renew"/>).
     /// </param>
+    /// <param name="cryptography">By whose algorithms, or null: those of .NET.</param>
     /// <exception cref="ArgumentException">There is none, one that no client would get, or they do not offer the same versions of HTTP.</exception>
-    /// <exception cref="PlatformNotSupportedException">Connections cannot agree on a profile here (<see cref="TlsProfile.IsSupported"/>).</exception>
-    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, IReadOnlyList<TlsCertificate> tls)
+    /// <exception cref="PlatformNotSupportedException">Connections cannot agree on a profile here (<see cref="TlsCryptography.Supports"/>).</exception>
+    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, IReadOnlyList<TlsCertificate> tls, TlsCryptography? cryptography = null)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(watch);
-        TlsOffer offer = TlsOffer.Of(tls);
+        TlsOffer offer = TlsOffer.Of(tls, cryptography ?? TlsCryptography.DotNet);
         offer.ThrowUnlessSupported();
         return ServeTls(transport, router, watch, offer);
     }

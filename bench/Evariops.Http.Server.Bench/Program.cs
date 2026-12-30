@@ -4,18 +4,18 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Evariops.Http.Server.Bench;
-using Chosen = Evariops.Http.Chosen;
+using Evariops.Http.Tls;
 
 // What a request costs the server, by whose cryptography it has:
 //   dotnet run --project bench/Evariops.Http.Server.Bench -c Release -- [what the names of the rows hold]
 // One server for each, on a core that nothing else is put on, and one client at a time, on others.
-if (args is ["serve", var identities])
-    return await Serving.RunAsync(identities);
+if (args is ["serve", var cryptography, var identities])
+    return await Serving.RunAsync(cryptography, identities);
 if (args is ["load", var what, .. var servers])
     return Load.Run(what, servers);
-if (!Evariops.Http.AwsLc.AwsLc.IsThere)
+if (!AwsLcCryptography.IsSupported)
 {
-    Console.Error.WriteLine("AWS-LC is not there. To make it, with git, CMake and a C compiler:\n  dotnet build bench/Evariops.Http.AwsLc -t:BuildAwsLc");
+    Console.Error.WriteLine("AWS-LC is not there. To make it, with git, CMake and a C compiler:\n  dotnet build src/Evariops.Http.AwsLc -t:BuildAwsLc");
     return 1;
 }
 
@@ -25,19 +25,19 @@ try
 {
     Files.Write(directory);
     List<string> told = [];
-    foreach (string name in (string[])[Load.NoTls, Chosen.DotNet, Chosen.OpenSsl, Chosen.AwsLc])
+    foreach (string name in (string[])[Load.NoTls, Serving.DotNet, Serving.AwsLc])
     {
         // Each has a process: .NET compiles by what one does, and one that does two things does neither as well
-        Process server = Start([Cores.Server], ["serve", directory], (Chosen.Variable, name == Load.NoTls ? Chosen.DotNet : name), ("DOTNET_PROCESSOR_COUNT", "1"));
+        Process server = Start([Cores.Server], ["serve", name, directory], ("DOTNET_PROCESSOR_COUNT", "1"));
         running.Add(server);
         string ports = await server.StandardOutput.ReadLineAsync() ?? throw new InvalidOperationException($"The server with {name} does not start.");
         told.Add($"{name},{server.Id},{ports}");
     }
 
-    Console.WriteLine($".NET {Environment.Version}; {Evariops.Http.AwsLc.AwsLc.Version}; the server on CPU {Cores.Server}, the client on {Cores.Client.Length} others.\n");
+    Console.WriteLine($".NET {Environment.Version}; {AwsLcCryptography.Version}; the server on CPU {Cores.Server}, the client on {Cores.Client.Length} others.\n");
     Console.WriteLine("Microseconds that each keeps the core of the server busy, and how many it answers in a second. A question mark: it was not the same twice.\n");
-    Console.WriteLine($"| {"",-44} | {"no TLS",18} | {".NET",18} | {"OpenSSL, directly",18} | {"AWS-LC",18} |");
-    Console.WriteLine($"|:{new string('-', 44)}-|{string.Concat(Enumerable.Repeat("-------------------:|", 4))}");
+    Console.WriteLine($"| {"",-44} | {"no TLS",18} | {".NET",18} | {"AWS-LC",18} |");
+    Console.WriteLine($"|:{new string('-', 44)}-|{string.Concat(Enumerable.Repeat("-------------------:|", 3))}");
     foreach (Scenario scenario in Scenario.All.Where(s => args.Length == 0 || s.Title.Contains(args[0], StringComparison.OrdinalIgnoreCase)))
     {
         // The strict profile has a group that OpenSSL offers nobody unless it is told
@@ -49,7 +49,7 @@ try
         Dictionary<string, string> cells = lines.Select(static l => l.Split('\t')).ToDictionary(static l => l[0], static l =>
             $"{double.Parse(l[1], CultureInfo.InvariantCulture).ToString("N1", CultureInfo.InvariantCulture)} ({double.Parse(l[2], CultureInfo.InvariantCulture).ToString("N0", CultureInfo.InvariantCulture)}){l[3]}");
         string Cell(string name) => cells.GetValueOrDefault(name, "–");
-        Console.WriteLine($"| {scenario.Title,-44} | {Cell(Load.NoTls),18} | {Cell(Chosen.DotNet),18} | {Cell(Chosen.OpenSsl),18} | {Cell(Chosen.AwsLc),18} |");
+        Console.WriteLine($"| {scenario.Title,-44} | {Cell(Load.NoTls),18} | {Cell(Serving.DotNet),18} | {Cell(Serving.AwsLc),18} |");
     }
 
     return 0;

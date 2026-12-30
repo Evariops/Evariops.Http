@@ -3,8 +3,16 @@ using Evariops.Http.Tls;
 
 namespace Evariops.Http.Tests.Tls;
 
+public sealed class StrictOpenSslHandshakeTests() : StrictHandshakeTests(isAwsLc: false);
+
+public sealed class StrictAwsLcHandshakeTests() : StrictHandshakeTests(isAwsLc: true);
+
+public sealed class WebOpenSslHandshakeTests() : WebHandshakeTests(isAwsLc: false);
+
+public sealed class WebAwsLcHandshakeTests() : WebHandshakeTests(isAwsLc: true);
+
 /// <summary>What a server has unless it is told otherwise: post-quantum, and nothing else.</summary>
-public sealed class StrictOpenSslHandshakeTests() : OpenSslHandshakeTests(isStrict: true)
+public abstract class StrictHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(isStrict: true, isAwsLc)
 {
     /// <summary>
     /// The key that it begins with is of a group that the server does not take: it is asked for one that is. The browsers that have ML-KEM by itself do so, once
@@ -35,7 +43,7 @@ public sealed class StrictOpenSslHandshakeTests() : OpenSslHandshakeTests(isStri
 }
 
 /// <summary>What a server has for browsers, when it is told so.</summary>
-public sealed class WebOpenSslHandshakeTests() : OpenSslHandshakeTests(isStrict: false)
+public abstract class WebHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(isStrict: false, isAwsLc)
 {
     /// <summary>What Chrome, Firefox and Safari begin with, as they are installed; and one that has the group, and begins with another key.</summary>
     [Theory]
@@ -65,13 +73,15 @@ public sealed class WebOpenSslHandshakeTests() : OpenSslHandshakeTests(isStrict:
 /// <summary>Handshakes with a client that is not ours, which checks the certificate, the signature and all that was said.</summary>
 public abstract class OpenSslHandshakeTests : IDisposable
 {
+    private readonly TlsCryptography _cryptography;
     private readonly TestIdentity _identity;
     private readonly string _group;
 
-    protected OpenSslHandshakeTests(bool isStrict)
+    protected OpenSslHandshakeTests(bool isStrict, bool isAwsLc)
     {
+        _cryptography = isAwsLc ? UnderTest.AwsLc : UnderTest.Cryptography;
         TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        Assert.SkipUnless(profile.IsSupported, "The cryptography below has not all of the profile.");
+        Assert.SkipUnless(_cryptography.Supports(profile), "The cryptography below has not all of the profile.");
         _identity = new TestIdentity(isStrict ? null : profile);
         Assert.Same(profile, _identity.Server.Profile);
         _group = isStrict ? "MLKEM1024" : "X25519MLKEM768";
@@ -92,7 +102,7 @@ public abstract class OpenSslHandshakeTests : IDisposable
     protected async Task RefusesAsync(string groups, string? schemes, string? suites)
     {
         using var client = new OpenSslClient(_identity.CertificateFile, groups, suites ?? "TLS_AES_256_GCM_SHA384", schemes: schemes);
-        var server = new TlsEcho(_identity.Server);
+        var server = new TlsEcho(_identity.Server, cryptography: _cryptography);
         client.Shake();
         await server.SendAsync(client.Take());
         Assert.True(server is { Served.IsCompletedSuccessfully: true, IsAgreed: false });
@@ -108,7 +118,7 @@ public abstract class OpenSslHandshakeTests : IDisposable
     /// </summary>
     private async Task<(TlsEcho Server, int Hellos)> AgreeAsync(OpenSslClient client, string[]? protocols = null, int piece = int.MaxValue, long mostRecords = RecordKeys.MostRecords, TlsCertificate? identity = null)
     {
-        var server = new TlsEcho(identity ?? _identity.Server, protocols, mostRecords);
+        var server = new TlsEcho(identity ?? _identity.Server, protocols, mostRecords, _cryptography);
         int hellos = 0;
         for (int turn = 0; turn < 6 && !(client.Shake() & server.IsAgreed); turn++)
         {

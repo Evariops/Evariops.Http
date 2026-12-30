@@ -93,6 +93,8 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     private (long Sequence, byte[] Name)? _spare;
     private readonly Queue<long> _retired = new(); // that are not used any more, for the client to know
 
+    private readonly TlsCryptography _cryptography;
+
     // The end
     private State _state;
     private long _error;
@@ -128,13 +130,14 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <param name="canMark">Whether whoever carries the datagrams can say to routers that they may mark them.</param>
     public QuicLink(TlsOffer offer, in PacketHeader first, ReadOnlySpan<byte> name, ReadOnlySpan<byte> resetToken, in QuicLimits limits, ReadOnlySpan<byte> beforeRetry, long now, Action wake, IPath? path = null, bool canMark = false)
     {
+        _cryptography = offer.Cryptography;
         _recovery = new Recovery(this, canMark);
         (_agreeBy, _idleSince) = (now + MostHandshake, now);
         (_limits, _wake) = (limits, wake);
         (_firstDestination, _name, _client) = (first.Destination.ToArray(), name.ToArray(), first.Source.ToArray());
         _firstSource = _client;
         (_requestsAllowed, _othersAllowed, _allowed) = (limits.Streams, limits.OneWayStreams, limits.ConnectionWindow);
-        _spaces[Initial].Keys = PacketKeys.OfInitial(first.Destination);
+        _spaces[Initial].Keys = PacketKeys.OfInitial(offer.Cryptography, first.Destination);
         bool isReachable = !beforeRetry.IsEmpty;
         _paths = new Paths(path) { Here = { IsReachable = isReachable } };
         _tls = new ServerHandshake(offer, this, isReachable ? TransportParameters.Write(beforeRetry, first.Destination, name, resetToken, limits)
@@ -550,9 +553,9 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     void IHandshakeCarrier.Enter(TlsLevel level, ReadOnlySpan<byte> clientSecret, ReadOnlySpan<byte> serverSecret)
     {
         if (level == TlsLevel.Handshake)
-            _spaces[Handshake].Keys = PacketKeys.OfHandshake(clientSecret, serverSecret);
+            _spaces[Handshake].Keys = PacketKeys.OfHandshake(_cryptography, clientSecret, serverSecret);
         else
-            _keys = new ApplicationKeys(clientSecret, serverSecret);
+            _keys = new ApplicationKeys(_cryptography, clientSecret, serverSecret);
     }
 
     // ---- What the client has ---------------------------------------------------------------------------------------

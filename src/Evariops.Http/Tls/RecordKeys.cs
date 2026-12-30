@@ -24,13 +24,15 @@ internal sealed class RecordKeys : IDisposable
     /// <summary>The records after which a key is worn: AES-GCM is sure up to 2^24.5 of them (RFC 9846, 5.5).</summary>
     public const long MostRecords = 1 << 24;
 
-    private const int Tag = 16, Nonce = 12;
+    private const int Tag = TlsCipher.Tag, Nonce = TlsCipher.Nonce;
 
+    private readonly TlsCryptography _cryptography;
     private readonly byte[] _secret, _iv = new byte[Nonce];
-    private AesGcm _cipher;
+    private TlsCipher _cipher;
 
-    public RecordKeys(ReadOnlySpan<byte> secret)
+    public RecordKeys(TlsCryptography cryptography, ReadOnlySpan<byte> secret)
     {
+        _cryptography = cryptography;
         _secret = secret.ToArray();
         _cipher = MakeCipher();
     }
@@ -38,12 +40,12 @@ internal sealed class RecordKeys : IDisposable
     /// <summary>The records made or opened with the key of now.</summary>
     public long Count { get; private set; }
 
-    private AesGcm MakeCipher()
+    private TlsCipher MakeCipher()
     {
         Span<byte> key = stackalloc byte[TlsProfile.KeyLength];
-        KeySchedule.ExpandLabel(TlsProfile.Hash, _secret, "key"u8, default, key);
-        KeySchedule.ExpandLabel(TlsProfile.Hash, _secret, "iv"u8, default, _iv);
-        var cipher = new AesGcm(key, Tag);
+        KeySchedule.ExpandLabel(_cryptography, TlsProfile.Hash, _secret, "key"u8, default, key);
+        KeySchedule.ExpandLabel(_cryptography, TlsProfile.Hash, _secret, "iv"u8, default, _iv);
+        TlsCipher cipher = _cryptography.NewCipher(key);
         CryptographicOperations.ZeroMemory(key);
         return cipher;
     }
@@ -52,7 +54,7 @@ internal sealed class RecordKeys : IDisposable
     public void Update()
     {
         Span<byte> next = stackalloc byte[_secret.Length];
-        KeySchedule.ExpandLabel(TlsProfile.Hash, _secret, "traffic upd"u8, default, next);
+        KeySchedule.ExpandLabel(_cryptography, TlsProfile.Hash, _secret, "traffic upd"u8, default, next);
         next.CopyTo(_secret);
         CryptographicOperations.ZeroMemory(next);
         _cipher.Dispose();
@@ -78,7 +80,7 @@ internal sealed class RecordKeys : IDisposable
         text.CopyTo(inner);
         inner[^1] = type;
         WriteNonce(nonce);
-        _cipher.Encrypt(nonce, inner, inner, record.Slice(Header + inner.Length, Tag), header);
+        _cipher.Seal(nonce, inner, inner, record.Slice(Header + inner.Length, Tag), header);
         Count++;
     }
 
@@ -91,14 +93,8 @@ internal sealed class RecordKeys : IDisposable
             throw new TlsException(TlsAlert.BadRecordMac, "A record is too short to be one.");
         Span<byte> nonce = stackalloc byte[Nonce], inner = text[..length];
         WriteNonce(nonce);
-        try
-        {
-            _cipher.Decrypt(nonce, record.Slice(Header, length), record[^Tag..], inner, record[..Header]);
-        }
-        catch (AuthenticationTagMismatchException)
-        {
+        if (!_cipher.TryOpen(nonce, record.Slice(Header, length), record[^Tag..], inner, record[..Header]))
             throw new TlsException(TlsAlert.BadRecordMac, "A record is not of this connection, or not in its place.");
-        }
 
         Count++;
         int last = inner.LastIndexOfAnyExcept((byte)0); // behind it, zeros that only make the record longer

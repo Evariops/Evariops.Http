@@ -10,6 +10,8 @@ public sealed class ServerOnRingsTests(RingsFixture server) : ServerTests(server
 
 public sealed class ServerOnSocketsTests(SocketsFixture server) : ServerTests(server), IClassFixture<SocketsFixture>;
 
+public sealed class ServerByAwsLcTests(AwsLcFixture server) : ServerTests(server), IClassFixture<AwsLcFixture>;
+
 /// <summary>The whole server, asked by .NET's own clients over the loopback.</summary>
 public abstract class ServerTests
 {
@@ -17,7 +19,7 @@ public abstract class ServerTests
 
     protected ServerTests(ServerFixture server)
     {
-        Assert.SkipUnless(server.Http1Port != 0, "io_uring is not available here.");
+        Assert.SkipUnless(server.Http1Port != 0, "io_uring is not available here, or AWS-LC was not made.");
         _server = server;
     }
 
@@ -36,7 +38,7 @@ public abstract class ServerTests
     /// <summary>Where a client goes, and how. By the web profile, .NET's own does its TLS; by the strict one, that is done for it.</summary>
     private (string Scheme, int Port, Version Version, SocketsHttpHandler Handler) To(Endpoint endpoint)
     {
-        Assert.SkipWhen(endpoint is Endpoint.Http1OverTls or Endpoint.Http2OverTls && !TlsProfile.Web.IsSupported, "The cryptography below has not all of the profile.");
+        Assert.SkipWhen(endpoint is Endpoint.Http1OverTls or Endpoint.Http2OverTls && !_server.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
         Version version = endpoint is Endpoint.Http1 or Endpoint.Http1OverTls or Endpoint.Http1OverStrictTls ? HttpVersion.Version11 : HttpVersion.Version20;
         SocketsHttpHandler handler = endpoint is Endpoint.Http1OverStrictTls or Endpoint.Http2OverStrictTls
             ? OpenSslStream.Handler(new IPEndPoint(IPAddress.Loopback, _server.TlsPort), _server.StrictCertificateFile, version.Major == 2 ? "h2" : "http/1.1")

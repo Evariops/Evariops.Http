@@ -78,6 +78,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ofOne, nameof(options));
         if (ofOne < _options.MaxConnections)
             _clients = new ClientCounts(ofOne);
+        ArgumentNullException.ThrowIfNull(_options.Cryptography, nameof(options));
         ArgumentNullException.ThrowIfNull(_options.TrustedProxies, nameof(options));
         if (_options.TrustedProxies.Count > 0)
             _proxies = new TrustedProxies(_options.TrustedProxies);
@@ -100,7 +101,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         ListenUrl where = ListenUrl.Parse(url);
         if (where.IsHttps != tls.Length > 0)
             throw new ArgumentException(where.IsHttps ? $"'{url}' takes a certificate." : $"'{url}' is in clear, and takes no certificate: https:// does.", nameof(tls));
-        return Add(where, where.IsHttps ? TlsOffer.Of(tls) : null, isHttp2: false);
+        return Add(where, where.IsHttps ? TlsOffer.Of(tls, _options.Cryptography) : null, isHttp2: false);
     }
 
     private HttpServer Add(ListenUrl where, TlsOffer? tls, bool isHttp2)
@@ -121,7 +122,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     public HttpServer Listen(IPEndPoint address, params TlsCertificate[] tls)
     {
         ArgumentNullException.ThrowIfNull(tls);
-        return Add(new Endpoint(address, tls.Length == 0 ? null : TlsOffer.Of(tls), isHttp2: false));
+        return Add(new Endpoint(address, tls.Length == 0 ? null : TlsOffer.Of(tls, _options.Cryptography), isHttp2: false));
     }
 
     /// <summary>Adds an endpoint of HTTP/2 in clear, for clients that speak it from their first byte on.</summary>
@@ -155,6 +156,9 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
 
         return this;
     }
+
+    /// <summary>By whose algorithms its TLS is made.</summary>
+    internal TlsCryptography Cryptography => _options.Cryptography;
 
     /// <summary>Adds an endpoint that another library listens to: HTTP/3 comes over UDP, that this one does not know.</summary>
     /// <param name="address">Where to listen.</param>
@@ -193,7 +197,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     /// <summary>Listens. Requests are served from here on.</summary>
     /// <exception cref="SocketException">An address cannot be listened to: the server listens to none.</exception>
     /// <exception cref="PlatformNotSupportedException">
-    /// One is of a profile of TLS that is not supported here (<see cref="TlsProfile.IsSupported"/>): the same.
+    /// One is of a profile of TLS that is not supported here (<see cref="TlsCryptography.Supports"/>): the same.
     /// </exception>
     public void Start()
     {
@@ -286,7 +290,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
                 try
                 {
                     var address = new IPEndPoint(endpoint.Address.Address, listener.Address.Port);
-                    var beside = new Endpoint(address, TlsOffer.Of(endpoint.Tls.Certificates, "h3"u8.ToArray()), isHttp2: false) { Observer = endpoint.Observer };
+                    var beside = new Endpoint(address, TlsOffer.Of(endpoint.Tls.Certificates, endpoint.Tls.Cryptography, "h3"u8.ToArray()), isHttp2: false) { Observer = endpoint.Observer };
                     http3.Add((_http3.Listens(address, beside.Tls!, context), beside));
                     endpoint.Announces = Encoding.ASCII.GetBytes($"h3=\":{_http3.AnnouncedPort ?? address.Port}\"");
                 }

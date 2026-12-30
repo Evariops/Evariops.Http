@@ -86,7 +86,7 @@ public sealed class UdpPortTests : IAsyncDisposable
     public UdpPortTests()
     {
         var context = new ListenerContext(new HttpServerOptions { Backlog = 1 }, null, CancellationToken.None, _failures.Add);
-        _endpoint = new QuicEndpoint(new IPEndPoint(IPAddress.Loopback, 0), new TlsOffer([_identity.Server], ["h3"u8.ToArray()]), context);
+        _endpoint = new QuicEndpoint(new IPEndPoint(IPAddress.Loopback, 0), new TlsOffer([_identity.Server], ["h3"u8.ToArray()], UnderTest.Cryptography), context);
     }
 
     public async ValueTask DisposeAsync()

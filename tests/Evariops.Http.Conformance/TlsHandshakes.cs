@@ -70,7 +70,7 @@ public abstract class TlsHandshakes : IDisposable
     private (ServerHandshake Server, Carrier Carrier) Serve(bool overQuic = false, params string[] protocols)
     {
         var carrier = new Carrier();
-        return (new ServerHandshake(new TlsOffer([_identity.Server], [.. protocols.Select(Encoding.ASCII.GetBytes)]), carrier, overQuic ? [1, 2, 3] : null), carrier);
+        return (new ServerHandshake(new TlsOffer([_identity.Server], [.. protocols.Select(Encoding.ASCII.GetBytes)], UnderTest.Cryptography), carrier, overQuic ? [1, 2, 3] : null), carrier);
     }
 
     private static TlsAlert Refused(ServerHandshake server, TlsLevel level, params byte[] bytes) => Assert.Throws<TlsException>(() => server.Receive(level, bytes)).Alert;

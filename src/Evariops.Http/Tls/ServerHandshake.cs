@@ -116,7 +116,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
             throw new TlsException(TlsAlert.IllegalParameter, "The second hello is for another host.");
         ServerName = hello.ServerName.ToArray();
         _identity = Choose(hello);
-        KeySchedule keys = _keys ??= new KeySchedule(TlsProfile.Hash);
+        KeySchedule keys = _keys ??= new KeySchedule(offer.Cryptography, TlsProfile.Hash);
         HasEarlyData = hello.HasEarlyData;
         WantsDisguise = !hello.SessionId.IsEmpty;
         if (!hello.TryFindShare(Profile.Group, out ReadOnlySpan<byte> theirs))
@@ -189,7 +189,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
             for (int i = 0; i < MostSessions && _resumed < 0 && !sessions.IsAtEnd; i++)
             {
                 ReadOnlySpan<byte> session = ClientHello.TakeSession(ref sessions), proof = proofOfEach.ShortVector(0);
-                if (!_identity!.Sessions.TryOpen(session, secret, out long since))
+                if (!_identity!.Sessions.TryOpen(offer.Cryptography, session, secret, out long since))
                     continue;
                 if (!keys.Resume(secret, proof))
                     throw new TlsException(TlsAlert.DecryptError, "The client has not the secret of its session."); // and no other is looked at (4.3.11)
@@ -263,7 +263,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         Span<byte> client = stackalloc byte[keys.Length], server = stackalloc byte[keys.Length];
         try
         {
-            KeyExchange.Answer(Profile, theirs, share[4..], shared);
+            KeyExchange.Answer(offer.Cryptography, Profile, theirs, share[4..], shared);
             BinaryPrimitives.WriteUInt16BigEndian(share, Profile.Group);
             BinaryPrimitives.WriteUInt16BigEndian(share[2..], (ushort)Profile.ServerShare);
             RandomNumberGenerator.Fill(random);
@@ -380,7 +380,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         int at = Begin(HandshakeType.CertificateVerify);
         WriteShort(Profile.Scheme);
         Span<byte> room = _out.GetSpan(2 + TlsProfile.MostSignature);
-        int length = _identity!.Sign(content, room[2..]);
+        int length = _identity!.Sign(offer.Cryptography, content, room[2..]);
         BinaryPrimitives.WriteUInt16BigEndian(room, (ushort)length);
         _out.Advance(2 + length);
         End(at);
@@ -422,7 +422,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         {
             Span<byte> message = _out.GetSpan(Header + Body)[..(Header + Body)], body = message[Header..], session = body.Slice(Lifetime + Mask + 1 + Nonce + 2, Sessions.Length);
             _keys.MakeSession([i], secret);
-            TimeSpan lifetime = _identity!.Sessions.Seal(secret, _since, session);
+            TimeSpan lifetime = _identity!.Sessions.Seal(offer.Cryptography, secret, _since, session);
             BinaryPrimitives.WriteInt32BigEndian(message, (HandshakeType.NewSessionTicket << 24) | Body);
             BinaryPrimitives.WriteUInt32BigEndian(body, (uint)Math.Max(lifetime.TotalSeconds, 0));
             RandomNumberGenerator.Fill(body.Slice(Lifetime, Mask)); // hides the age that the client tells

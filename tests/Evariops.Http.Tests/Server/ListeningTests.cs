@@ -24,7 +24,7 @@ public abstract class ListeningTests
     protected ListeningTests(HttpTransport transport)
     {
         Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
-        _options = new HttpServerOptions { Transport = transport };
+        _options = new HttpServerOptions { Transport = transport, Cryptography = UnderTest.Cryptography };
     }
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
@@ -288,5 +288,28 @@ public abstract class ListeningTests
         Assert.Throws<InvalidOperationException>(inClear.Start);
         await using HttpServer twice = NewServer().Listen("https://127.0.0.1:0", identity.Server).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), identity.Server).UseHttp3();
         Assert.Throws<InvalidOperationException>(twice.Start);
+    }
+
+    /// <summary>However an endpoint of TLS is added, and HTTP/3 beside it, its connections have the algorithms that the server was told.</summary>
+    [Fact]
+    public async Task All_of_TLS_is_by_the_cryptography_of_the_server()
+    {
+        using var identity = new TestIdentity();
+        TlsCryptography awsLc = UnderTest.AwsLc;
+        TlsCryptography? beside = null;
+        await using HttpServer server = new HttpServer(new HttpServerOptions { Transport = _options.Transport, Cryptography = awsLc }).MapGet("/hello", static exchange => exchange.Text("hello"u8))
+            .Listen("https://127.0.0.1:0", identity.Server)
+            .UseHttp3((address, offer, context) =>
+            {
+                beside = offer.Cryptography;
+                return new Http.Quic.QuicEndpoint(address, offer, context);
+            }, announcedPort: null);
+        server.Start();
+        Assert.Same(awsLc, beside);
+        Assert.False(identity.Server.Identity.IsSignedBy(awsLc));
+        using var client = new HttpClient(OpenSslStream.Handler(server.Addresses[0], identity.CertificateFile, "h2")) { DefaultRequestVersion = HttpVersion.Version20, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact };
+        Assert.Equal("hello", await client.GetStringAsync("http://localhost/hello", TestContext.Current.CancellationToken));
+        Assert.True(identity.Server.Identity.IsSignedBy(awsLc));
+        Assert.False(identity.Server.Identity.IsSignedBy(TlsCryptography.DotNet));
     }
 }

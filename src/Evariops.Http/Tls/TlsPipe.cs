@@ -19,6 +19,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 
     private readonly IDuplexPipe _transport;
     private readonly long _mostRecords;
+    private readonly TlsCryptography _cryptography;
     private ServerHandshake? _handshake; // until it is over
 
     // What reads
@@ -44,6 +45,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     {
         _transport = transport;
         _mostRecords = mostRecords;
+        _cryptography = offer.Cryptography;
         _handshake = new ServerHandshake(offer, this);
         Input = new Reader(this);
         Output = new Writer(this);
@@ -187,11 +189,11 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     void IHandshakeCarrier.Enter(TlsLevel level, ReadOnlySpan<byte> clientSecret, ReadOnlySpan<byte> serverSecret)
     {
         _ours?.Dispose();
-        _ours = new RecordKeys(serverSecret);
+        _ours = new RecordKeys(_cryptography, serverSecret);
         if (level == TlsLevel.Handshake)
-            _theirs = new RecordKeys(clientSecret);
+            _theirs = new RecordKeys(_cryptography, clientSecret);
         else
-            _theirNext = new RecordKeys(clientSecret); // once it has finished
+            _theirNext = new RecordKeys(_cryptography, clientSecret); // once it has finished
     }
 
     // ---- What the client says -----------------------------------------------------------------------------------

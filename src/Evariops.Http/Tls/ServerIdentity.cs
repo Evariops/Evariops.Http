@@ -20,7 +20,7 @@ internal enum HostMatch
 internal sealed class ServerIdentity : IDisposable
 {
     private readonly X509Certificate2 _certificate;
-    private readonly ConcurrentBag<IDisposable> _keys = []; // the same key, for one connection at a time each
+    private readonly ConcurrentDictionary<TlsCryptography, TlsSigner> _signers = new(); // one for each that a server has, and they are one or two
 
     /// <summary>What its clients are to have.</summary>
     public TlsProfile Profile { get; }
@@ -77,10 +77,8 @@ internal sealed class ServerIdentity : IDisposable
         }
     }
 
-#pragma warning disable SYSLIB5006 // these two were experimental in .NET 10, and are not in .NET 11
+#pragma warning disable SYSLIB5006 // it was experimental in .NET 10, and is not in .NET 11
     private static MLDsa? PublicKeyOf(X509Certificate2 certificate) => certificate.GetMLDsaPublicKey();
-
-    private static MLDsa PrivateKeyOf(X509Certificate2 certificate) => certificate.GetMLDsaPrivateKey()!;
 #pragma warning restore SYSLIB5006
 
     private bool IsOfProfile(X509Certificate2 certificate)
@@ -142,30 +140,17 @@ internal sealed class ServerIdentity : IDisposable
         to[2] = (byte)length;
     }
 
-    /// <summary>Signs, and gives the bytes of the signature.</summary>
-    public int Sign(ReadOnlySpan<byte> content, Span<byte> into)
-    {
-        if (!_keys.TryTake(out IDisposable? key))
-            key = Profile == TlsProfile.Strict ? PrivateKeyOf(_certificate) : _certificate.GetECDsaPrivateKey()!;
-        int length;
-        if (key is MLDsa lattice)
-        {
-            length = lattice.Algorithm.SignatureSizeInBytes;
-            lattice.SignData(content, into[..length]);
-        }
-        else if (!((ECDsa)key).TrySignData(content, into, HashAlgorithmName.SHA384, DSASignatureFormat.Rfc3279DerSequence, out length))
-        {
-            throw new CryptographicException("The certificate cannot sign.");
-        }
+    /// <summary>For tests: whether a connection was signed for by these algorithms.</summary>
+    internal bool IsSignedBy(TlsCryptography cryptography) => _signers.ContainsKey(cryptography);
 
-        _keys.Add(key);
-        return length;
-    }
+    /// <summary>Signs by whose algorithms the server has, and gives the bytes of the signature.</summary>
+    public int Sign(TlsCryptography cryptography, ReadOnlySpan<byte> content, Span<byte> into) =>
+        _signers.GetOrAdd(cryptography, static (c, identity) => c.NewSigner(identity._certificate, identity.Profile), this).Sign(content, into);
 
     public void Dispose()
     {
-        while (_keys.TryTake(out IDisposable? key))
-            key.Dispose();
+        foreach (TlsSigner signer in _signers.Values)
+            signer.Dispose();
         _certificate.Dispose();
         Sessions.Dispose();
     }

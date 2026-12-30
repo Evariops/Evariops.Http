@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>The cryptography of AWS-LC for the TLS of Evariops.Http: new connections in half the time, or less.</Description>
+    <PackageTags>http;tls;post-quantum;aws-lc;cryptography;server;performance;linux</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <!-- The server knows nothing of this library, and does without it -->
+  <ItemGroup>
+    <ProjectReference Include="../Evariops.Http/Evariops.Http.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Evariops.Http.Tests" />
+  </ItemGroup>
+
+  <!-- AWS-LC, from the sources of who makes it (AwsLc.targets), for each system that .NET has a server on -->
+  <Import Project="AwsLc.targets" />
+
+</Project>

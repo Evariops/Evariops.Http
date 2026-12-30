@@ -1,14 +1,12 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)] // the one beside the program, and never one of the system
-
 namespace Evariops.Http.AwsLc;
 
 /// <summary>What is called of <c>libcrypto</c>, as <c>include/openssl</c> of AWS-LC declares it: <c>aead.h</c>, <c>hkdf.h</c>, <c>hmac.h</c>, <c>digest.h</c>, <c>evp.h</c>, <c>aes.h</c> and <c>curve25519.h</c>.</summary>
 internal static unsafe partial class Native
 {
-    private const string Library = "awslc";
+    public const string Library = "awslc"; // libawslc.so: libcrypto is also what OpenSSL is called
 
     public const int MlKem768 = 989, MlKem1024 = 990; // nid.h
 
@@ -25,6 +23,7 @@ internal static unsafe partial class Native
     [LibraryImport(Library)] public static partial void ERR_clear_error();
     [LibraryImport(Library)] public static partial byte* ERR_error_string_n(uint error, byte* into, nuint length);
 
+    [LibraryImport(Library)] public static partial nint EVP_aead_aes_128_gcm();
     [LibraryImport(Library)] public static partial nint EVP_aead_aes_256_gcm();
     [LibraryImport(Library)] public static partial AeadHandle EVP_AEAD_CTX_new(nint aead, byte* key, nuint keyLength, nuint tagLength);
     [LibraryImport(Library)] public static partial void EVP_AEAD_CTX_free(nint context);
@@ -34,6 +33,7 @@ internal static unsafe partial class Native
     [LibraryImport(Library)] public static partial int AES_set_encrypt_key(byte* key, uint bits, byte* schedule);
     [LibraryImport(Library)] public static partial void AES_encrypt(byte* from, byte* into, byte* schedule);
 
+    [LibraryImport(Library)] public static partial nint EVP_sha256();
     [LibraryImport(Library)] public static partial nint EVP_sha384();
     [LibraryImport(Library)] public static partial DigestHandle EVP_MD_CTX_new();
     [LibraryImport(Library)] public static partial void EVP_MD_CTX_free(nint context);

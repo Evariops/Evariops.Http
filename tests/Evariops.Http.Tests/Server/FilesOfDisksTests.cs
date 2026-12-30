@@ -62,7 +62,7 @@ public sealed class FilesOfDisksTests : IDisposable
     private static HttpServer Start(Router router, By by, params TlsCertificate[] tls)
     {
         Assert.SkipUnless(by == By.Sockets || RingTransport.IsAvailable(), "io_uring is not available here.");
-        HttpServer server = new HttpServer(router, new HttpServerOptions { Transport = by == By.Sockets ? HttpTransport.Sockets : HttpTransport.Rings, HandlersMayBlock = by == By.RingsAndThreadPool })
+        HttpServer server = new HttpServer(router, new HttpServerOptions { Cryptography = UnderTest.Cryptography, Transport = by == By.Sockets ? HttpTransport.Sockets : HttpTransport.Rings, HandlersMayBlock = by == By.RingsAndThreadPool })
             .Listen(new IPEndPoint(IPAddress.Loopback, 0))
             .ListenHttp2(new IPEndPoint(IPAddress.Loopback, 0));
         if (tls.Length > 0)
@@ -121,7 +121,7 @@ public sealed class FilesOfDisksTests : IDisposable
     [InlineData(By.Sockets)]
     public async Task A_file_goes_through_TLS(By by)
     {
-        Assert.SkipUnless(TlsProfile.Web.IsSupported, "The cryptography below has not all of the profile.");
+        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
         byte[] content = Bytes(3_012_345);
         Make(Path.Combine(_onDisk, "a"), content);
         using var identity = new TestIdentity(TlsProfile.Web);

@@ -103,7 +103,7 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
         private byte[] Expand(string label, int length)
         {
             var bytes = new byte[length];
-            KeySchedule.ExpandLabel(HashAlgorithmName.SHA384, _secret, System.Text.Encoding.ASCII.GetBytes(label), default, bytes);
+            KeySchedule.ExpandLabel(TlsCryptography.DotNet, HashAlgorithmName.SHA384, _secret, System.Text.Encoding.ASCII.GetBytes(label), default, bytes);
             return bytes;
         }
 
@@ -139,7 +139,7 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
         }
     }
 
-    private readonly KeySchedule _keys = new(HashAlgorithmName.SHA384);
+    private readonly KeySchedule _keys = new(TlsCryptography.DotNet, HashAlgorithmName.SHA384);
     private readonly byte[] _application = new byte[48];
     private Protection? _ours, _theirs;
     private byte[] _finish = [], _handshake = [];

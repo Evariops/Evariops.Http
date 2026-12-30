@@ -53,6 +53,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Evariops.Http.Quic" />
+    <InternalsVisibleTo Include="Evariops.Http.AwsLc" />
+    <InternalsVisibleTo Include="Evariops.Http.Crypto.Bench" />
     <InternalsVisibleTo Include="Evariops.Http.Tests" />
     <InternalsVisibleTo Include="Evariops.Http.Conformance" />
     <InternalsVisibleTo Include="Evariops.Http.Resilience" />

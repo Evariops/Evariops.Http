@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using Evariops.Http.Tls;
 
 namespace Evariops.Http.Quic;
 
@@ -35,7 +36,7 @@ internal static class OtherPackets
     }
 
     /// <summary>To a client that is not served, though nothing is wrong with what it sent (RFC 9000, 10.2.3 and 20.1). Gives its length.</summary>
-    public static int WriteRefusal(Span<byte> to, in PacketHeader received)
+    public static int WriteRefusal(Span<byte> to, TlsCryptography cryptography, in PacketHeader received)
     {
         const int NumberLength = 4;
         int numberAt = PacketHeader.WriteLong(to, PacketKind.Initial, received.Source, received.Destination, NumberLength);
@@ -45,7 +46,7 @@ internal static class OtherPackets
         writer.Number(FrameType.Padding); // no frame in particular
         writer.Number(0);
         int length = numberAt + NumberLength + writer.Length + PayloadKey.Tag;
-        using PacketKeys keys = PacketKeys.OfInitial(received.Destination);
+        using PacketKeys keys = PacketKeys.OfInitial(cryptography, received.Destination);
         keys.Seal(to[..length], numberAt, NumberLength, number: 0);
         return length;
     }

@@ -23,14 +23,11 @@ public sealed class TlsProfile
     private TlsProfile(ushort group, ushort scheme, int clientShare, int serverShare, int secret) =>
         (Group, Scheme, ClientShare, ServerShare, SharedSecret) = (group, scheme, clientShare, serverShare, secret);
 
-    /// <summary>Whether connections can agree on it here: it needs OpenSSL 3.5 below .NET, and <see cref="Web"/> needs .NET 11.</summary>
-    public bool IsSupported => MLKem.IsSupported && (this == Strict ? MLDsa.IsSupported : HasX25519);
-
-#if NET11_0_OR_GREATER
-    private static bool HasX25519 => X25519DiffieHellman.IsSupported;
-#else
-    private static bool HasX25519 => false;
-#endif
+    /// <summary>
+    /// Whether connections can agree on it here by the algorithms of .NET: it needs OpenSSL 3.5 below, and <see cref="Web"/> needs .NET 11. Those of another library say so themselves
+    /// (<see cref="TlsCryptography.Supports"/>).
+    /// </summary>
+    public bool IsSupported => TlsCryptography.DotNet.Supports(this);
 
     /// <summary>TLS_AES_256_GCM_SHA384, for both.</summary>
     internal const ushort Suite = 0x1302;

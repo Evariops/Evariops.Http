@@ -8,7 +8,7 @@ server slower than it was is not taken.
 - **It stands alone.** `Evariops.Http` is one library, that references .NET itself, the rings of Evariops.IO and the codecs of its responses: no
   ASP.NET Core, no framework. A test holds it to that.
 - **No dependency is the goal.** What is managed is .NET itself and libraries of Evariops already. What is native goes one after the other (see
-  below), and a test holds the list: it may only shrink.
+  below), and a test holds the list: it may only shrink. That is of the server. What comes in a library beside it, that nobody has to take, is another matter: AWS-LC is one.
 - **Everything is .NET.** The tests, conformance suites, load tools and scripts of this repository are C#. None of them needs a container, another
   language or another repository.
 - **Only what an application or a host needs is public**, and each change to it is declared (`PublicAPI.Unshipped.txt`).
@@ -64,7 +64,7 @@ server slower than it was is not taken.
 
 | What | For | How it goes |
 |:--|:--|:--|
-| OpenSSL 3.5, by `System.Security.Cryptography` | the algorithms of TLS | Those in C#, which is another project |
+| OpenSSL 3.5, by `System.Security.Cryptography` | the algorithms of TLS | Those of AWS-LC, for who takes `Evariops.Http.AwsLc`. Certificates are still read by it. In C#, they would be another project: nothing promises that what .NET compiles takes the same time whatever the secret |
 | libc (`statx`) | the cache of files, and those of the certificates | nothing: it is Linux itself |
 
 ## The cache of files
@@ -105,7 +105,8 @@ Where the thread pool serves (`HandlersMayBlock`, .NET's sockets, HTTP/3), a thr
 TLS 1.3 (RFC 9846) and no version before. `ServerHandshake` does no input nor output: it takes the messages of a client, gives those of the server and the
 secrets, and is made to serve QUIC (RFC 9001) as well as TCP. QUIC needs those secrets, which neither `SslStream` nor the `TlsBufferSession` of .NET 11 gives.
 `TlsPipe` carries it over TCP, then opens and makes the records of the connection.
-The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later: to have them in C# is another project.
+The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later, or those of AWS-LC (`TlsCryptography`). Whose they are is told to a server, and each of its connections has them of one: the
+handshake, the records and the packets know neither.
 
 There are two profiles, each with one of each algorithm. A certificate goes with one, and an endpoint has certificates of one of them, or of both. With both for a host, **a
 client that has all of strict gets strict**, whatever it would rather have, and asked for its key if it did not send it; one that has all of web gets web; and one that has
@@ -117,7 +118,7 @@ some of each gets nothing.
 | Key exchange | `MLKEM1024` | `X25519MLKEM768` (RFC 10024) |
 | Certificate | ML-DSA-87 | ECDSA, P-384 |
 | Records | AES-256-GCM | AES-256-GCM |
-| .NET | 10 or later | 11, the first to have X25519 |
+| .NET | 10 or later | 11, the first to have X25519; 10 with AWS-LC |
 
 **Strict** is the CNSA 2.0 profile of the NSA: what is asymmetric in it is post-quantum, and nothing else is taken. `MLKEM1024` is the one size of ML-KEM by itself that
 BoringSSL, NSS, Go, OpenSSL, AWS-LC, s2n, rustls and GnuTLS all have. **Web** makes two exceptions, no more: X25519 beside ML-KEM and never by itself, and a
@@ -264,13 +265,13 @@ exchange of keys are refused, as any that has none: those of Meta, Alibaba and L
 |:--|:--|
 | `src/Evariops.Http` | the server, one folder for each namespace |
 | `src/Evariops.Http.Quic` | HTTP/3 over UDP: QUIC |
+| `src/Evariops.Http.AwsLc` | the cryptography of AWS-LC, for a server that is told so |
 | `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. HTTP/3 is asked by the QUIC of OpenSSL |
 | `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000, 9001 and 9002, case by case and section by section, over connections in memory |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |
-| `bench/Evariops.Http.AwsLc` | what the server takes of cryptography, by AWS-LC: only to be measured, nothing in `src` knows of it |
-| `bench/Evariops.Http.Crypto.Bench` | that against what the server has, call by call and for a whole connection |
-| `bench/Evariops.Http.Server.Bench` | the server itself with either, and what a request costs it |
+| `bench/Evariops.Http.Crypto.Bench` | what each call to the cryptography costs, by .NET and by AWS-LC |
+| `bench/Evariops.Http.Server.Bench` | what a request costs the server, with either |
 
 Still to come, each of them in C#:
 

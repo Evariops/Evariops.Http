@@ -57,18 +57,21 @@ public sealed class KeyScheduleTests
     private const string HandshakeIv =
         "5d313eb2671276ee13000b30";
 
-    [Fact]
-    public void The_secrets_are_those_of_the_RFC()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_secrets_are_those_of_the_RFC(bool isAwsLc)
     {
-        using var keys = new KeySchedule(HashAlgorithmName.SHA256);
+        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet;
+        using var keys = new KeySchedule(cryptography, HashAlgorithmName.SHA256);
         byte[] client = new byte[32], server = new byte[32], proof = new byte[32], key = new byte[16], iv = new byte[12];
         keys.Add(Convert.FromHexString(ClientHello));
         keys.Add(Convert.FromHexString(ServerHello));
         keys.EnterHandshake(Convert.FromHexString(Shared), client, server);
         Assert.Equal((ClientHandshake, ServerHandshake), (Convert.ToHexStringLower(client), Convert.ToHexStringLower(server)));
 
-        KeySchedule.ExpandLabel(HashAlgorithmName.SHA256, server, "key"u8, default, key);
-        KeySchedule.ExpandLabel(HashAlgorithmName.SHA256, server, "iv"u8, default, iv);
+        KeySchedule.ExpandLabel(cryptography, HashAlgorithmName.SHA256, server, "key"u8, default, key);
+        KeySchedule.ExpandLabel(cryptography, HashAlgorithmName.SHA256, server, "iv"u8, default, iv);
         Assert.Equal((HandshakeKey, HandshakeIv), (Convert.ToHexStringLower(key), Convert.ToHexStringLower(iv)));
 
         foreach (string message in (string[])[EncryptedExtensions, Certificate, CertificateVerify])
@@ -122,10 +125,13 @@ public sealed class KeyScheduleTests
     private const string SecondServerHandshake =
         "fe927ae271312e8bf0275b581c54eef020450dc4ecffaa05a1a35d27518e7803";
 
-    [Fact]
-    public void The_secrets_of_a_session_that_goes_on_are_those_of_the_RFC()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_secrets_of_a_session_that_goes_on_are_those_of_the_RFC(bool isAwsLc)
     {
-        using var keys = new KeySchedule(HashAlgorithmName.SHA256);
+        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet;
+        using var keys = new KeySchedule(cryptography, HashAlgorithmName.SHA256);
         byte[] client = new byte[32], server = new byte[32], proof = Convert.FromHexString(Proof);
         keys.Add(Convert.FromHexString(SecondClientHello));
         Assert.False(keys.Resume(new byte[32], proof));

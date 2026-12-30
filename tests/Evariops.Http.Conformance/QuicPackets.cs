@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Evariops.Http.Quic;
+using Evariops.Http.Tests.Tls;
+using Evariops.Http.Tls;
 
 namespace Evariops.Http.Conformance;
 
@@ -11,7 +13,7 @@ public sealed class QuicPackets : IDisposable
 
     private static readonly byte[] s_server = [1, 2, 3, 4, 5, 6, 7, 8], s_client = [9, 8, 7];
 
-    private readonly PacketKeys _client = PacketKeys.OfInitial(s_server, isServer: false), _serverKeys = PacketKeys.OfInitial(s_server);
+    private readonly PacketKeys _client = PacketKeys.OfInitial(TlsCryptography.DotNet, s_server, isServer: false), _serverKeys = PacketKeys.OfInitial(UnderTest.Cryptography, s_server);
 
     public void Dispose()
     {
@@ -207,7 +209,7 @@ public sealed class QuicPackets : IDisposable
     public void Bits_without_a_meaning_end_an_open_connection(byte bit)
     {
         byte[] one = RandomNumberGenerator.GetBytes(48), other = RandomNumberGenerator.GetBytes(48);
-        using ApplicationKeys client = new(one, other), server = new(other, one);
+        using ApplicationKeys client = new(TlsCryptography.DotNet, one, other), server = new(UnderTest.Cryptography, other, one);
         var packet = new byte[1 + IdLength + 1 + 10 + PayloadKey.Tag];
         int numberAt = PacketHeader.WriteShort(packet, s_server, spins: false, numberLength: 1);
         packet[0] |= bit;

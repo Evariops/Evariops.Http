@@ -28,7 +28,7 @@ public abstract class LogTests
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
-    private HttpServer NewServer(int mostConnections = 100) => new HttpServer(new HttpServerOptions { Transport = _transport, Logger = _book, MaxConnections = mostConnections, StopTimeout = TimeSpan.FromMilliseconds(100) })
+    private HttpServer NewServer(int mostConnections = 100) => new HttpServer(new HttpServerOptions { Transport = _transport, Cryptography = UnderTest.Cryptography, Logger = _book, MaxConnections = mostConnections, StopTimeout = TimeSpan.FromMilliseconds(100) })
         .MapGet("/hello", static x => x.Text("hello"u8))
         .MapGet("/waits", static async _ => await new TaskCompletionSource().Task)
         .MapGet("/fails", static _ => throw new InvalidOperationException("on purpose"));
@@ -37,9 +37,9 @@ public abstract class LogTests
     public async Task It_says_where_it_listens_and_that_it_stops()
     {
         using TestIdentity strict = new(), web = new(TlsProfile.Web);
-        await using HttpServer server = NewServer().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0").Listen("https://127.0.0.1:0", TlsProfile.Web.IsSupported ? [web.Server, strict.Server] : [strict.Server]).UseHttp3();
+        await using HttpServer server = NewServer().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0").Listen("https://127.0.0.1:0", UnderTest.Cryptography.Supports(TlsProfile.Web) ? [web.Server, strict.Server] : [strict.Server]).UseHttp3();
         server.Start();
-        string profiles = TlsProfile.Web.IsSupported ? "strict and web" : "strict";
+        string profiles = UnderTest.Cryptography.Supports(TlsProfile.Web) ? "strict and web" : "strict";
         Assert.Equal(
         [
             $"Listening at http://{server.Addresses[0]} (HTTP/1.1)",

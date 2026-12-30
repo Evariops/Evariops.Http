@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Evariops.Http.Quic;
+using Evariops.Http.Tests.Tls;
 
 namespace Evariops.Http.Tests.Quic;
 
@@ -13,7 +14,7 @@ public sealed class ApplicationKeysTests : IDisposable
     {
         private long _next, _largest = PacketNumber.None;
 
-        public ApplicationKeys Keys { get; } = new(theirs, ours, updatesAfter) { IsConfirmed = true };
+        public ApplicationKeys Keys { get; } = new(UnderTest.Cryptography, theirs, ours, updatesAfter) { IsConfirmed = true };
 
         /// <summary>A packet that says a number.</summary>
         public byte[] Send()

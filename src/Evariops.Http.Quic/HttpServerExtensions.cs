@@ -43,7 +43,7 @@ public static class HttpServerExtensions
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(tls);
-        TlsOffer offer = TlsOffer.Of(tls, "h3"u8.ToArray());
+        TlsOffer offer = TlsOffer.Of(tls, server.Cryptography, "h3"u8.ToArray());
         return server.Listen(address, offer, context => new QuicEndpoint(address, offer, context));
     }
 }

@@ -121,7 +121,7 @@ internal sealed class QuicEndpoint : ServerListener
         if (_isUnbound)
         {
             IMemoryOwner<byte> refusal = port.Rent();
-            _ = port.SendAsync(refusal, OtherPackets.WriteRefusal(refusal.Memory.Span, header), new UdpPeer(from));
+            _ = port.SendAsync(refusal, OtherPackets.WriteRefusal(refusal.Memory.Span, _offer.Cryptography, header), new UdpPeer(from));
             return null;
         }
 

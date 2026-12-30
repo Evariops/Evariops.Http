@@ -200,7 +200,7 @@ public abstract class QuicEndpointTests : IAsyncDisposable
     private protected QuicEndpoint Listen(int backlog = 512, IPAddress? address = null)
     {
         var context = new ListenerContext(new HttpServerOptions { Backlog = backlog }, _rings, _stopping.Token, _failures.Add);
-        _endpoint = new QuicEndpoint(new IPEndPoint(address ?? IPAddress.Loopback, 0), new TlsOffer([_identity.Server], ["h3"u8.ToArray()]), context);
+        _endpoint = new QuicEndpoint(new IPEndPoint(address ?? IPAddress.Loopback, 0), new TlsOffer([_identity.Server], ["h3"u8.ToArray()], UnderTest.Cryptography), context);
         _ = ServeAsync(_endpoint);
         _stranger.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         return _endpoint;
@@ -499,7 +499,7 @@ public abstract class QuicEndpointTests : IAsyncDisposable
         for (int i = 0; i < 5; i++)
         {
             var context = new ListenerContext(new HttpServerOptions(), _rings, _stopping.Token, _failures.Add);
-            var offer = new TlsOffer([_identity.Server], ["h3"u8.ToArray()]);
+            var offer = new TlsOffer([_identity.Server], ["h3"u8.ToArray()], UnderTest.Cryptography);
             var first = new QuicEndpoint(new IPEndPoint(IPAddress.Loopback, 0), offer, context);
             Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(() => new QuicEndpoint(first.Address, offer, context)).SocketErrorCode);
             await first.DisposeAsync();

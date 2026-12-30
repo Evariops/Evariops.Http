@@ -1,16 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- dotnet run -c Release (project: bench/Evariops.Http.Crypto.Bench). It measures; what it says is right is checked first. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
-    <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
+    <ProjectReference Include="../../src/Evariops.Http/Evariops.Http.csproj" />
+    <ProjectReference Include="../../src/Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 
 </Project>

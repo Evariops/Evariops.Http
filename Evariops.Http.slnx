@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Evariops.Http/Evariops.Http.csproj" />
+    <Project Path="src/Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
     <Project Path="src/Evariops.Http.Quic/Evariops.Http.Quic.csproj" />
     <Project Path="src/Evariops.Http.SourceGeneration/Evariops.Http.SourceGeneration.csproj" />
   </Folder>
@@ -11,7 +12,6 @@
     <Project Path="tests/Evariops.Http.Tests/Evariops.Http.Tests.csproj" />
   </Folder>
   <Folder Name="/bench/">
-    <Project Path="bench/Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
     <Project Path="bench/Evariops.Http.Crypto.Bench/Evariops.Http.Crypto.Bench.csproj" />
     <Project Path="bench/Evariops.Http.Server.Bench/Evariops.Http.Server.Bench.csproj" />
   </Folder>

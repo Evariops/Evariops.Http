@@ -1,3 +1,5 @@
+using Evariops.Http.Tests.Tls;
+using Evariops.Http.Tls;
 using Evariops.Http.Quic;
 
 namespace Evariops.Http.Tests.Quic;
@@ -55,10 +57,13 @@ public sealed class PacketVectorTests
         return packet;
     }
 
-    [Fact]
-    public void The_Initial_of_the_client_is_that_of_the_RFC()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_Initial_of_the_client_is_that_of_the_RFC(bool isAwsLc)
     {
-        using PacketKeys client = PacketKeys.OfInitial(Hex(FirstDestination), isServer: false), server = PacketKeys.OfInitial(Hex(FirstDestination));
+        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet;
+        using PacketKeys client = PacketKeys.OfInitial(cryptography, Hex(FirstDestination), isServer: false), server = PacketKeys.OfInitial(cryptography, Hex(FirstDestination));
         byte[] packet = Hex(ClientPacket);
         Assert.Equal(packet, Seal(client, FirstDestination, "", ClientPayload, length: 1162, numberLength: 4, number: 2));
 
@@ -70,10 +75,13 @@ public sealed class PacketVectorTests
         Assert.Equal([.. Hex(ClientPayload), .. new byte[917]], payload);
     }
 
-    [Fact]
-    public void The_Initial_of_the_server_is_that_of_the_RFC()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_Initial_of_the_server_is_that_of_the_RFC(bool isAwsLc)
     {
-        using PacketKeys client = PacketKeys.OfInitial(Hex(FirstDestination), isServer: false), server = PacketKeys.OfInitial(Hex(FirstDestination));
+        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet;
+        using PacketKeys client = PacketKeys.OfInitial(cryptography, Hex(FirstDestination), isServer: false), server = PacketKeys.OfInitial(cryptography, Hex(FirstDestination));
         byte[] packet = Seal(server, "", ServerName, ServerPayload, ServerPayload.Length / 2, numberLength: 2, number: 1);
         Assert.Equal(Hex(ServerPacket), packet);
         Assert.True(PacketHeader.TryRead(packet, 0, out PacketHeader header));

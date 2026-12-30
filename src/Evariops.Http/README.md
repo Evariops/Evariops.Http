@@ -188,7 +188,7 @@ TLS 1.3 alone, by two profiles. Each has one algorithm for each thing, and a cer
 | Key exchange | `MLKEM1024` | `X25519MLKEM768` |
 | Certificate | ML-DSA-87, from an authority of your own | ECDSA on P-384, from any |
 | Records | AES-256-GCM | AES-256-GCM |
-| Needs | .NET 10, OpenSSL 3.5 | .NET 11, OpenSSL 3.5 |
+| Needs | .NET 10, OpenSSL 3.5 | .NET 11 and OpenSSL 3.5, or AWS-LC (see below) |
 
 ```csharp
 var strict = new TlsCertificate("strict.crt", "strict.key");
@@ -201,7 +201,17 @@ give that certificate alone.
 
 **No browser has the strict profile.** The web one refuses those from before Chrome 131, Firefox 132 and Safari 26, which have no post-quantum key exchange.
 A client that has neither is refused. One that comes back within two hours goes on with its session, with a new key and without the
-certificate, as long as the process is the same. `IsSupported` tells whether a profile can be had here; a server whose profile cannot does not start.
+certificate, as long as the process is the same. `TlsCryptography.Supports` tells whether a profile can be had here; a server whose profile cannot does not start.
+
+### By whose algorithms
+
+Those are the system's OpenSSL, by .NET, unless the server is told otherwise. A library beside this one, `Evariops.Http.AwsLc`, brings those of AWS-LC, that take a new connection half as long, or less:
+
+```csharp
+var options = new HttpServerOptions { Cryptography = AwsLcCryptography.Instance };
+```
+
+Clients see no difference. [Its guide](../Evariops.Http.AwsLc/README.md) has what it brings, and what it takes on: the system does not renew it, as it does its OpenSSL.
 
 ## HTTP/3
 
@@ -219,4 +229,4 @@ Browsers come to it once a response over TLS has told them where it is: the firs
 `RunAsync` stops on Ctrl+C or SIGTERM; `StopAsync` does the same on demand. Nothing more is accepted, the connections that wait for a request
 end, and the requests that run are answered. What still runs after `HttpServerOptions.StopTimeout`, 30 seconds by default, is cut.
 
-Requirements: Linux, 6.1 or later for io_uring; .NET 10 or 11; OpenSSL 3.5 for TLS.
+Requirements: Linux, 6.1 or later for io_uring; .NET 10 or 11; OpenSSL 3.5 for TLS, unless `Evariops.Http.AwsLc` is there and the profile is the web one.

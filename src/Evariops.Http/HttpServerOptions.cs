@@ -1,5 +1,6 @@
 using System.Net;
 using Evariops.Http.Hosting;
+using Evariops.Http.Tls;
 using Microsoft.Extensions.Logging;
 
 namespace Evariops.Http;
@@ -37,6 +38,12 @@ public sealed class HttpServerOptions
     /// <see cref="Exchange.Client"/> tells it. None unless told: any client could say as much of itself.
     /// </summary>
     public IReadOnlyList<IPNetwork> TrustedProxies { get; init; } = [];
+
+    /// <summary>
+    /// By whose algorithms the TLS of the server is made, that of HTTP/3 too: those of .NET, unless it is told otherwise. Those of AWS-LC, of the library <c>Evariops.Http.AwsLc</c>, take a new connection
+    /// half as long, or less.
+    /// </summary>
+    public TlsCryptography Cryptography { get; init; } = TlsCryptography.DotNet;
 
     /// <summary>How long the requests that run have to end once the server stops: 30 seconds by default. What is left is cut then.</summary>
     public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);

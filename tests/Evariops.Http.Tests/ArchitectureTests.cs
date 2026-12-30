@@ -20,11 +20,15 @@ public sealed class ArchitectureTests
     [Fact]
     public void It_calls_no_native_library_but_that_of_the_system()
     {
-        using var file = new PEReader(File.OpenRead(s_engine.Location));
+        Assert.Equal(["libc"], NativeLibrariesOf(s_engine));
+    }
+
+    private static string[] NativeLibrariesOf(Assembly assembly)
+    {
+        using var file = new PEReader(File.OpenRead(assembly.Location));
         MetadataReader metadata = file.GetMetadataReader();
-        Assert.Equal(["libc"],
-            Enumerable.Range(1, metadata.GetTableRowCount(TableIndex.ModuleRef))
-                .Select(row => metadata.GetString(metadata.GetModuleReference(MetadataTokens.ModuleReferenceHandle(row)).Name)).Order(StringComparer.Ordinal));
+        return [..             Enumerable.Range(1, metadata.GetTableRowCount(TableIndex.ModuleRef))
+                .Select(row => metadata.GetString(metadata.GetModuleReference(MetadataTokens.ModuleReferenceHandle(row)).Name)).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>QUIC is beside the server, which does without it: it is .NET, that server and its rings, and nothing native.</summary>
@@ -34,8 +38,17 @@ public sealed class ArchitectureTests
         Assembly quic = typeof(Evariops.Http.Quic.PacketKeys).Assembly;
         Assert.All(quic.GetReferencedAssemblies(), static a => Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.Http" or "Evariops.IO.Rings.Transport", a.Name));
         Assert.DoesNotContain(s_engine.GetReferencedAssemblies(), a => a.Name == quic.GetName().Name);
-        using var file = new PEReader(File.OpenRead(quic.Location));
-        Assert.Equal(0, file.GetMetadataReader().GetTableRowCount(TableIndex.ModuleRef));
+        Assert.Empty(NativeLibrariesOf(quic));
+    }
+
+    /// <summary>AWS-LC is beside the server too: who does not take that library has no native one but the system's.</summary>
+    [Fact]
+    public void AWS_LC_needs_the_server_and_not_the_other_way_round()
+    {
+        Assembly awsLc = typeof(Evariops.Http.Tls.AwsLcCryptography).Assembly;
+        Assert.All(awsLc.GetReferencedAssemblies(), static a => Assert.True(a.Name!.StartsWith("System.", StringComparison.Ordinal) || a.Name is "Evariops.Http" or "Microsoft.Win32.Primitives", a.Name));
+        Assert.DoesNotContain(s_engine.GetReferencedAssemblies(), a => a.Name == awsLc.GetName().Name);
+        Assert.Equal(["awslc"], NativeLibrariesOf(awsLc));
     }
 
     /// <summary>What is of the wire is nobody's to use: only these namespaces are public.</summary>

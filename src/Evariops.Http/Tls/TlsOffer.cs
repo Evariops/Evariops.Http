@@ -10,8 +10,10 @@ internal sealed class TlsOffer
 {
     /// <param name="certificates">Who the server is, in any order of profiles. The first of a profile is for clients whose host is of none.</param>
     /// <param name="protocols">The protocols above (RFC 7301).</param>
-    public TlsOffer(TlsCertificate[] certificates, byte[][] protocols)
+    /// <param name="cryptography">By whose algorithms, or null: those of .NET.</param>
+    public TlsOffer(TlsCertificate[] certificates, byte[][] protocols, TlsCryptography? cryptography = null)
     {
+        Cryptography = cryptography ?? TlsCryptography.DotNet;
         Certificates = [.. certificates.OrderByDescending(static c => c.Profile == TlsProfile.Strict)];
         Protocols = protocols;
     }
@@ -21,10 +23,13 @@ internal sealed class TlsOffer
 
     public byte[][] Protocols { get; }
 
+    public TlsCryptography Cryptography { get; }
+
     /// <param name="certificates">Who the server is.</param>
+    /// <param name="cryptography">By whose algorithms.</param>
     /// <param name="protocol">The one protocol above, or null: the versions of HTTP that the certificates offer.</param>
     /// <exception cref="ArgumentException">There is none, one that no client would get, or they do not offer the same versions of HTTP.</exception>
-    public static TlsOffer Of(IReadOnlyList<TlsCertificate> certificates, byte[]? protocol = null)
+    public static TlsOffer Of(IReadOnlyList<TlsCertificate> certificates, TlsCryptography cryptography, byte[]? protocol = null)
     {
         ArgumentNullException.ThrowIfNull(certificates);
         foreach (TlsCertificate one in certificates)
@@ -34,10 +39,10 @@ internal sealed class TlsOffer
         if (certificates.Count > 1 && certificates.GroupBy(static c => c.Profile).Any(HasOneOfNobody))
             throw new ArgumentException("No client would get one of the certificates: others of its profile, before it, are of all its hosts.", nameof(certificates));
         if (protocol is not null)
-            return new TlsOffer([.. certificates], [protocol]);
+            return new TlsOffer([.. certificates], [protocol], cryptography);
         if (certificates.DistinctBy(static c => c.OffersHttp2).Count() != 1)
             throw new ArgumentException("The certificates of an endpoint offer the same versions of HTTP.", nameof(certificates));
-        return new TlsOffer([.. certificates], certificates[0].OffersHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()]);
+        return new TlsOffer([.. certificates], certificates[0].OffersHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()], cryptography);
     }
 
     /// <summary>Whether one of these, that are of one profile, is of no host that those before it are not of: it would be chosen for none.</summary>
@@ -90,7 +95,7 @@ internal sealed class TlsOffer
     /// <exception cref="PlatformNotSupportedException">They cannot.</exception>
     public void ThrowUnlessSupported()
     {
-        if (!Array.TrueForAll(Certificates, static c => c.Profile.IsSupported))
-            throw new PlatformNotSupportedException("The cryptography of .NET lacks what a profile of TLS takes: ML-KEM and ML-DSA come with OpenSSL 3.5, and X25519, for browsers, with .NET 11.");
+        if (!Array.TrueForAll(Certificates, c => Cryptography.Supports(c.Profile)))
+            throw new PlatformNotSupportedException(Cryptography.Lacks);
     }
 }

@@ -1,0 +1,6 @@
+#nullable enable
+Evariops.Http.Tls.AwsLcCryptography
+override Evariops.Http.Tls.AwsLcCryptography.Supports(Evariops.Http.Tls.TlsProfile! profile) -> bool
+static Evariops.Http.Tls.AwsLcCryptography.Instance.get -> Evariops.Http.Tls.AwsLcCryptography!
+static Evariops.Http.Tls.AwsLcCryptography.IsSupported.get -> bool
+static Evariops.Http.Tls.AwsLcCryptography.Version.get -> string?

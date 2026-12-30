@@ -18,21 +18,23 @@ internal sealed class ApplicationKeys : IDisposable
     /// <summary>One way: a key after the other.</summary>
     private sealed class Chain : IDisposable
     {
+        private readonly TlsCryptography _cryptography;
         private readonly byte[] _secret; // of the next key that this makes
 
-        public Chain(ReadOnlySpan<byte> secret)
+        public Chain(TlsCryptography cryptography, ReadOnlySpan<byte> secret)
         {
+            _cryptography = cryptography;
             _secret = secret.ToArray();
-            Header = new HeaderKey(TlsProfile.Hash, TlsProfile.KeyLength, secret);
+            Header = new HeaderKey(cryptography, TlsProfile.Hash, TlsProfile.KeyLength, secret);
         }
 
         public HeaderKey Header { get; }
 
         public PayloadKey Next()
         {
-            var key = new PayloadKey(TlsProfile.Hash, TlsProfile.KeyLength, _secret);
+            var key = new PayloadKey(_cryptography, TlsProfile.Hash, TlsProfile.KeyLength, _secret);
             Span<byte> next = stackalloc byte[_secret.Length];
-            KeySchedule.ExpandLabel(TlsProfile.Hash, _secret, "quic ku"u8, default, next);
+            KeySchedule.ExpandLabel(_cryptography, TlsProfile.Hash, _secret, "quic ku"u8, default, next);
             next.CopyTo(_secret);
             CryptographicOperations.ZeroMemory(next);
             return key;
@@ -59,13 +61,14 @@ internal sealed class ApplicationKeys : IDisposable
     private long _firstSent = long.MaxValue;          // by it too
     private long _acknowledged = PacketNumber.None;
 
+    /// <param name="cryptography">By whose algorithms.</param>
     /// <param name="theirs">The secret of what the client sends, from TLS.</param>
     /// <param name="ours">That of what it is sent.</param>
     /// <param name="updatesAfter">How many packets a key makes before this end takes the next by itself: half of what it may, for the client to have the time to follow.</param>
-    public ApplicationKeys(ReadOnlySpan<byte> theirs, ReadOnlySpan<byte> ours, long updatesAfter = PayloadKey.MostSealed / 2)
+    public ApplicationKeys(TlsCryptography cryptography, ReadOnlySpan<byte> theirs, ReadOnlySpan<byte> ours, long updatesAfter = PayloadKey.MostSealed / 2)
     {
         _updatesAfter = updatesAfter;
-        (_fromClient, _toClient) = (new Chain(theirs), new Chain(ours));
+        (_fromClient, _toClient) = (new Chain(cryptography, theirs), new Chain(cryptography, ours));
         (_theirs, _theirNext, _ours) = (_fromClient.Next(), _fromClient.Next(), _toClient.Next());
     }
 
