@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Net;
 using System.Net.Sockets;
 
 namespace Evariops.Http.Hosting;
@@ -34,12 +35,22 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
     {
         _socket = socket;
         _received = received;
+        try
+        {
+            Client = (IPEndPoint?)socket.RemoteEndPoint;
+        }
+        catch (SocketException)
+        {
+            // It has left already
+        }
     }
 
     /// <summary>The connection of a socket that was accepted, and is its own from here on.</summary>
     public static SocketConnection Of(Socket socket, CancellationToken stopping) => new(socket, new Pipe(s_received), stopping);
 
     protected override IDuplexPipe Transport => this;
+
+    public override IPEndPoint? Client { get; }
 
     PipeReader IDuplexPipe.Input => _received.Reader;
 

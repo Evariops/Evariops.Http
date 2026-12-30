@@ -29,6 +29,7 @@ public sealed class HttpServer : IAsyncDisposable
     private Task? _stopped;
 
     private readonly ConcurrentDictionary<ServerConnection, Endpoint> _connections = new();
+    private readonly ClientCounts? _clients; // null: an address may have them all
     private readonly CancellationTokenSource _stopping = new();
     private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _open = 1; // the connections, and the server itself until it stops
@@ -44,6 +45,10 @@ public sealed class HttpServer : IAsyncDisposable
         _options = options ?? new HttpServerOptions();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.MaxConnections, nameof(options));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.Backlog, nameof(options));
+        int ofOne = _options.MaxConnectionsPerAddress ?? _options.MaxConnections - _options.MaxConnections / 4;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ofOne, nameof(options));
+        if (ofOne < _options.MaxConnections)
+            _clients = new ClientCounts(ofOne);
         ArgumentOutOfRangeException.ThrowIfLessThan(_options.StopTimeout, TimeSpan.Zero, nameof(options));
     }
 
@@ -157,7 +162,7 @@ public sealed class HttpServer : IAsyncDisposable
     {
         while (await listener.AcceptAsync().ConfigureAwait(false) is { } connection)
         {
-            if (Interlocked.Increment(ref _open) - 1 > _options.MaxConnections)
+            if (Interlocked.Increment(ref _open) - 1 > _options.MaxConnections || !HasPlace(connection))
             {
                 connection.Refuse();
                 Release();
@@ -167,6 +172,18 @@ public sealed class HttpServer : IAsyncDisposable
             _connections[connection] = endpoint;
             ThreadPool.UnsafeQueueUserWorkItem(static c => _ = c.Server.ServeAsync(c.Connection, c.Endpoint), (Server: this, Connection: connection, Endpoint: endpoint), preferLocal: false);
         }
+    }
+
+    /// <summary>Whether the address of its client may have one more.</summary>
+    private bool HasPlace(ServerConnection connection)
+    {
+        if (_clients is null || connection.Client is not { } client)
+            return true;
+        ulong key = ClientCounts.KeyOf(client.Address);
+        if (!_clients.TryAdd(key))
+            return false;
+        connection.CountsFor = key;
+        return true;
     }
 
     private async Task ServeAsync(ServerConnection connection, Endpoint endpoint)
@@ -190,6 +207,8 @@ public sealed class HttpServer : IAsyncDisposable
         }
 
         _connections.TryRemove(connection, out _);
+        if (connection.CountsFor is { } key)
+            _clients!.Remove(key);
         Release();
     }
 

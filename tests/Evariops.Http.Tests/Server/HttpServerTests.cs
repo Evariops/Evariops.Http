@@ -229,6 +229,89 @@ public abstract class HttpServerTests
         Assert.EndsWith("hello", await ReadOnceAsync(third));
     }
 
+    /// <summary>An address that has all that it may leaves places to the others, and has one again once a connection of its own has ended.</summary>
+    [Fact]
+    public async Task One_address_does_not_take_all_the_places()
+    {
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, MaxConnections = 10, MaxConnectionsPerAddress = 2 });
+        using Socket first = await FromAsync(server, "127.0.0.1"), second = await FromAsync(server, "127.0.0.1");
+        Assert.EndsWith("hello", await ReadOnceAsync(first));
+        Assert.EndsWith("hello", await ReadOnceAsync(second));
+        using (Socket third = await FromAsync(server, "127.0.0.1"))
+            await IsRefusedAsync(third);
+        using Socket other = await FromAsync(server, "127.0.0.2");
+        Assert.EndsWith("hello", await ReadOnceAsync(other));
+        first.Dispose();
+        await UntilAsync(() => server.ConnectionCount == 2);
+        await Task.Delay(50, Cancelled); // its place is given back right after
+        using Socket again = await FromAsync(server, "127.0.0.1");
+        Assert.EndsWith("hello", await ReadOnceAsync(again));
+    }
+
+    /// <summary>Unless it is told otherwise, a quarter of them is for the others.</summary>
+    [Theory]
+    [InlineData(null, 6)]
+    [InlineData(8, 8)]
+    [InlineData(100, 8)]
+    public async Task One_address_has_three_quarters_of_the_places_unless_told_otherwise(int? told, int most)
+    {
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, MaxConnections = 8, MaxConnectionsPerAddress = told });
+        var clients = new List<Socket>();
+        try
+        {
+            for (int i = 0; i < most; i++)
+            {
+                clients.Add(await FromAsync(server, "127.0.0.1"));
+                Assert.EndsWith("hello", await ReadOnceAsync(clients[i]));
+            }
+
+            clients.Add(await FromAsync(server, "127.0.0.1"));
+            await IsRefusedAsync(clients[^1]);
+        }
+        finally
+        {
+            foreach (Socket client in clients)
+                client.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void An_address_may_have_one_at_the_least(int most) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HttpServer(s_router, new HttpServerOptions { MaxConnectionsPerAddress = most }));
+
+    /// <summary>It is closed, or reset when what it asked had come by then: it hears nothing either way.</summary>
+    private static async Task IsRefusedAsync(Socket client)
+    {
+        try
+        {
+            Assert.Equal(0, await client.ReceiveAsync(new byte[1], Cancelled).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancelled));
+        }
+        catch (SocketException e)
+        {
+            Assert.Equal(SocketError.ConnectionReset, e.SocketErrorCode);
+        }
+    }
+
+    /// <summary>A client that asks for a word at once, from an address of this machine.</summary>
+    private static async Task<Socket> FromAsync(HttpServer server, string address)
+    {
+        var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        client.Bind(new IPEndPoint(IPAddress.Parse(address), 0));
+        await client.ConnectAsync(server.Addresses[0], Cancelled);
+        try
+        {
+            await client.SendAsync(Encoding.ASCII.GetBytes(Hello), Cancelled);
+        }
+        catch (SocketException)
+        {
+            // It is refused already
+        }
+
+        return client;
+    }
+
     /// <summary>What is written to a client that does not read waits in few places: the kernel would take some megabytes of it, for each.</summary>
     [Fact]
     public async Task Little_is_written_to_a_client_that_does_not_read()

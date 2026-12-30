@@ -45,6 +45,8 @@ Evariops.Http.HttpServerOptions.HandlersMayBlock.init -> void
 Evariops.Http.HttpServerOptions.HttpServerOptions() -> void
 Evariops.Http.HttpServerOptions.MaxConnections.get -> int
 Evariops.Http.HttpServerOptions.MaxConnections.init -> void
+Evariops.Http.HttpServerOptions.MaxConnectionsPerAddress.get -> int?
+Evariops.Http.HttpServerOptions.MaxConnectionsPerAddress.init -> void
 Evariops.Http.HttpServerOptions.StopTimeout.get -> System.TimeSpan
 Evariops.Http.HttpServerOptions.StopTimeout.init -> void
 Evariops.Http.HttpServerOptions.Transport.get -> Evariops.Http.HttpTransport

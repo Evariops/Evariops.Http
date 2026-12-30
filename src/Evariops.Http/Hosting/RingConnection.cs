@@ -10,6 +10,8 @@ internal sealed class RingConnection(IRingConnection connection, CancellationTok
 {
     protected override IDuplexPipe Transport => connection;
 
+    public override IPEndPoint? Client => connection.RemoteAddress;
+
     public override Task EndAsync()
     {
         Enter(Phase.Ending);

@@ -40,6 +40,7 @@ a request whose body has no room gets a 503, and so does one whose large respons
 `IOException`, as it does for any client that is gone.
 
 `HttpServerOptions.MaxConnections` follows that memory too: one connection for each 512 KB, and 1024 at the least. Tell it another number if your clients are many and say little.
+One address has three quarters of them at the most. Behind a proxy, whose address is that of all your clients, set `MaxConnectionsPerAddress` to as many as it may open.
 
 ## TLS
 

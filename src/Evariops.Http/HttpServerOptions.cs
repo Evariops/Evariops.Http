@@ -22,6 +22,12 @@ public sealed class HttpServerOptions
 
     private static readonly int s_mostConnections = (int)Math.Clamp(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (512 * 1024), 1024, int.MaxValue);
 
+    /// <summary>
+    /// The connections that one address may have of those, so that no client alone takes the places of all the others. One more is closed as it comes. An address of IPv6 counts with those that share its first
+    /// 64 bits. Three quarters of <see cref="MaxConnections"/> unless it is told otherwise: behind a proxy, whose clients all come from its own address, tell it as many as there may be.
+    /// </summary>
+    public int? MaxConnectionsPerAddress { get; init; }
+
     /// <summary>How long the requests that run have to end once the server stops: 30 seconds by default. What is left is cut then.</summary>
     public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);
 

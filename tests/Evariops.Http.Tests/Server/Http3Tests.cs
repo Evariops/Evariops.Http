@@ -112,11 +112,12 @@ public abstract class Http3Tests : IAsyncDisposable
     /// <summary>The certificates that can be had here: that of browsers needs .NET 11.</summary>
     private TlsCertificate[] Certificates => TlsProfile.Web.IsSupported ? [_strict.ToCertificate(), _web.ToCertificate()] : [_strict.ToCertificate()];
 
-    private HttpServer NewServer(int mostConnections = int.MaxValue) => new(_router, new HttpServerOptions { Transport = _transport, MaxConnections = mostConnections });
+    private HttpServer NewServer(int mostConnections = int.MaxValue, int? ofOneAddress = null) =>
+        new(_router, new HttpServerOptions { Transport = _transport, MaxConnections = mostConnections, MaxConnectionsPerAddress = ofOneAddress });
 
-    private void Start(int mostConnections = int.MaxValue)
+    private void Start(int mostConnections = int.MaxValue, int? ofOneAddress = null)
     {
-        _server = NewServer(mostConnections).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Certificates);
+        _server = NewServer(mostConnections, ofOneAddress).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Certificates);
         _server.Start();
         Assert.Equal(_transport == HttpTransport.Rings, _server.IsOnRings);
     }
@@ -321,10 +322,12 @@ public abstract class Http3Tests : IAsyncDisposable
         Assert.Equal(1, _server.ConnectionCount);
     }
 
-    [Fact]
-    public async Task One_connection_too_many_is_refused()
+    [Theory]
+    [InlineData(2, null)]
+    [InlineData(100, 2)] // those of its address
+    public async Task One_connection_too_many_is_refused(int most, int? ofOneAddress)
     {
-        Start(mostConnections: 2);
+        Start(most, ofOneAddress);
         OpenSslQuic first = await ConnectAsync();
         await AssertHelloAsync(first);
         await AssertHelloAsync(await ConnectAsync());

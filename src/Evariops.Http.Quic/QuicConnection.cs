@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Net;
 using System.Security.Cryptography;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
@@ -40,6 +41,9 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
 
     private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously); // the client has been told, or has told it
     private int _isForgotten, _isCut;
+
+    /// <summary>Where its client is now: it may go elsewhere.</summary>
+    public override IPEndPoint? Client => _client.Path.RemoteAddress;
 
     /// <summary>Before anything else.</summary>
     public void Begin(QuicLink link)

@@ -50,7 +50,6 @@ server slower than it was is not taken.
 - **WebSockets**: no subprotocol, no ping of the server's own: a peer that vanished without a word is never noticed.
 - **HTTP/3**: a browser comes to it once a response has told it where it is (`alt-svc`), and handlers have to add that field themselves.
 - **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate.
-- **Many connections from one client**: nothing is counted by address. Who opens as many as the server takes leaves no place for the others, though the server lives through it.
 
 ## What a release waits for
 
@@ -132,6 +131,9 @@ below them could still fill the memory, so there is a bound for all of them toge
 `HttpServerOptions.MaxConnections` is one for each 512 KB of that same memory, and 1024 at the least, unless it is told otherwise. Many more are fine where clients say little, as on WebSockets.
 A large `Backlog` is not: what a connection sends before it is accepted stays in the kernel, where nothing here can count it. In a box of 1 GB, 4096 of them were too many, and the 512 of the
 default are not.
+
+One address has three quarters of those connections at the most, or as many as `MaxConnectionsPerAddress` says. One of IPv6 counts with all those of its network of 64 bits. That leaves places to the others when a
+client wants them all, and does nothing against one that has many addresses. **Behind a proxy, all clients come from one address**: say how many it may have.
 
 ## The QUIC in C#
 

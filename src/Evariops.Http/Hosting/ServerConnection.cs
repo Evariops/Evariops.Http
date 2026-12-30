@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Net;
 using Evariops.Http.Tls;
 
 namespace Evariops.Http.Hosting;
@@ -31,6 +32,12 @@ internal abstract class ServerConnection : ConnectionWatch
         : base(stopping)
     {
     }
+
+    /// <summary>Where its client is, or null: it has left already.</summary>
+    public abstract IPEndPoint? Client { get; }
+
+    /// <summary>The address that it counts for, once it does (<see cref="ClientCounts"/>).</summary>
+    public ulong? CountsFor { get; set; }
 
     /// <summary>Serves it until it is over, as its endpoint wants.</summary>
     public abstract Task ServeAsync(Router router, TlsOffer? tls, bool isHttp2);
@@ -85,7 +92,7 @@ internal abstract class ByteConnection(PipeReader received, CancellationToken st
 /// <summary>An address that the server listens to.</summary>
 internal abstract class ServerListener : IAsyncDisposable
 {
-    public abstract System.Net.IPEndPoint Address { get; }
+    public abstract IPEndPoint Address { get; }
 
     /// <summary>The next connection, or null once the address is no longer listened to.</summary>
     public abstract ValueTask<ServerConnection?> AcceptAsync();
