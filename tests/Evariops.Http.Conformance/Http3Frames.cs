@@ -59,6 +59,8 @@ public sealed class Http3Frames
         { "7.2.3: a push that never was is cancelled", Id, [Control(Frame(CancelPush, 0))] },
         { "7.2.4: a second SETTINGS", Unexpected, [Control(Settings_())] },
         { "7.2.4: a setting told twice", SettingsError, [[0, .. Settings_(6, 100, 6, 100)]] },
+        { "7.2.4: one that nobody knows told twice", SettingsError, [[0, .. Settings_(64, 0, 64, 0)]] },
+        { "7.2.4: the last of many told twice", SettingsError, [[0, .. Settings_([.. Enumerable.Range(100, 200).SelectMany(static i => (long[])[i, 1]), 299, 2])]] },
         { "7.2.4: settings that are cut", FrameError, [[0, .. Frame(Settings, 6)]] },
         { "7.2.4: settings too long", Load, [[0, .. Number(Settings), .. Number(1 << 20)]] },
         { "7.2.4.1: ENABLE_PUSH of HTTP/2", SettingsError, [[0, .. Settings_(2, 0)]] },
@@ -77,6 +79,8 @@ public sealed class Http3Frames
         { "9204, 4.2: a second encoder stream", StreamCreation, [[2], [2]] },
         { "9204, 4.2: a second decoder stream", StreamCreation, [[3], [3]] },
         { "9204, 4.3.1: a table larger than is allowed", EncoderError, [[2, 0x3F, 0x01]] },
+        { "9204, 4.3.1: a table of a few bytes", EncoderError, [[2, 0x20, 0x21]] },
+        { "9204, 4.3.1: a table whose size has no end", EncoderError, [[2, 0x3F, .. Enumerable.Repeat((byte)0x80, 20)]] },
         { "9204, 4.3.2: a field in a table without room", EncoderError, [[2, 0xC0, 1, (byte)'a']] },
         { "9204, 4.4.1: a block acknowledged that needed none", DecoderError, [[3, 0x80]] },
         { "9204, 4.4.3: fields counted that never were", DecoderError, [[3, 0x01]] },
@@ -98,6 +102,9 @@ public sealed class Http3Frames
     [InlineData("control", new byte[] { 0, 4, 0 })]
     [InlineData("control, before its settings", new byte[] { 0 })]
     [InlineData("encoder", new byte[] { 2 })]
+    [InlineData("encoder, that says something", new byte[] { 2, 0x20, 0x20 })]
+    [InlineData("encoder, that says half of something", new byte[] { 2, 0x20, 0x3F })]
+    [InlineData("encoder, that says more of it", new byte[] { 2, 0x3F, 0x80 })]
     [InlineData("decoder", new byte[] { 3 })]
     public async Task A_stream_that_the_connection_needs_does_not_end(string what, byte[] begins)
     {
@@ -178,6 +185,14 @@ public sealed class Http3Frames
         { "4.3: a pseudo-header after a field", Message, Block(Literal(":method", "GET"), Literal(":scheme", "https"), Literal(":authority", "a"), Literal("x", "a"), Literal(":path", "/")) },
         { "4.3.1: no method", Message, Block(Request()[1..]) },
         { "4.3.1: no scheme", Message, Block([.. Request().Where(static (_, i) => i != 1)]) },
+        { "4.3.1: an empty method", Message, Block(Request("")) },
+        { "4.3.1: an empty scheme", Message, Block([.. Request().Select(static (f, i) => i == 1 ? Literal(":scheme", "") : f)]) },
+        { "4.3.1: a scheme that is none", Message, Block([.. Request().Select(static (f, i) => i == 1 ? Literal(":scheme", "$fail") : f)]) },
+        { "4.3.1: a scheme with a separator", Message, Block([.. Request().Select(static (f, i) => i == 1 ? Literal(":scheme", "https://a") : f)]) },
+        { "4.3.1: a scheme that begins by a digit", Message, Block([.. Request().Select(static (f, i) => i == 1 ? Literal(":scheme", "1http") : f)]) },
+        { "4.3.1: an empty :authority", Message, Block([.. Request().Select(static (f, i) => i == 2 ? Literal(":authority", "") : f)]) },
+        { "4.3.1: another name in the place of :method", Message, Block([Literal(":$method", "GET"), .. Request()[1..]]) },
+        { "4.3.1: a method told again after the fields", Message, Block([.. Request(), Literal("user-agent", "a"), Literal(":method", "GET")]) },
         { "4.3.1: no path", Message, Block(Request()[..3]) },
         { "4.3.1: an empty path", Message, Block(Request("GET", "")) },
         { "4.3.1: a method told twice", Message, Block([Literal(":method", "GET"), .. Request()]) },
@@ -256,6 +271,19 @@ public sealed class Http3Frames
         var connection = new QuicInMemory(s_router);
         Assert.Equal(status, StatusOf((await (await connection.AskAsync(Block([.. Request(), Literal("x", new string('a', length))]))).AnswerAsync())[0].Payload));
         Assert.Equal(200, StatusOf((await (await connection.AskAsync(Get())).AnswerAsync())[0].Payload));
+    }
+
+    /// <summary>RFC 9110, 9.1: any token is a method, and one that is not known is not wrong. Nor is another scheme (RFC 9114, 4.3.1).</summary>
+    [Theory]
+    [InlineData("$GET", "https", 501)]
+    [InlineData("GET", "http", 200)]
+    [InlineData("GET", "HTTPS", 200)]
+    [InlineData("GET", "coap+tcp-1.0", 200)]
+    public async Task What_is_not_known_is_not_wrong(string method, string scheme, int status)
+    {
+        var connection = new QuicInMemory(s_router);
+        byte[] request = Block([.. Request(method).Select((f, i) => i == 1 ? Literal(":scheme", scheme) : f)]);
+        Assert.Equal(status, StatusOf((await (await connection.AskAsync(request)).AnswerAsync())[0].Payload));
     }
 
     [Fact]

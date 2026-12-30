@@ -13,10 +13,15 @@ internal static class Grammar
     private static readonly SearchValues<byte> s_target = SearchValues.Create("!$%&'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~|{}^`\\\"<>"u8);
     private static readonly SearchValues<byte> s_authority = SearchValues.Create("!$%&'()*+,-.0123456789:;=ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~"u8);
 
+    private static readonly SearchValues<byte> s_scheme = SearchValues.Create("+-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
+
     public static bool IsToken(ReadOnlySpan<byte> text) => !text.IsEmpty && text.IndexOfAnyExcept(s_token) < 0;
     public static bool IsLowercaseToken(ReadOnlySpan<byte> text) => !text.IsEmpty && text.IndexOfAnyExcept(s_lowercaseToken) < 0;
     public static bool IsValue(ReadOnlySpan<byte> text) => text.IndexOfAny(s_notInValues) < 0;
     public static bool IsTarget(ReadOnlySpan<byte> text) => text.IndexOfAnyExcept(s_target) < 0;
+
+    /// <summary>What a URI begins with, whether it is known or not (RFC 3986, 3.1).</summary>
+    public static bool IsScheme(ReadOnlySpan<byte> text) => !text.IsEmpty && char.IsAsciiLetter((char)text[0]) && text.IndexOfAnyExcept(s_scheme) < 0;
 
     /// <summary>A host, and perhaps a port. Without the name of a user, which has no place there.</summary>
     public static bool IsAuthority(ReadOnlySpan<byte> text)

@@ -479,6 +479,7 @@ internal sealed class Http3Connection
     private static void TakeSettings(ReadOnlySpan<byte> payload)
     {
         ulong seen = 0;
+        HashSet<long>? others = null; // that this does not know: few clients have more than one or two
         while (!payload.IsEmpty)
         {
             long value = 0;
@@ -487,7 +488,8 @@ internal sealed class Http3Connection
                 throw new Http3Exception(Http3Error.Frame, "The settings are cut.");
             payload = payload[(first + second)..];
             // Those of HTTP/2 have no place here, and none is told twice. The rest is for the server to know, which sends little enough
-            if (id is 0 or (>= 2 and <= 5) || (id == 8 && value > 1) || (id < 64 && (seen & (1UL << (int)id)) != 0))
+            bool isTwice = id < 64 ? (seen & (1UL << (int)id)) != 0 : !(others ??= []).Add(id);
+            if (id is 0 or (>= 2 and <= 5) || (id == 8 && value > 1) || isTwice)
                 throw new Http3Exception(Http3Error.Settings, "A setting is not valid.");
             if (id < 64)
                 seen |= 1UL << (int)id;
@@ -497,10 +499,18 @@ internal sealed class Http3Connection
     /// <summary>The fields that the client adds to its table, which has no room: it may only say so (RFC 9204, 4.3).</summary>
     private async Task FollowEncoderAsync(IQuicStream stream, PooledBuffer came)
     {
+        const int NoRoom = 0x20, More = 0x3F, MostBytes = 10;
+        int size = 0; // the bytes of one that goes on: it is not judged before its end, for the stream may end there, which is another error
         do
         {
-            if (came.Written.ContainsAnyExcept((byte)0x20)) // a table of 0 bytes
+            foreach (byte b in came.Written)
+            {
+                bool goesOn = size == 0 ? b == More : (b & 0x80) != 0;
+                if ((goesOn && ++size <= MostBytes) || (size == 0 && b == NoRoom))
+                    continue;
                 throw new Http3Exception(Http3Error.QpackEncoderStream, "A field is added to a table that has no room.");
+            }
+
             Noise(came.Length);
             came.Release();
         }

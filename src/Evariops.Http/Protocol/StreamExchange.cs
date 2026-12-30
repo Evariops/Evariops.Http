@@ -117,7 +117,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
                 break;
             case FieldKind.Scheme:
                 Once(Seen.Scheme);
-                _malformed |= valueLength == 0;
+                _malformed |= !Grammar.IsScheme(text);
                 break;
             case FieldKind.Authority:
                 Once(Seen.Authority);

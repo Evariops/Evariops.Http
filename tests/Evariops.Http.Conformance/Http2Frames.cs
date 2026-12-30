@@ -141,6 +141,8 @@ public sealed class Http2Frames
         { "8.3: a pseudo-header after a field", Protocol, [Begins(1, EndHeaders | EndStream, Literal(":method", "GET"), Literal(":scheme", "http"), Literal("x", "a"), Literal(":path", "/"))] },
         { "8.3.1: no method", Protocol, [Begins(1, EndHeaders | EndStream, Request()[1..])] },
         { "8.3.1: no scheme", Protocol, [Begins(1, EndHeaders | EndStream, Literal(":method", "GET"), Literal(":path", "/"))] },
+        { "8.3.1: an empty scheme", Protocol, [Begins(1, EndHeaders | EndStream, Literal(":method", "GET"), Literal(":scheme", ""), Literal(":path", "/"))] },
+        { "8.3.1: a scheme that is none", Protocol, [Begins(1, EndHeaders | EndStream, Literal(":method", "GET"), Literal(":scheme", "$fail"), Literal(":path", "/"))] },
         { "8.3.1: no path", Protocol, [Begins(1, EndHeaders | EndStream, Request()[..2])] },
         { "8.3.1: an empty path", Protocol, [Begins(1, EndHeaders | EndStream, Request(path: ""))] },
         { "8.3.1: a path that is none", Protocol, [Begins(1, EndHeaders | EndStream, Request(path: "a"))] },
