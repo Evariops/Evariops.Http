@@ -28,6 +28,7 @@ public sealed class HttpServer : IAsyncDisposable
     private readonly Lock _hold = new(); // of what follows, up to the connections
     private ServerListener[] _listeners = [];
     private Task[] _accepting = [];
+    private TlsCertificate[] _certificates = [];
     private Timer? _timer;
     private Task? _stopped;
 
@@ -37,7 +38,8 @@ public sealed class HttpServer : IAsyncDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _open = 1; // the connections, and the server itself until it stops
-    private int _isLooking;
+    private int _isLooking, _isFollowing;
+    private uint _looks;
 
     /// <summary>Makes a server that does not listen yet.</summary>
     /// <param name="router">What serves the requests. Routes are not to be added once the server has started.</param>
@@ -62,11 +64,11 @@ public sealed class HttpServer : IAsyncDisposable
     /// <summary>Adds an endpoint of HTTP/1.1 in clear, or of TLS, over which each client chooses among the versions that this offers.</summary>
     /// <param name="address">Where to listen. Port 0 takes a free one, that <see cref="Addresses"/> tells. IPv6's "any" address takes IPv4 too.</param>
     /// <param name="tls">
-    /// For TLS, a certificate, whose profile clients are to have (<see cref="TlsProfile"/>); or one for each profile, and then a client that has the strict one gets it, and the
-    /// others the other. None: in clear.
+    /// For TLS, a certificate, whose profile clients are to have (<see cref="TlsProfile"/>); or several, of either profile and of any hosts. A client gets one of the host that it asks for, and of those the strict one
+    /// if it has that profile. The first of a profile is for the clients that name no host, or one that no certificate is of. The server renews them as their files change (<see cref="TlsCertificate"/>). None: in clear.
     /// </param>
     /// <returns>This server.</returns>
-    /// <exception cref="ArgumentException">Two certificates are of one profile, or they do not offer the same versions of HTTP.</exception>
+    /// <exception cref="ArgumentException">No client would get one of the certificates, for those before it are of all its hosts, or they do not offer the same versions of HTTP.</exception>
     public HttpServer Listen(IPEndPoint address, params TlsCertificate[] tls)
     {
         ArgumentNullException.ThrowIfNull(tls);
@@ -145,6 +147,7 @@ public sealed class HttpServer : IAsyncDisposable
 
             IsOnRings = rings is not null;
             _listeners = [.. listeners];
+            _certificates = [.. _endpoints.SelectMany(static e => e.Tls?.Certificates ?? []).Distinct()];
             Addresses = [.. listeners.Select(static l => l.Address)];
             _timer = new Timer(static s => ((HttpServer)s!).Look(), this, 1000, 1000);
             _accepting = [.. listeners.Zip(_endpoints, (listener, endpoint) => Task.Run(() => AcceptAsync(listener, endpoint)))];
@@ -246,6 +249,8 @@ public sealed class HttpServer : IAsyncDisposable
             return; // so many that a second was not enough
         try
         {
+            if (++_looks % SecondsBetweenFiles == 0 && _certificates.Length > 0 && Interlocked.Exchange(ref _isFollowing, 1) == 0)
+                ThreadPool.UnsafeQueueUserWorkItem(static s => s.FollowCertificates(), this, preferLocal: false); // a disk may take its time, and the connections do not wait for it
             foreach (KeyValuePair<ServerConnection, Endpoint> one in _connections)
             {
                 try
@@ -262,6 +267,27 @@ public sealed class HttpServer : IAsyncDisposable
         {
             Volatile.Write(ref _isLooking, 0);
         }
+    }
+
+    /// <summary>How often the files of the certificates are looked at. What has changed is read at the second look.</summary>
+    internal uint SecondsBetweenFiles { get; init; } = 10;
+
+    /// <summary>Renews the certificates whose files have changed.</summary>
+    private void FollowCertificates()
+    {
+        foreach (TlsCertificate one in _certificates)
+        {
+            try
+            {
+                one.Follow();
+            }
+            catch (Exception e)
+            {
+                Tell(e);
+            }
+        }
+
+        Volatile.Write(ref _isFollowing, 0);
     }
 
     // ---- Stopping -------------------------------------------------------------------------------------------

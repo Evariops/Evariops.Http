@@ -1,26 +1,29 @@
+using System.Text;
+
 namespace Evariops.Http.Tls;
 
 /// <summary>
-/// What the clients of an endpoint may agree on: who the server is, by a certificate for each of its profiles, and the protocols above, the best first. A client that has the
-/// strict profile gets that one, whatever else it has: the other is for those that do not.
+/// What the clients of an endpoint may agree on: who the server is, by certificates of its hosts and of its profiles, and the protocols above, the best first. A client that has
+/// the strict profile gets that one, whatever else it has, unless its host has the other alone: that is for those that do not.
 /// </summary>
 internal sealed class TlsOffer
 {
-    /// <param name="identities">Who the server is, by one profile or by both, in any order.</param>
+    /// <param name="certificates">Who the server is, in any order of profiles. The first of a profile is for clients whose host is of none.</param>
     /// <param name="protocols">The protocols above (RFC 7301).</param>
-    public TlsOffer(ServerIdentity[] identities, byte[][] protocols)
+    public TlsOffer(TlsCertificate[] certificates, byte[][] protocols)
     {
-        Identities = [.. identities.OrderByDescending(static i => i.Profile == TlsProfile.Strict)];
+        Certificates = [.. certificates.OrderByDescending(static c => c.Profile == TlsProfile.Strict)];
         Protocols = protocols;
     }
 
-    public ServerIdentity[] Identities { get; }
+    /// <summary>The strict ones first, and then as they were given.</summary>
+    public TlsCertificate[] Certificates { get; }
 
     public byte[][] Protocols { get; }
 
     /// <param name="certificates">Who the server is.</param>
     /// <param name="protocol">The one protocol above, or null: the versions of HTTP that the certificates offer.</param>
-    /// <exception cref="ArgumentException">There is none, two are of one profile, or they do not offer the same versions of HTTP.</exception>
+    /// <exception cref="ArgumentException">There is none, one that no client would get, or they do not offer the same versions of HTTP.</exception>
     public static TlsOffer Of(IReadOnlyList<TlsCertificate> certificates, byte[]? protocol = null)
     {
         ArgumentNullException.ThrowIfNull(certificates);
@@ -28,21 +31,66 @@ internal sealed class TlsOffer
             ArgumentNullException.ThrowIfNull(one, nameof(certificates));
         if (certificates.Count == 0)
             throw new ArgumentException("TLS takes a certificate.", nameof(certificates));
-        if (certificates.DistinctBy(static c => c.Profile).Count() != certificates.Count)
-            throw new ArgumentException("An endpoint has one certificate for each profile.", nameof(certificates));
-        ServerIdentity[] identities = [.. certificates.Select(static c => c.Identity)];
+        if (certificates.Count > 1 && certificates.GroupBy(static c => c.Profile).Any(HasOneOfNobody))
+            throw new ArgumentException("No client would get one of the certificates: others of its profile, before it, are of all its hosts.", nameof(certificates));
         if (protocol is not null)
-            return new TlsOffer(identities, [protocol]);
+            return new TlsOffer([.. certificates], [protocol]);
         if (certificates.DistinctBy(static c => c.OffersHttp2).Count() != 1)
             throw new ArgumentException("The certificates of an endpoint offer the same versions of HTTP.", nameof(certificates));
-        return new TlsOffer(identities, certificates[0].OffersHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()]);
+        return new TlsOffer([.. certificates], certificates[0].OffersHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()]);
+    }
+
+    /// <summary>Whether one of these, that are of one profile, is of no host that those before it are not of: it would be chosen for none.</summary>
+    private static bool HasOneOfNobody(IEnumerable<TlsCertificate> ofOneProfile)
+    {
+        var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool isFirst = true;
+        foreach (TlsCertificate one in ofOneProfile)
+        {
+            int before = hosts.Count;
+            hosts.UnionWith(one.Identity.Hosts.Select(Encoding.ASCII.GetString));
+            if (hosts.Count == before && !isFirst)
+                return true;
+            isFirst = false;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Who the server is for a client. A certificate of its host goes before any other, and then a strict one before one for browsers, and then one that names the host before one that has a star for it.
+    /// When none is of the host, or the client names none, it gets the first: whether that will do is the client's to say.
+    /// </summary>
+    /// <param name="host">The host that the client asks for, or nothing.</param>
+    /// <param name="isStrict">Whether the client has all of the strict profile.</param>
+    /// <param name="isWeb">Whether it has all of the other.</param>
+    /// <returns>Null when the server has nothing for its profiles.</returns>
+    public ServerIdentity? Find(ReadOnlySpan<byte> host, bool isStrict, bool isWeb)
+    {
+        ServerIdentity? best = null;
+        HostMatch match = HostMatch.None;
+        foreach (TlsCertificate certificate in Certificates)
+        {
+            ServerIdentity one = certificate.Identity;
+            if (!(one.Profile == TlsProfile.Strict ? isStrict : isWeb))
+                continue;
+            if (match != HostMatch.None && one.Profile != best!.Profile)
+                break; // the strict ones come first
+            HostMatch its = one.Matches(host);
+            if (best is null || its > match)
+                (best, match) = (one, its);
+            if (match == HostMatch.Exact)
+                break;
+        }
+
+        return best;
     }
 
     /// <summary>Whether connections can agree on all of it here.</summary>
     /// <exception cref="PlatformNotSupportedException">They cannot.</exception>
     public void ThrowUnlessSupported()
     {
-        if (!Array.TrueForAll(Identities, static i => i.Profile.IsSupported))
+        if (!Array.TrueForAll(Certificates, static c => c.Profile.IsSupported))
             throw new PlatformNotSupportedException("The cryptography of .NET lacks what a profile of TLS takes: ML-KEM and ML-DSA come with OpenSSL 3.5, and X25519, for browsers, with .NET 11.");
     }
 }

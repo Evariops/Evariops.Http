@@ -11,13 +11,13 @@ internal sealed class TlsEcho : WireInMemory
     /// <param name="identity">Who it is.</param>
     /// <param name="protocols">What it speaks above.</param>
     /// <param name="mostRecords">The records that it makes with a key.</param>
-    public TlsEcho(ServerIdentity identity, string[]? protocols = null, long mostRecords = RecordKeys.MostRecords)
+    public TlsEcho(TlsCertificate identity, string[]? protocols = null, long mostRecords = RecordKeys.MostRecords)
         : this([identity], protocols, mostRecords)
     {
     }
 
     /// <summary>One that has several profiles.</summary>
-    public TlsEcho(ServerIdentity[] identities, string[]? protocols = null, long mostRecords = RecordKeys.MostRecords) =>
+    public TlsEcho(TlsCertificate[] identities, string[]? protocols = null, long mostRecords = RecordKeys.MostRecords) =>
         Served = ServeAsync(new TlsOffer(identities, [.. (protocols ?? []).Select(Encoding.ASCII.GetBytes)]), mostRecords);
 
     /// <summary>Over once the connection is.</summary>

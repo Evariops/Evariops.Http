@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -15,14 +14,11 @@ namespace Evariops.Http.Files;
 /// </remarks>
 internal sealed class FileCache
 {
-    /// <summary>What tells a file from another, and from itself before a change.</summary>
-    private readonly record struct Identity(ulong Inode, uint DeviceMajor, uint DeviceMinor, ulong Size, long Modified, uint ModifiedNanoseconds, long Changed, uint ChangedNanoseconds);
-
-    private sealed class Entry(byte[] path, int hash, Identity identity, byte[] contents, Entry? next)
+    private sealed class Entry(byte[] path, int hash, FileIdentity identity, byte[] contents, Entry? next)
     {
         public readonly byte[] Path = path;
         public readonly int Hash = hash;
-        public readonly Identity Identity = identity;
+        public readonly FileIdentity Identity = identity;
         public readonly byte[] Contents = contents;
         public readonly Entry? Next = next; // in the same place of the table
     }
@@ -62,7 +58,7 @@ internal sealed class FileCache
     public bool TryRead(ReadOnlySpan<byte> path, out ReadOnlyMemory<byte> contents)
     {
         contents = default;
-        if (path.IsEmpty || path.Contains((byte)0) || !TryIdentify(path, out Identity now))
+        if (path.IsEmpty || path.Contains((byte)0) || !FileIdentity.TryRead(path, out FileIdentity now))
             return false;
         int hash = HashOf(path);
         for (Entry? entry = Volatile.Read(ref _places[hash & (Places - 1)]); entry is not null; entry = entry.Next)
@@ -89,11 +85,11 @@ internal sealed class FileCache
     {
         contents = default;
         byte[] bytes;
-        Identity before, after;
+        FileIdentity before, after;
         try
         {
             using SafeFileHandle file = File.OpenHandle(Encoding.UTF8.GetString(path));
-            if (!TryIdentify(file, out before) || before.Size > (ulong)_mostPerFile)
+            if (!FileIdentity.TryRead(file, out before) || before.Size > (ulong)_mostPerFile)
                 return false;
             bytes = new byte[before.Size];
             int read = 0;
@@ -101,7 +97,7 @@ internal sealed class FileCache
                 read += more;
             if (read < bytes.Length)
                 bytes = bytes[..read]; // it was cut meanwhile
-            if (!TryIdentify(file, out after))
+            if (!FileIdentity.TryRead(file, out after))
                 return false;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -161,35 +157,5 @@ internal sealed class FileCache
         for (; entries is not null; entries = entries.Next)
             bytes += entries.Contents.Length;
         Interlocked.Add(ref _held, -bytes);
-    }
-
-    [SkipLocalsInit]
-    private static unsafe bool TryIdentify(ReadOnlySpan<byte> path, out Identity identity)
-    {
-        const int Longest = 4096; // PATH_MAX, its 0 included: the kernel takes no longer one
-        identity = default;
-        if (path.Length >= Longest)
-            return false;
-        Span<byte> text = path.Length < 256 ? stackalloc byte[256] : stackalloc byte[Longest];
-        path.CopyTo(text);
-        text[path.Length] = 0;
-        FileStatus stat;
-        bool isFound;
-        fixed (byte* name = text)
-            isFound = FileStatus.TryRead(name, &stat);
-        return isFound && TryIdentify(in stat, out identity);
-    }
-
-    private static unsafe bool TryIdentify(SafeFileHandle file, out Identity identity)
-    {
-        identity = default;
-        FileStatus stat;
-        return FileStatus.TryRead((int)file.DangerousGetHandle(), &stat) && TryIdentify(in stat, out identity);
-    }
-
-    private static bool TryIdentify(in FileStatus stat, out Identity identity)
-    {
-        identity = new(stat.Inode, stat.DeviceMajor, stat.DeviceMinor, stat.Size, stat.Modified, stat.ModifiedNanoseconds, stat.Changed, stat.ChangedNanoseconds);
-        return stat.IsRegularFile;
     }
 }

@@ -33,8 +33,10 @@ public static class HttpEngine
     /// <param name="transport">The bytes of the connection. The host ends it once this has.</param>
     /// <param name="router">What serves its requests.</param>
     /// <param name="watch">The watch of this connection.</param>
-    /// <param name="tls">A certificate, or one for each profile: a client that has the strict one gets it.</param>
-    /// <exception cref="ArgumentException">There is none, two are of one profile, or they do not offer the same versions of HTTP.</exception>
+    /// <param name="tls">
+    /// A certificate, or several, of either profile and of any hosts, as <see cref="HttpServer.Listen(System.Net.IPEndPoint, TlsCertificate[])"/> takes them. The host renews them (<see cref="TlsCertificate.Renew"/>).
+    /// </param>
+    /// <exception cref="ArgumentException">There is none, one that no client would get, or they do not offer the same versions of HTTP.</exception>
     /// <exception cref="PlatformNotSupportedException">Connections cannot agree on a profile here (<see cref="TlsProfile.IsSupported"/>).</exception>
     public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, IReadOnlyList<TlsCertificate> tls)
     {

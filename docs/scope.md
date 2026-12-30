@@ -49,7 +49,7 @@ server slower than it was is not taken.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
 - **WebSockets**: no subprotocol.
 - **HTTP/3**: a browser comes to it once a response has told it where it is (`alt-svc`), and handlers have to add that field themselves.
-- **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate.
+- **TLS**: no client certificate. Nobody is told that a certificate comes to its end: an application asks (`TlsCertificate.NotAfter`).
 
 ## What a release waits for
 
@@ -61,7 +61,7 @@ server slower than it was is not taken.
 | What | For | How it goes |
 |:--|:--|:--|
 | OpenSSL 3.5, by `System.Security.Cryptography` | the algorithms of TLS | Those in C#, which is another project |
-| libc (`statx`) | the cache of files | nothing: it is Linux itself |
+| libc (`statx`) | the cache of files, and those of the certificates | nothing: it is Linux itself |
 
 ## The TLS in C#
 
@@ -70,8 +70,8 @@ secrets, and is made to serve QUIC (RFC 9001) as well as TCP. QUIC needs those s
 `TlsPipe` carries it over TCP, then opens and makes the records of the connection.
 The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later: to have them in C# is another project.
 
-There are two profiles, each with one of each algorithm. A certificate goes with one, and an endpoint has a certificate for one of them, or one for each. With both, **a client
-that has all of strict gets strict**, whatever it would rather have, and asked for its key if it did not send it; one that has all of web gets web; and one that has
+There are two profiles, each with one of each algorithm. A certificate goes with one, and an endpoint has certificates of one of them, or of both. With both for a host, **a
+client that has all of strict gets strict**, whatever it would rather have, and asked for its key if it did not send it; one that has all of web gets web; and one that has
 some of each gets nothing.
 
 | | Strict, that of a certificate unless told otherwise | Web |
@@ -101,6 +101,21 @@ What follows, in December 2026:
   Tree Certificates are to settle that for browsers, from early 2027 on.
 - **ANSSI and BSI advise a hybrid** for the key exchange, for as long as ML-KEM is young: web has one, and in strict a flaw found in ML-KEM would be enough. The NSA asks
   for none.
+
+**An endpoint has as many certificates as its hosts take**, and a client gets one by the host that it asks for (SNI, RFC 6066):
+
+- A certificate of that host goes before any other; of those, a strict one before one for browsers if the client has all of strict; and of those, one that names the host before one that has a star for it. A
+  star is one label, the first (RFC 9525, 6.3). The hosts are those of the certificate itself (`subjectAltName`): there is nothing to configure.
+- A client that names no host, or one that no certificate is of, gets the first that was given of the best profile that it has. Whether that will do is for the client to say.
+- Requests are not held to the host of their connection: the same router serves them all.
+
+**A certificate is renewed without a restart.** The server looks at the files every 10 seconds, and takes what they have become once they have been left alone from one look to the next, for a certificate and its
+key are not written at the same time. Links are followed, as those of certbot and of Kubernetes.
+
+- Open connections go on. A handshake ends with the certificate that it began with, and whoever comes next gets the new one.
+- Files that are wrong change nothing: the certificate from before stays, `HttpServerOptions.Failed` is told once, and the server tries again.
+- The sessions of a certificate end with it: a client makes a whole handshake, and sees the new one. The profile does not change; the hosts may.
+- `TlsCertificate.Renew` does it at once, for who would rather not wait and for hosts of `HttpEngine`, that have no server to look for them.
 
 **A client that comes back goes on with its session** (RFC 9846, 4.7.1): the server shows no certificate and signs nothing, and in strict it sends 1.8 KB in the place of 13.8.
 

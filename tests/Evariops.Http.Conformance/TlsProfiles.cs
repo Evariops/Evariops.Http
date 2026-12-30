@@ -118,4 +118,25 @@ public sealed class TlsProfiles : IDisposable
             Assert.Equal(-1, both.Resumed);
         }
     }
+
+    /// <summary>The host goes before the profile: a strict certificate of another host is of no use to the client. Of its host, the strict one goes first, even by a star.</summary>
+    [Theory]
+    [InlineData(true, "a.example", true)]
+    [InlineData(true, "b.example", false)]
+    [InlineData(true, "c.example", true)]
+    [InlineData(true, null, true)]
+    [InlineData(false, "a.example", false)]
+    [InlineData(false, "c.example", false)]
+    public async Task A_client_gets_the_best_of_its_host(bool hasBoth, string? host, bool getsStrict)
+    {
+        using TestIdentity strict = new(TlsProfile.Strict, hosts: ["*.a.example", "a.example"]), web = new(TlsProfile.Web, hosts: ["a.example", "b.example", "x.a.example"]);
+        foreach (string? one in host == "a.example" ? [host, "x.a.example"] : (string?[])[host])
+        {
+            using TlsClient client = Client(getsStrict, hasBoth ? Web + Strict : Web, hasBoth ? P384 + MlDsa : P384);
+            if (one is not null)
+                client.Hello.Also(ServerName, Vector([0, .. Vector(System.Text.Encoding.ASCII.GetBytes(one))]));
+            await AgreeAsync(client, new TlsEcho([web.Server, strict.Server]), client.SayHello());
+            Assert.Equal((getsStrict ? strict : web).Server.Identity.Message, client.Certificate);
+        }
+    }
 }

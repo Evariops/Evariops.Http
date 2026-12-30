@@ -27,7 +27,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
     ];
 
-    private ServerIdentity? _identity;  // that of the profile that the first hello is of
+    private ServerIdentity? _identity;  // that of the first hello, whatever its certificate becomes meanwhile
     private readonly PooledBuffer _in = new(), _out = new();
     private HeldShare _share;           // of a message that has not come whole
     private KeySchedule? _keys;
@@ -112,6 +112,9 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
             throw new TlsException(TlsAlert.IllegalParameter, "The second hello is another client's.");
         if (_start is not null && hello.HasEarlyData)
             throw new TlsException(TlsAlert.IllegalParameter, "The client was asked for another hello, and would still go on at once."); // 4.3.10
+        if (_start is not null && !hello.ServerName.SequenceEqual(ServerName))
+            throw new TlsException(TlsAlert.IllegalParameter, "The second hello is for another host.");
+        ServerName = hello.ServerName.ToArray();
         _identity = Choose(hello);
         KeySchedule keys = _keys ??= new KeySchedule(TlsProfile.Hash);
         HasEarlyData = hello.HasEarlyData;
@@ -128,7 +131,6 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         Resume(hello, message);
         _givesSessions = hello.ResumesWithKeys;
         Protocol = ChooseProtocol(hello);
-        ServerName = hello.ServerName.ToArray();
         ClientQuicParameters = hello.QuicParameters.ToArray();
         Answer(hello, theirs);
     }
@@ -136,8 +138,8 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
     private TlsProfile Profile => _identity!.Profile;
 
     /// <summary>
-    /// The first of the profiles of the server that the client has all of: strict, when it has that. One that has a session may say nothing of signatures, for it may need
-    /// none (RFC 9846, 9.2). Who lies between cannot take the strict profile out of a hello unseen: what the server signs, and what both
+    /// Who the server is for this client: by its host, and by the profiles that it has all of (<see cref="TlsOffer.Find"/>). One that has a session may say nothing of signatures, for it may need
+    /// none (RFC 9846, 9.2). Who lies between cannot take the strict profile, nor the host, out of a hello unseen: what the server signs, and what both
     /// finish with, is all that was said.
     /// </summary>
     private ServerIdentity Choose(in ClientHello hello)
@@ -146,16 +148,19 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         {
             for (int bySession = 0; bySession < (hello.HasPreSharedKey ? 2 : 1); bySession++)
             {
-                foreach (ServerIdentity one in offer.Identities)
-                {
-                    if ((_identity ?? one) == one && ClientHello.Has(hello.Groups, one.Profile.Group) && (bySession > 0 || ClientHello.Has(hello.Schemes, one.Profile.Scheme)))
-                        return one;
-                }
+                bool isStrict = HasAllOf(TlsProfile.Strict, hello, bySession > 0), isWeb = HasAllOf(TlsProfile.Web, hello, bySession > 0);
+                if (_identity is null && offer.Find(hello.ServerName, isStrict, isWeb) is { } one)
+                    return one;
+                if (_identity is not null && (Profile == TlsProfile.Strict ? isStrict : isWeb))
+                    return _identity;
             }
         }
 
         throw NothingInCommon();
     }
+
+    private static bool HasAllOf(TlsProfile profile, in ClientHello hello, bool bySession) =>
+        ClientHello.Has(hello.Groups, profile.Group) && (bySession || ClientHello.Has(hello.Schemes, profile.Scheme));
 
     private static TlsException NothingInCommon() => new(TlsAlert.HandshakeFailure, "The client and the server have nothing in common.");
 

@@ -159,6 +159,9 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
     /// <summary>The messages of the server until it had finished, by their types.</summary>
     public List<byte> Flight { get; } = [];
 
+    /// <summary>The message by which the server showed its certificate, if it did.</summary>
+    public byte[] Certificate { get; private set; } = [];
+
     public Hello Hello { get; } = new(isStrict);
 
     /// <summary>The records of the server, in their order, but for those that give a session.</summary>
@@ -289,6 +292,8 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
 
             _keys.Add(message);
             Flight.Add(message[0]);
+            if (message[0] == 11)
+                Certificate = message;
             if (message[0] != 20)
                 continue;
             var proof = new byte[48];

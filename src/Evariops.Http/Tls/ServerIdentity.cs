@@ -1,8 +1,20 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace Evariops.Http.Tls;
+
+/// <summary>How a certificate is of a host: the better, the later.</summary>
+internal enum HostMatch
+{
+    None,
+
+    /// <summary>By a star, that stands for the first label.</summary>
+    Wildcard,
+
+    Exact,
+}
 
 /// <summary>Who the server is: its certificate with those that vouch for it, as clients are sent them, and the key that signs for it.</summary>
 internal sealed class ServerIdentity : IDisposable
@@ -19,30 +31,37 @@ internal sealed class ServerIdentity : IDisposable
     /// <summary>The message that tells the certificates: the same for every connection.</summary>
     public byte[] Message { get; }
 
-    /// <summary>Reads the certificate and its key.</summary>
-    /// <param name="certificateFile">The certificate, then those that vouch for it, in PEM.</param>
-    /// <param name="keyFile">Its private key, in PEM.</param>
-    /// <param name="profile">What its clients are to have: <see cref="TlsProfile.Strict"/> unless it is told otherwise. The certificate goes with it.</param>
-    /// <param name="clock">What the sessions are timed by, when a test moves it.</param>
+    /// <summary>The hosts that the certificate is of, as it writes them (RFC 9525, 6.3): one that begins with a star is of all that have one label more.</summary>
+    public byte[][] Hosts { get; }
+
+    /// <summary>Until when the certificate is good.</summary>
+    public DateTimeOffset NotAfter { get; }
+
+    /// <param name="certificates">The certificate, then those that vouch for it, in PEM.</param>
+    /// <param name="key">Its private key, in PEM.</param>
+    /// <param name="profile">What its clients are to have. The certificate goes with it.</param>
+    /// <param name="clock">What the sessions are timed by.</param>
     /// <exception cref="CryptographicException">They are not, or do not go together.</exception>
     /// <exception cref="NotSupportedException">The key is not of the profile.</exception>
     /// <exception cref="PlatformNotSupportedException">The system's cryptography does not know such a key.</exception>
-    public ServerIdentity(string certificateFile, string keyFile, TlsProfile? profile = null, TimeProvider? clock = null)
+    public ServerIdentity(string certificates, string key, TlsProfile profile, TimeProvider clock)
     {
-        Sessions = new Sessions(clock ?? TimeProvider.System);
-        Profile = profile ?? TlsProfile.Strict;
+        Sessions = new Sessions(clock);
+        Profile = profile;
         if (Profile == TlsProfile.Strict && !MLDsa.IsSupported)
             throw new PlatformNotSupportedException("The system's cryptography does not know ML-DSA, which comes with OpenSSL 3.5.");
         var chain = new X509Certificate2Collection();
-        chain.ImportFromPemFile(certificateFile);
+        chain.ImportFromPem(certificates);
         try
         {
             if (chain.Count == 0)
                 throw new CryptographicException("The file of the certificate has none.");
             if (!IsOfProfile(chain[0]))
                 throw new NotSupportedException(Profile == TlsProfile.Strict ? "The key of a certificate is of ML-DSA-87, and of nothing else." : "The key of a certificate for browsers is on the curve P-384.");
-            _certificate = X509Certificate2.CreateFromPemFile(certificateFile, keyFile);
+            _certificate = X509Certificate2.CreateFromPem(certificates, key);
             Message = Write(chain);
+            Hosts = HostsOf(_certificate);
+            NotAfter = _certificate.NotAfter;
         }
         catch (ArgumentException e)
         {
@@ -72,6 +91,26 @@ internal sealed class ServerIdentity : IDisposable
 
         using ECDsa? point = certificate.GetECDsaPublicKey();
         return point?.ExportParameters(includePrivateParameters: false).Curve.Oid.Value == P384;
+    }
+
+    /// <summary>What it says of its subject elsewhere is no host: clients look here alone (RFC 9525, 2).</summary>
+    private static byte[][] HostsOf(X509Certificate2 certificate) =>
+        [.. certificate.Extensions.OfType<X509SubjectAlternativeNameExtension>().SelectMany(static e => e.EnumerateDnsNames()).Where(static n => n.Length > 0).Select(Encoding.ASCII.GetBytes)];
+
+    /// <summary>How the certificate is of a host, which its client names or not.</summary>
+    public HostMatch Matches(ReadOnlySpan<byte> host)
+    {
+        ReadOnlySpan<byte> above = host.IndexOf((byte)'.') is > 0 and var dot ? host[dot..] : default;
+        HostMatch best = HostMatch.None;
+        foreach (byte[] one in Hosts)
+        {
+            if (Ascii.EqualsIgnoreCase(one, host))
+                return HostMatch.Exact;
+            if (!above.IsEmpty && one[0] == '*' && Ascii.EqualsIgnoreCase(one.AsSpan(1), above))
+                best = HostMatch.Wildcard;
+        }
+
+        return best;
     }
 
     private static byte[] Write(X509Certificate2Collection chain)

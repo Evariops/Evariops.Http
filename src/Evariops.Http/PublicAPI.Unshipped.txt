@@ -74,7 +74,9 @@ Evariops.Http.ServerFailure.HasBegun.get -> bool
 Evariops.Http.ServerFailure.Path.get -> string?
 Evariops.Http.ServerFailure.Verb.get -> Evariops.Http.Verb?
 Evariops.Http.Tls.TlsCertificate
+Evariops.Http.Tls.TlsCertificate.NotAfter.get -> System.DateTimeOffset
 Evariops.Http.Tls.TlsCertificate.Profile.get -> Evariops.Http.Tls.TlsProfile!
+Evariops.Http.Tls.TlsCertificate.Renew() -> void
 Evariops.Http.Tls.TlsCertificate.TlsCertificate(string! certificate, string! key, bool offersHttp2, Evariops.Http.Tls.TlsProfile? profile = null) -> void
 Evariops.Http.Tls.TlsProfile
 Evariops.Http.Tls.TlsProfile.IsSupported.get -> bool

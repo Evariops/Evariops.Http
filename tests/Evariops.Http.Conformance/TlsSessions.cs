@@ -58,7 +58,7 @@ public abstract class TlsSessions : IDisposable
     private TlsClient NewClient() => NewClient(1, 1);
 
     /// <summary>The client says its hello, finishes, and gets back what it says.</summary>
-    private static async Task AgreeAsync(TlsClient client, ServerIdentity identity, byte[] hello)
+    private static async Task AgreeAsync(TlsClient client, TlsCertificate identity, byte[] hello)
     {
         var server = new TlsEcho(identity);
         await server.SendAsync(hello);
@@ -76,7 +76,7 @@ public abstract class TlsSessions : IDisposable
         return client;
     }
 
-    private static async Task<TlsAlert> RefusedAsync(ServerIdentity identity, byte[] hello)
+    private static async Task<TlsAlert> RefusedAsync(TlsCertificate identity, byte[] hello)
     {
         var server = new TlsEcho(identity);
         await server.SendAsync(hello);

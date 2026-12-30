@@ -106,7 +106,7 @@ public abstract class OpenSslHandshakeTests : IDisposable
     /// Bytes go from one to the other until both are done, so many at a time from the client; then each says something under the keys that they agreed on. Gives the
     /// hellos of the server too: 2, when it asked for another.
     /// </summary>
-    private async Task<(TlsEcho Server, int Hellos)> AgreeAsync(OpenSslClient client, string[]? protocols = null, int piece = int.MaxValue, long mostRecords = RecordKeys.MostRecords, ServerIdentity? identity = null)
+    private async Task<(TlsEcho Server, int Hellos)> AgreeAsync(OpenSslClient client, string[]? protocols = null, int piece = int.MaxValue, long mostRecords = RecordKeys.MostRecords, TlsCertificate? identity = null)
     {
         var server = new TlsEcho(identity ?? _identity.Server, protocols, mostRecords);
         int hellos = 0;
@@ -235,8 +235,7 @@ public abstract class OpenSslHandshakeTests : IDisposable
         await AgreeAsync(first);
         using var client = new OpenSslClient(_identity.CertificateFile, _group);
         client.Resume(first);
-        using var again = new ServerIdentity(_identity.CertificateFile, _identity.KeyFile, _identity.Server.Profile);
-        await AgreeAsync(client, identity: again);
+        await AgreeAsync(client, identity: _identity.ToCertificate());
         Assert.False(client.IsResumed);
     }
 

@@ -17,7 +17,7 @@ internal sealed class OpenSslStream : Stream
     private OpenSslStream(NetworkStream network, OpenSslClient client) => (_network, _client) = (network, client);
 
     /// <summary>Connects, and agrees on TLS by the strict profile and on a protocol.</summary>
-    public static async Task<OpenSslStream> ConnectAsync(EndPoint server, string certificateFile, string protocol, CancellationToken cancelled)
+    public static async Task<OpenSslStream> ConnectAsync(EndPoint server, string certificateFile, string protocol, CancellationToken cancelled, string host = "localhost")
     {
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
@@ -30,7 +30,7 @@ internal sealed class OpenSslStream : Stream
             throw;
         }
 
-        var stream = new OpenSslStream(new NetworkStream(socket, ownsSocket: true), new OpenSslClient(certificateFile, protocols: [protocol]));
+        var stream = new OpenSslStream(new NetworkStream(socket, ownsSocket: true), new OpenSslClient(certificateFile, protocols: [protocol], host: host));
         try
         {
             while (!stream._client.Shake())
@@ -52,8 +52,8 @@ internal sealed class OpenSslStream : Stream
     }
 
     /// <summary>What an HTTP client connects with.</summary>
-    public static SocketsHttpHandler Handler(EndPoint server, string certificateFile, string protocol) =>
-        new() { ConnectCallback = async (_, cancelled) => await ConnectAsync(server, certificateFile, protocol, cancelled) };
+    public static SocketsHttpHandler Handler(EndPoint server, string certificateFile, string protocol, string host = "localhost") =>
+        new() { ConnectCallback = async (_, cancelled) => await ConnectAsync(server, certificateFile, protocol, cancelled, host) };
 
     private async ValueTask<bool> HearAsync(CancellationToken cancelled)
     {

@@ -14,11 +14,11 @@ public static class HttpServerExtensions
     /// <param name="server">The server.</param>
     /// <param name="address">Where to listen: the port of an endpoint of TLS may be taken again, since that one is of TCP.</param>
     /// <param name="tls">
-    /// A certificate, whose profile clients are to have (<see cref="TlsProfile"/>); or one for each profile, and then a client that has the strict one gets it, and the others
-    /// the other. The versions of HTTP that they offer are those of other endpoints, and not of this one.
+    /// A certificate, whose profile clients are to have (<see cref="TlsProfile"/>); or several, of either profile and of any hosts, as <see cref="HttpServer.Listen(IPEndPoint, TlsCertificate[])"/> takes them. The versions of HTTP that
+    /// they offer are those of other endpoints, and not of this one.
     /// </param>
     /// <returns>The server.</returns>
-    /// <exception cref="ArgumentException">There is no certificate, or two are of one profile.</exception>
+    /// <exception cref="ArgumentException">There is no certificate, or one that no client would get.</exception>
     public static HttpServer ListenHttp3(this HttpServer server, IPEndPoint address, params TlsCertificate[] tls)
     {
         ArgumentNullException.ThrowIfNull(server);

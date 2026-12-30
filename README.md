@@ -28,7 +28,7 @@ await server.RunAsync(); // until Ctrl+C or SIGTERM, then the requests that run 
 ```
 
 TLS is 1.3 alone, in C#, and its key exchange is always post-quantum. A server has one of two profiles, or both: a strict one, whose certificate is post-quantum too and which no
-browser has yet, and one for browsers, on .NET 11.
+browser has yet, and one for browsers, on .NET 11. An endpoint takes certificates of as many hosts as one likes, and follows their files: they are renewed without a restart.
 
 [docs/scope.md](docs/scope.md) says what the project covers, what it leaves out, and what is still missing.
 

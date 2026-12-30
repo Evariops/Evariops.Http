@@ -143,7 +143,7 @@ internal sealed class OpenSslQuic : IAsyncDisposable
     private nint _context, _ssl;
     private Task _goesOn = Task.CompletedTask;
 
-    private OpenSslQuic(EndPoint server, string certificateFile, string groups, string protocol)
+    private OpenSslQuic(EndPoint server, string certificateFile, string groups, string protocol, string host)
     {
         var address = (IPEndPoint)server;
         _socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp) { Blocking = false, ReceiveBufferSize = 4 * 1024 * 1024 };
@@ -153,8 +153,8 @@ internal sealed class OpenSslQuic : IAsyncDisposable
         Check(SSL_CTX_load_verify_locations(_context, Text(certificateFile), 0) == 1);
         SSL_CTX_set_verify(_context, Verify, 0);
         _ssl = SSL_new(_context);
-        Check(SSL_ctrl(_ssl, SetName, 0, Text("localhost")) == 1);
-        Check(SSL_set1_host(_ssl, Text("localhost")) == 1);
+        Check(SSL_ctrl(_ssl, SetName, 0, Text(host)) == 1);
+        Check(SSL_set1_host(_ssl, Text(host)) == 1);
         byte[] name = Encoding.ASCII.GetBytes(protocol);
         Check(SSL_set_alpn_protos(_ssl, [(byte)name.Length, .. name], (uint)name.Length + 1) == 0);
         nint bio = BIO_new_dgram((int)_socket.Handle, 0), peer = BIO_ADDR_new();
@@ -173,10 +173,11 @@ internal sealed class OpenSslQuic : IAsyncDisposable
     /// <param name="certificateFile">The certificate that the client trusts.</param>
     /// <param name="groups">Its groups, as OpenSSL names them: <c>MLKEM1024</c> for the strict profile, <c>X25519MLKEM768</c> for that of browsers.</param>
     /// <param name="protocol">The protocol above.</param>
-    public static async Task<OpenSslQuic> ConnectAsync(EndPoint server, string certificateFile, string groups = "MLKEM1024", string protocol = "h3")
+    /// <param name="host">The host that it asks for, and that the certificate has to be of.</param>
+    public static async Task<OpenSslQuic> ConnectAsync(EndPoint server, string certificateFile, string groups = "MLKEM1024", string protocol = "h3", string host = "localhost")
     {
         const int WantRead = 2, WantWrite = 3;
-        var connection = new OpenSslQuic(server, certificateFile, groups, protocol);
+        var connection = new OpenSslQuic(server, certificateFile, groups, protocol, host);
         try
         {
             while (connection.Try(() =>

@@ -53,7 +53,8 @@ internal sealed class OpenSslClient : IDisposable
     /// <param name="suites">Its suites.</param>
     /// <param name="protocols">The protocols above.</param>
     /// <param name="schemes">How it lets a server sign.</param>
-    public OpenSslClient(string certificateFile, string groups = "MLKEM1024", string suites = "TLS_AES_256_GCM_SHA384", string[]? protocols = null, string? schemes = null)
+    /// <param name="host">The host that it asks for, and that the certificate has to be of.</param>
+    public OpenSslClient(string certificateFile, string groups = "MLKEM1024", string suites = "TLS_AES_256_GCM_SHA384", string[]? protocols = null, string? schemes = null, string host = "localhost")
     {
         _context = SSL_CTX_new(TLS_client_method());
         Check(SSL_CTX_ctrl(_context, SetMinimum, 0x0304, null!) == 1);
@@ -64,8 +65,8 @@ internal sealed class OpenSslClient : IDisposable
         Check(SSL_CTX_load_verify_locations(_context, Text(certificateFile), 0) == 1);
         SSL_CTX_set_verify(_context, Verify, 0);
         _ssl = SSL_new(_context);
-        Check(SSL_ctrl(_ssl, SetName, 0, Text("localhost")) == 1);
-        Check(SSL_set1_host(_ssl, Text("localhost")) == 1);
+        Check(SSL_ctrl(_ssl, SetName, 0, Text(host)) == 1);
+        Check(SSL_set1_host(_ssl, Text(host)) == 1);
         if (protocols is not null)
         {
             byte[] names = [.. protocols.SelectMany(static p => (byte[])[(byte)p.Length, .. Encoding.ASCII.GetBytes(p)])];

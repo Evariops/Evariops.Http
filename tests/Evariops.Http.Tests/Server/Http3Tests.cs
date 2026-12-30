@@ -352,7 +352,7 @@ public abstract class Http3Tests : IAsyncDisposable
     }
 
     [Fact]
-    public void An_endpoint_has_one_certificate_for_each_profile()
+    public void An_endpoint_has_certificates_that_clients_may_get()
     {
         Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0)));
         Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), _strict.ToCertificate(), _strict.ToCertificate()));
