@@ -24,7 +24,7 @@ public sealed class FilesOfDisksTests : IDisposable
 
     // One on a disk, whose file system tells what it has in memory; one in memory, whose file system does not, as that of a container's image
     private readonly string _onDisk = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"files-{Guid.NewGuid():n}")).FullName;
-    private readonly string _mute = Directory.CreateTempSubdirectory("evariops-disks-").FullName;
+    private readonly string _mute = Directory.CreateDirectory(Path.Combine("/dev/shm", $"evariops-disks-{Guid.NewGuid():n}")).FullName;
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 

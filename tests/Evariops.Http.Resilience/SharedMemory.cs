@@ -401,7 +401,7 @@ public sealed class SharedMemory : IDisposable
     public async Task Files_that_disks_have_to_bring(string file)
     {
         Assert.SkipUnless(RingTransport.IsAvailable(), "io_uring is not available here.");
-        DirectoryInfo directory = Directory.CreateTempSubdirectory();
+        DirectoryInfo directory = Directory.CreateDirectory(Path.Combine("/dev/shm", $"evariops-{Guid.NewGuid():n}")); // its file system does not say what it has in memory: a ring has to ask
         try
         {
             string path = Path.Combine(directory.FullName, file);
@@ -411,8 +411,7 @@ public sealed class SharedMemory : IDisposable
             server.Start();
             using var client = new HttpClient();
             HeldBytes.Most = HeldBytes.Now + 50_000; // less than a piece
-            bool isInMemory = file == "small" && new DriveInfo(path).DriveFormat != "tmpfs"; // a disk's file system says that it has it: it is read at once
-            Assert.Equal(isInMemory ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, await StatusAsync());
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, await StatusAsync());
             HeldBytes.Most = _before + Most;
             for (int i = 0; i < 20; i++)
                 Assert.Equal(HttpStatusCode.OK, await StatusAsync());

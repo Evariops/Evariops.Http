@@ -60,6 +60,72 @@ public sealed class FileCacheTests : IDisposable
         Assert.Equal(0, cache.Evictions);
     }
 
+    /// <summary>The same length, and the times put back: only which file it is tells, or the time of the change itself.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_change_that_hides_is_seen(bool isReplaced)
+    {
+        string[] paths = await MakeAsync(1000, "a", "b");
+        DateTime written = File.GetLastWriteTimeUtc(paths[0]);
+        var cache = new FileCache();
+        cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out ReadOnlyMemory<byte> held);
+        if (isReplaced)
+        {
+            File.SetLastWriteTimeUtc(paths[1], written);
+            File.Move(paths[1], paths[0], overwrite: true);
+        }
+        else
+        {
+            File.WriteAllText(paths[0], new string('b', 1000));
+            File.SetLastWriteTimeUtc(paths[0], written);
+        }
+
+        Assert.Equal(new string('b', 1000), Read(cache, paths[0]));
+        Assert.Equal(new string('a', 1000), Encoding.UTF8.GetString(held.Span)); // a response that is being sent goes on as it began
+    }
+
+    /// <summary>Written again and again within one step of the clock that files are dated with, a file looks the same.</summary>
+    [Fact]
+    public void A_file_that_keeps_changing_is_never_given_as_it_was()
+    {
+        var cache = new FileCache();
+        for (int i = 0; i < 2000; i++)
+        {
+            File.WriteAllText(PathOf("a"), $"{i:D8}");
+            Assert.Equal($"{i:D8}", Read(cache, PathOf("a")));
+        }
+    }
+
+    /// <summary>Whoever reads it gets one or the other, whole.</summary>
+    [Fact]
+    public async Task Threads_that_read_while_a_file_is_replaced_get_one_or_the_other()
+    {
+        const int Count = 20, Size = 4096;
+        string[] paths = await MakeAsync(Size, [.. Enumerable.Range(0, Count).Select(static n => $"{n}")]);
+        var cache = new FileCache(capacity: 12 * Size);
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        over.CancelAfter(TimeSpan.FromSeconds(1));
+        Task replacing = Task.Factory.StartNew(() =>
+        {
+            for (int n = 0; !over.IsCancellationRequested; n++)
+            {
+                File.WriteAllText(PathOf("next"), new string((char)('A' + n % 26), Size));
+                File.Move(PathOf("next"), paths[0], overwrite: true);
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(first => Task.Factory.StartNew(() =>
+        {
+            for (int n = first; !over.IsCancellationRequested; n = (n + 1) % Count)
+            {
+                string read = Read(cache, paths[n]) ?? "";
+                if (read.Length != Size || read.AsSpan().ContainsAnyExcept(read[0]) || (n > 0 && read[0] != (char)('a' + n % 26)))
+                    Assert.Fail($"{n}: {read}");
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+        await replacing;
+    }
+
     [Fact]
     public void What_is_no_file_is_not_given()
     {
@@ -67,6 +133,9 @@ public sealed class FileCacheTests : IDisposable
         Assert.Null(Read(cache, _directory));
         Assert.Null(Read(cache, PathOf("none")));
         Assert.Null(Read(cache, ""));
+        File.WriteAllText(PathOf("file"), "file");
+        Assert.Null(Read(cache, PathOf("file") + "/below"));
+        Assert.Null(Read(cache, "/" + new string('a', 10_000)));
         Assert.Equal((0, 0), (cache.Hits, cache.Misses));
     }
 
@@ -234,14 +303,26 @@ public sealed class FileCacheTests : IDisposable
     [Fact]
     public async Task What_a_disk_has_to_bring_is_said_to_who_may_not_wait()
     {
-        string[] paths = await MakeAsync(900_000, "a"); // of a file system in memory: it does not say what it has, and is taken as a disk is
-        byte[] name = Encoding.UTF8.GetBytes(paths[0]);
-        Assert.SkipUnless(new DriveInfo(paths[0]).DriveFormat == "tmpfs", "Here it is on a disk, which may have it in memory.");
-        var cache = new FileCache();
-        Assert.Equal(FileCache.Found.OnDisk, cache.Find(name, mayWait: false, out _));
-        Assert.Equal((0, 0), (cache.Count, cache.Misses));
-        Assert.Equal(FileCache.Found.Contents, cache.Find(name, mayWait: true, out _));
-        Assert.Equal(FileCache.Found.Contents, cache.Find(name, mayWait: false, out _));
-        Assert.Equal((1, 1, 1), (cache.Count, cache.Misses, cache.Hits));
+        string path = Path.Combine("/dev/shm", $"evariops-{Guid.NewGuid():n}"); // of a file system in memory: it does not say what it has, and is taken as a disk is
+        try
+        {
+            foreach (int size in (int[])[1000, 900_000])
+            {
+                File.WriteAllBytes(path, new byte[size]);
+                await SettleAsync();
+                byte[] name = Encoding.UTF8.GetBytes(path);
+                var cache = new FileCache();
+                Assert.Equal(FileCache.Found.OnDisk, cache.Find(name, mayWait: false, out _));
+                Assert.Equal((0, 0), (cache.Count, cache.Misses));
+                Assert.Equal(FileCache.Found.Contents, cache.Find(name, mayWait: true, out _));
+                Assert.Equal(FileCache.Found.Contents, cache.Find(name, mayWait: false, out _));
+                Assert.Equal((1, 1, 1), (cache.Count, cache.Misses, cache.Hits));
+                File.Delete(path);
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 }
