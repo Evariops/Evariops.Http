@@ -178,6 +178,8 @@ below them could still fill the memory, so there is a bound for all of them toge
   `ENHANCE_YOUR_CALM`; over HTTP/3 a 503 or `H3_EXCESSIVE_LOAD`; on a WebSocket the code 1013; in a handshake `internal_error`. A response that has begun is cut. The first 16 KB of a connection are not counted: whoever asks for little does not feel it.
 - **Once three quarters of it are taken, patience is short**: a client that takes nothing of its response, or sends nothing of its body, has 5 seconds in the place of 60.
 - **A body has to come at 240 bytes a second**, over each version of HTTP, after its first 5 seconds, and is not waited for after 60 of silence.
+- **A response takes the time that its client needs.** One that takes nothing for a minute is cut, and over HTTP/1.1, so is one that has had a minute and takes less than 240 bytes a second: over the others, a client may
+  leave a response for later, and go on with the rest. The kernel tells what was taken, for .NET's sockets. The rings do not tell it yet: a response that is written at once has a second there for each 4 KB, and a minute at the least, whatever its client does.
 - **A WebSocket may be silent for as long as it likes, and has to be there**: it is asked by a ping after 30 seconds, and ends after 30 more without a word, unless its handler says otherwise.
 - **The kernel holds little for who does not read**: 128 KB of a connection that are not on their way yet (`TCP_NOTSENT_LOWAT`), where it would take megabytes. A container pays for that memory too, so a
   connection whose client does not read counts for 128 KB more than its response.

@@ -201,7 +201,8 @@ What Kestrel has too has its name and its value here:
 | `MaxConcurrentConnections`, `MaxConcurrentConnectionsPerAddress` | by the memory, see below | closed as they come |
 | `MaxTotalBufferSize` | a quarter of the memory | see below. Kestrel has none |
 
-Others are the same for everybody: a head has 30 seconds to come, 100 fields at the most, and a body has to come at 240 bytes a second.
+Others are the same for everybody: a head has 30 seconds to come and 100 fields at the most, a body has to come at 240 bytes a second,
+and a response over HTTP/1.1 to leave as fast, once it has had a minute.
 
 ## Memory
 

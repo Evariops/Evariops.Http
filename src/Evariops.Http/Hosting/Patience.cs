@@ -58,6 +58,41 @@ internal struct Patience
     /// <summary>Whether nothing at all has come, or was taken, for too long. What came before does not count: a client that sent a lot at once would have hours.</summary>
     public static bool IsStuck(int seconds) => seconds > (HeldBytes.IsShort ? WhenShort : ForRoom);
 
+    /// <summary>Whether somebody was given all the time that there is, and is judged by what it has done of it.</summary>
+    public static bool IsLong(int seconds) => seconds > ForRoom;
+
     /// <summary>Whether so many bytes of a body are too few, for the seconds that were spent waiting for it.</summary>
     public static bool IsBodyLate(int seconds, long bytes) => seconds > ForBody && bytes < (long)seconds * LeastBytesPerSecond;
+}
+
+/// <summary>
+/// How a client takes what it is sent, looked at once a second while that waits. A large response is one wait, however long it is: a client that goes on taking it is served, and one that takes nothing, or next to
+/// nothing, is not.
+/// </summary>
+internal struct Taking
+{
+    private const int LeastBytesPerSecond = 240; // that of a body, and of Kestrel
+    private const int LeastUnseen = 4096;        // the same, where nobody tells what was taken: silence looks like patience there, and a client has the memory for as long
+
+    private bool _isNew;
+    private long _waits, _from, _then;
+    private int _still; // seconds without a byte
+
+    /// <summary>So many bytes wait from now on, more or less.</summary>
+    public void Begins(long bytes) => (_isNew, _waits) = (true, bytes);
+
+    /// <summary>One second more.</summary>
+    /// <param name="seconds">How many it has been.</param>
+    /// <param name="taken">The bytes that the client has taken since it is there, or -1: that is not known.</param>
+    /// <returns>Whether that is enough.</returns>
+    public bool IsLate(int seconds, long taken)
+    {
+        if (taken < 0)
+            return Patience.IsStuck(seconds) && (Buffers.HeldBytes.IsShort || seconds > _waits / LeastUnseen);
+        if (_isNew)
+            (_isNew, _from, _then, _still) = (false, taken, taken, 0);
+        _still = taken == _then ? _still + 1 : 0;
+        _then = taken;
+        return Patience.IsStuck(_still) || (Patience.IsLong(seconds) && taken - _from < (long)seconds * LeastBytesPerSecond);
+    }
 }

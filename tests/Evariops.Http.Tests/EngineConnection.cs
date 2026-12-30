@@ -14,6 +14,8 @@ internal sealed class EngineConnection : WireInMemory
         public override CancellationToken ClientLeft => connection.Left;
 
         protected internal override void Abort(string reason) => connection.Aborted = reason;
+
+        private protected override long Taken => connection.Taken;
     }
 
     private readonly CancellationTokenSource _stopping = new();
@@ -23,6 +25,9 @@ internal sealed class EngineConnection : WireInMemory
         Clock = new Watch(this, _stopping.Token) { Limits = limits ?? HttpServerLimits.Default };
         Served = HttpEngine.ServeAsync(this, router, Clock, isHttp2);
     }
+
+    /// <summary>What its transport says that the client has taken, or -1: it says nothing of that.</summary>
+    public long Taken { get; set; } = -1;
 
     /// <summary>Where the client is.</summary>
     public IPEndPoint? Client { get; set; }

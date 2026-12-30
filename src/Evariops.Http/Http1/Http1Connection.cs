@@ -969,7 +969,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied)
     {
-        watch.Waits(ConnectionWatch.For.Room);
+        watch.WaitsForRoom(copied);
         if (!_share.TryHold((_body?.Length ?? 0) + copied + HeldShare.OfKernel))
             watch.Cut("There is no memory left for what its client does not take.");
         try

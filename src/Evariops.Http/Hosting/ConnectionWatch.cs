@@ -139,6 +139,18 @@ public abstract class ConnectionWatch
 
     internal void Waits(For what) => _patience.Waits(what);
 
+    private Taking _taking;
+
+    /// <summary>The client is to take so many bytes of what it was sent, more or less.</summary>
+    internal void WaitsForRoom(long bytes)
+    {
+        _taking.Begins(bytes);
+        Waits(For.Room);
+    }
+
+    /// <summary>The bytes that the client has taken since the connection began, whatever they are of. -1: nobody knows. Asked once a second while it is waited for, and not otherwise.</summary>
+    private protected virtual long Taken => -1;
+
     /// <summary>The body of another request is waited for.</summary>
     internal void BodyBegins() => _patience.BodyBegins();
 
@@ -178,7 +190,7 @@ public abstract class ConnectionWatch
             End(); // whoever reads asks the client, and waits again
         else if (what == For.Request && seconds > Limits.KeepAliveSeconds)
             End(); // nothing is under way: it ends as it does when the server stops
-        else if (_patience.IsLate(what, seconds))
+        else if (what == For.Room && _patience.What == For.Room ? _taking.IsLate(seconds, Taken) : _patience.IsLate(what, seconds))
             Cut("The client is too slow.");
     }
 }

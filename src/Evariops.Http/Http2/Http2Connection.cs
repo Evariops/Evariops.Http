@@ -214,7 +214,7 @@ internal sealed class Http2Connection
                 _input.AdvanceTo(buffer.Start, buffer.End);
                 if (room is not null)
                 {
-                    _watch.Waits(ConnectionWatch.For.Room);
+                    _watch.WaitsForRoom(0);
                     await room.ConfigureAwait(false);
                     _watch.Waits(ConnectionWatch.For.Nothing);
                 }

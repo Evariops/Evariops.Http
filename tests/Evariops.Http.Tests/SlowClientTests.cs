@@ -16,6 +16,7 @@ public sealed class SlowClientTests
             exchange.Respond("text/plain"u8, s_large);
             return default;
         })
+        .MapGet("/middle", static x => x.Respond("text/plain"u8, new byte[200_000]))
         .Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task))
         .Map(Verb.Get, "/", static exchange =>
         {
@@ -52,9 +53,71 @@ public sealed class SlowClientTests
     [InlineData("GET /large HTTP/1.1\r\nHost: a\r\n\r\nGET /waits HTTP/1.1\r\nHost: a\r\n\r\n")]
     public async Task A_client_that_does_not_read_is_cut(string requests)
     {
-        var connection = new EngineConnection(s_router);
+        var connection = new EngineConnection(s_router) { Taken = 0 };
         await connection.SendAsync(requests);
         connection.Wait(60);
+        Assert.Null(connection.Aborted);
+        connection.Wait(1);
+        Assert.NotNull(connection.Aborted);
+    }
+
+    /// <summary>A large response is written at once, and takes the time that its client needs: a minute was once all that there was for the whole of it.</summary>
+    [Fact]
+    public async Task A_client_that_reads_slowly_has_all_of_its_response()
+    {
+        var connection = new EngineConnection(s_router) { Taken = 0 };
+        await connection.SendAsync("GET /large HTTP/1.1\r\nHost: a\r\n\r\n");
+        for (int i = 0; i < 1000; i++)
+        {
+            connection.Taken += 1000;
+            connection.Wait(1);
+        }
+
+        for (int i = 0; i < 100; i++)
+        {
+            connection.Taken += 25_000; // all at once, and nothing for as long as it may
+            connection.Wait(60);
+        }
+
+        Assert.Null(connection.Aborted);
+        connection.Wait(2);
+        Assert.NotNull(connection.Aborted);
+    }
+
+    /// <summary>One that takes a byte now and then would hold its response for ever. That is late at the rate that a body is (240 bytes a second), once it has had a minute.</summary>
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(230, true)]
+    [InlineData(250, false)]
+    public async Task A_client_that_takes_next_to_nothing_is_cut(int bytesPerSecond, bool isCut)
+    {
+        var connection = new EngineConnection(s_router) { Taken = 12_345_678 }; // of responses before this one
+        await connection.SendAsync("GET /large HTTP/1.1\r\nHost: a\r\n\r\n");
+        for (int i = 0; i < 60; i++)
+        {
+            connection.Wait(1);
+            connection.Taken += bytesPerSecond;
+        }
+
+        Assert.Null(connection.Aborted);
+        for (int i = 0; i < 600; i++)
+        {
+            connection.Wait(1);
+            connection.Taken += bytesPerSecond;
+        }
+
+        Assert.Equal(isCut, connection.Aborted is not null);
+    }
+
+    /// <summary>Where the transport does not say what is taken, a response has a time that goes with its length: 4 KB a second, and a minute at the least.</summary>
+    [Theory]
+    [InlineData("/large", 244)]
+    [InlineData("/middle", 60)]
+    public async Task What_nobody_sees_is_given_time(string path, int seconds)
+    {
+        var connection = new EngineConnection(s_router);
+        await connection.SendAsync($"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n");
+        connection.Wait(seconds);
         Assert.Null(connection.Aborted);
         connection.Wait(1);
         Assert.NotNull(connection.Aborted);

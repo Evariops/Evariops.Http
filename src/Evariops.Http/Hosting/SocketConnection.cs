@@ -1,6 +1,7 @@
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Hosting;
@@ -56,6 +57,24 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
     private Departure _departure;
 
     public override CancellationToken ClientLeft => _departure.Token;
+
+    /// <summary>What it has acknowledged, by what the kernel knows of the connection.</summary>
+    private protected override long Taken
+    {
+        get
+        {
+            const int Tcp = 6, Info = 11, BytesAcked = 120; // of a tcp_info (linux/tcp.h)
+            Span<byte> info = stackalloc byte[BytesAcked + sizeof(long)];
+            try
+            {
+                return _socket.GetRawSocketOption(Tcp, Info, info) == info.Length ? MemoryMarshal.Read<long>(info[BytesAcked..]) : -1;
+            }
+            catch (Exception e) when (e is SocketException or ObjectDisposedException)
+            {
+                return -1; // it is over
+            }
+        }
+    }
 
     PipeReader IDuplexPipe.Input => _received.Reader;
 

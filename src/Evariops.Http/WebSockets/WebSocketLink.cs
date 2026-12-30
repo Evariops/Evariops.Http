@@ -437,7 +437,7 @@ public sealed class WebSocketLink : IDisposable
             bool waits = !flushing.IsCompleted;
             if (waits)
             {
-                _watch?.Waits(ConnectionWatch.For.Room);
+                _watch?.WaitsForRoom(unsent);
                 if (!_share.TryHold(Kept + left + unsent + HeldShare.OfKernel))
                     _watch?.Cut("There is no memory left for what its client does not take.");
             }
