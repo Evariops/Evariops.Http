@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using Evariops.Http.Hosting;
 using Evariops.Http.Quic;
 using Evariops.Http.Tests.Tls;
@@ -11,6 +12,7 @@ using static Evariops.Http.Tests.Http3.Http3Client;
 
 namespace Evariops.Http.Tests.Quic;
 
+[SupportedOSPlatform("linux")]
 public sealed class QuicEndpointOnRingsTests() : QuicEndpointTests(HttpTransport.Rings)
 {
     /// <summary>On a machine that has several addresses, a client hears from the one that it speaks to: any other is a stranger's to it.</summary>
@@ -75,6 +77,7 @@ public sealed class QuicEndpointOnRingsTests() : QuicEndpointTests(HttpTransport
 }
 
 /// <summary>Stands between one client and the server, and says of their datagrams what a router would.</summary>
+[SupportedOSPlatform("linux")]
 internal sealed class RingRelay : IRingDatagramReceiver, IAsyncDisposable
 {
     private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 4 * 1024 * 1024, SendBufferSize = 4 * 1024 * 1024 };
@@ -186,8 +189,8 @@ public abstract class QuicEndpointTests : IAsyncDisposable
 
     protected QuicEndpointTests(HttpTransport transport)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
-        _rings = transport == HttpTransport.Rings ? new RingTransport(new RingTransportOptions { Failed = _failures.Add }) : null;
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
+        _rings = Here.HasRings && transport == HttpTransport.Rings ? new RingTransport(new RingTransportOptions { Failed = _failures.Add }) : null;
     }
 
     protected Socket Stranger => _stranger;
@@ -306,12 +309,12 @@ public abstract class QuicEndpointTests : IAsyncDisposable
     [InlineData(100, 60)]
     public async Task Datagrams_that_come_together_are_several(int size, int last)
     {
-        const int Count = 20, Udp = 17, UdpSegment = 103;
+        const int Count = 20, Udp = 17;
         Listen();
         var sent = new byte[(Count - 1) * size + last];
         for (int i = 0; i < Count; i++)
             (sent[i * size], sent[i * size + 1]) = (0x40, (byte)i); // each for a connection that is not known, which it is told
-        _stranger.SetRawSocketOption(Udp, UdpSegment, BitConverter.GetBytes(size));
+        _stranger.SetRawSocketOption(Udp, OperatingSystem.IsWindows() ? 2 : 103, BitConverter.GetBytes(size));
         await _stranger.SendToAsync(sent, _endpoint!.Address, Cancelled);
         var tokens = new HashSet<string>();
         for (int i = 0; i < Count; i++)

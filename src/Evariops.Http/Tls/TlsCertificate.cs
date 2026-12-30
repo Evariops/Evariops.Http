@@ -140,8 +140,11 @@ public sealed class TlsCertificate
 
     private Files Look()
     {
-        FileIdentity.TryRead(Encoding.UTF8.GetBytes(_certificateFile), out FileIdentity certificate); // that of none is one, too
-        FileIdentity.TryRead(Encoding.UTF8.GetBytes(_keyFile), out FileIdentity key);
+        FileIdentity.TryRead(NameOf(_certificateFile), out FileIdentity certificate); // that of none is one, too
+        FileIdentity.TryRead(NameOf(_keyFile), out FileIdentity key);
         return new(certificate, key);
     }
+
+    /// <summary>Linux takes a path as it was given: a step up behind a link leads to where the link does, and only the system knows where that is.</summary>
+    private static byte[] NameOf(string file) => OperatingSystem.IsWindows() ? FileNames.KeyOf(file) : Encoding.UTF8.GetBytes(file);
 }

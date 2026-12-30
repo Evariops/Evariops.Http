@@ -1,0 +1,13 @@
+<Project>
+
+  <!-- The systems that all of this is for, but for the generator, which is the compiler's: Linux, and Windows from 11 24H2 and Server 2025 on (its cache of files needs a call of theirs) -->
+  <ItemGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETCoreApp'">
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>windows10.0.26100</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+</Project>

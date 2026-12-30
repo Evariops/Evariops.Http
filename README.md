@@ -45,7 +45,7 @@ build, and it costs what you would have written by hand. A lambda it can't handl
 
 ## Try it
 
-You need Linux and the .NET 11 SDK, plus OpenSSL 3.5 or later for TLS. Nothing is on NuGet yet, so you clone two repositories side by side: this one, and
+You need Linux or Windows and the .NET 11 SDK, plus OpenSSL 3.5 or later for TLS on Linux. Nothing is on NuGet yet, so you clone two repositories side by side: this one, and
 [Evariops.IO](https://github.com/Evariops/Evariops.IO), which brings io_uring.
 
 ```sh
@@ -158,7 +158,8 @@ don't pass, with the reasons.
 
 ## Before you get attached
 
-- **It runs on Linux only**, for now. We target the latest long-term kernel, 6.18 today: older ones may work, but nobody looks after them. Windows is next, and there too, only the latest.
+- **It is for today's systems.** On Linux that's the latest long-term kernel, 6.18 today; on Windows it's 11 24H2 and Server 2025. Older ones may work, but nobody looks after them. Linux is where it is fast: io_uring has no
+  equivalent on Windows, where connections use .NET's sockets. Windows and arm64 are new, and we haven't run the tests there yet.
 - **TLS is 1.3 with a post-quantum key exchange, or nothing, unless you ask for less.** That is on purpose, and it has a price: browsers older than Chrome and Edge 131, Firefox 132 or
   Safari 26 are turned away. By Cloudflare's count, that is still over a quarter of browser traffic.
 - **There are two TLS profiles, and a way out.** `Web` is the one for browsers, and needs .NET 11, or .NET 10 with `Evariops.Http.AwsLc`. `Strict`, the default, is post-quantum down to the certificate: it is for

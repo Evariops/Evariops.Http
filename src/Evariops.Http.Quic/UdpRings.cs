@@ -1,9 +1,11 @@
 using System.Buffers;
+using System.Runtime.Versioning;
 using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Quic;
 
 /// <summary>The ports of an endpoint, by io_uring: each ring has one, and what comes there is taken by its thread.</summary>
+[SupportedOSPlatform("linux")]
 internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
 {
     private sealed class Port(RingDatagramPort port) : UdpPort

@@ -5,7 +5,6 @@ using Evariops.Http.Tests.Http3;
 using Evariops.Http.Tests.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
-using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.Http3.Http3Client;
 
 namespace Evariops.Http.Tests.Server;
@@ -23,7 +22,7 @@ public abstract class ListeningTests
 
     protected ListeningTests(HttpTransport transport)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         _options = new HttpServerOptions { Transport = transport, Cryptography = UnderTest.Cryptography };
     }
 

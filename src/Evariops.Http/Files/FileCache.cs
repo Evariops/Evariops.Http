@@ -1,7 +1,6 @@
 using System.IO.Enumeration;
 using System.Text;
 using Evariops.Http.Protocol;
-using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Files;
 
@@ -11,7 +10,8 @@ namespace Evariops.Http.Files;
 /// </summary>
 /// <remarks>
 /// What it has follows the disk: each time a file is asked for, the kernel is asked whether it is still the one that was read, one system call instead of the five that open it, measure it, read it and close
-/// it. A file that was replaced, written to or removed is never given as it was: nothing here is needed for that. Any thread, several at once.
+/// it. A file that was replaced, written to or removed is never given as it was: nothing here is needed for that. On Windows, one that somebody writes to is seen to have changed once they close it. Any thread,
+/// several at once.
 /// </remarks>
 public sealed class FileCache
 {
@@ -113,7 +113,7 @@ public sealed class FileCache
     /// <exception cref="FileNotFoundException">There is neither a file nor a directory of that name.</exception>
     public int Preload(string path)
     {
-        path = Path.GetFullPath(path);
+        path = FileNames.Whole(path);
         if (!Directory.Exists(path))
             return File.Exists(path) ? Preload(Encoding.UTF8.GetBytes(path)) ? 1 : 0 : throw new FileNotFoundException("There is neither a file nor a directory of that name.", path);
         int count = 0;
@@ -147,7 +147,7 @@ public sealed class FileCache
     /// <returns>Whether it was there.</returns>
     public bool Remove(string path)
     {
-        byte[] name = Encoding.UTF8.GetBytes(Path.GetFullPath(path));
+        byte[] name = FileNames.KeyOf(path);
         lock (_gate)
         {
             if (_files.Find(FileTable.HashOf(name), name) is not { } file)
@@ -214,8 +214,8 @@ public sealed class FileCache
     {
         file = null;
         isSettled = false;
-        using RingFileSource? source = RingFileSource.TryOpen(Encoding.UTF8.GetString(path));
-        if (source is null || !FileIdentity.TryRead(source.Handle, out FileIdentity before) || !MayKeep(path, before))
+        using OpenFile source = OpenFile.TryOpen(Encoding.UTF8.GetString(path));
+        if (!source.IsOpen || !FileIdentity.TryRead(source.Handle, out FileIdentity before) || !MayKeep(path, before))
             return Found.File; // it cannot be opened, or was removed or replaced meanwhile
         int size = (int)before.Size;
         byte last = 0;

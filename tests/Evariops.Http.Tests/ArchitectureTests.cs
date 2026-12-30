@@ -16,11 +16,11 @@ public sealed class ArchitectureTests
         Assert.All(s_engine.GetReferencedAssemblies(), static a =>
             Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.IO.Rings" or "Evariops.IO.Rings.Transport" or "Evariops.Formats.SimdJson" or "Microsoft.Extensions.Logging.Abstractions" or "ManagedCompressions.Brotli" or "ManagedCompressions.Zlib" or "Microsoft.Win32.Primitives", a.Name));
 
-    /// <summary>None but the system's own. .NET calls another itself: OpenSSL, for its cryptography.</summary>
+    /// <summary>None but the systems' own: that of Linux, and those of Windows. .NET calls another itself on Linux: OpenSSL, for its cryptography.</summary>
     [Fact]
     public void It_calls_no_native_library_but_that_of_the_system()
     {
-        Assert.Equal(["libc"], NativeLibrariesOf(s_engine));
+        Assert.Equal(["api-ms-win-core-file-l2-1-4.dll", "kernel32.dll", "libc"], NativeLibrariesOf(s_engine));
     }
 
     private static string[] NativeLibrariesOf(Assembly assembly)

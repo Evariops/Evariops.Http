@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
 using System.Text;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
@@ -936,8 +937,10 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         return output.UnflushedBytes < 32 * 1024 ? default : FlushOrThrow();
     }
 
+    [SupportedOSPlatformGuard("linux")]
     internal override bool TakesFiles => watch.ServingRing is { } ring && ReferenceEquals(ring.Output, output); // otherwise there is TLS between them
 
+    [SupportedOSPlatform("linux")]
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     internal override async ValueTask<int> WriteFileAsync(RingFileSource file, long offset, long count)
     {

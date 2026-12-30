@@ -15,10 +15,4 @@
     <ProjectReference Include="../../src/Evariops.Http.SourceGeneration/Evariops.Http.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
-  <ItemGroup>
-    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
-      <_Parameter1>linux</_Parameter1>
-    </AssemblyAttribute>
-  </ItemGroup>
-
 </Project>

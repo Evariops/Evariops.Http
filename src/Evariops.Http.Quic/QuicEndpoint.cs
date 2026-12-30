@@ -44,17 +44,17 @@ internal sealed class QuicEndpoint : ServerListener
     /// <exception cref="SocketException">The address cannot be listened to.</exception>
     public QuicEndpoint(IPEndPoint address, TlsOffer offer, ListenerContext server)
     {
-        const int MostSockets = 16;
+        const int MostSockets = 16; // on Linux, whose kernel shares the clients among the sockets of a port. Windows gives all to one of them
         _limits = LimitsOf(server.Options.Limits);
         (_offer, _backlog, Stopping, _failed, _refused) = (offer, server.Options.Backlog, server.Stopping, server.Failed, server.Refused);
-        if (server.Rings is not null)
+        if (OperatingSystem.IsLinux() && server.Rings is not null)
         {
             IRingDatagramEndpoint ports = server.Rings.Bind(address, new UdpRings(this)); // from there on, datagrams come
             (_ports, Address) = (ports, ports.Address);
         }
         else
         {
-            var ports = new UdpSockets(address, Math.Clamp(Environment.ProcessorCount / 2, 1, MostSockets), this);
+            var ports = new UdpSockets(address, OperatingSystem.IsLinux() ? Math.Clamp(Environment.ProcessorCount / 2, 1, MostSockets) : 1, this);
             (_ports, Address) = (ports, ports.Address);
         }
     }

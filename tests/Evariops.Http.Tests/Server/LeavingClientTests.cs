@@ -5,7 +5,6 @@ using System.Text;
 using Evariops.Http.Tests.Http3;
 using Evariops.Http.Tests.Quic;
 using Evariops.Http.Tests.Tls;
-using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.Http3.Http3Client;
 using FrameClient = Evariops.Http.Tests.Http2.FrameClient;
 
@@ -32,7 +31,7 @@ public abstract class LeavingClientTests : IAsyncDisposable
 
     protected LeavingClientTests(HttpTransport transport, bool handlersMayBlock)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         Router router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {

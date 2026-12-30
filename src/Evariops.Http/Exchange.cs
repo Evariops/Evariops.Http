@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
 using System.Text;
 using Evariops.Formats.SimdJson;
 using Evariops.Http.Compression;
@@ -493,12 +494,14 @@ public abstract class Exchange
     public abstract ValueTask WriteAsync(ReadOnlySequence<byte> piece);
 
     /// <summary>Whether a file goes to the client as it is on the disk, so that nobody has to read it (<see cref="WriteFileAsync"/>): nothing encrypts it, nor cuts it in frames.</summary>
+    [SupportedOSPlatformGuard("linux")]
     internal virtual bool TakesFiles => false;
 
     /// <summary>
     /// The next piece of a file, for a response that was started with the length of all that is sent of it. Over once the connection has room for the next. Tells the length of the piece: 0 when the file is
     /// shorter than it was.
     /// </summary>
+    [SupportedOSPlatform("linux")]
     internal virtual ValueTask<int> WriteFileAsync(RingFileSource file, long offset, long count) => throw new NotSupportedException();
 
     /// <summary>

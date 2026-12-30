@@ -105,11 +105,13 @@ public sealed class StaticFilesTests : IDisposable
     [Fact]
     public async Task A_variant_that_cannot_be_read_is_done_without()
     {
-        Assert.SkipWhen(Environment.IsPrivilegedProcess, "Whoever is root reads everything.");
+        Assert.SkipWhen(OperatingSystem.IsLinux() && Environment.IsPrivilegedProcess, "Whoever is root reads everything.");
         await File.WriteAllTextAsync(Path.Combine(_directory, "app.js"), "plain", TestContext.Current.CancellationToken);
         string variant = Path.Combine(_directory, "app.js.br");
         await File.WriteAllTextAsync(variant, "short", TestContext.Current.CancellationToken);
-        File.SetUnixFileMode(variant, UnixFileMode.None);
+        using FileStream? held = OperatingSystem.IsWindows() ? File.Open(variant, FileMode.Open, FileAccess.Read, FileShare.None) : null; // by somebody who lets nobody else have it
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(variant, UnixFileMode.None);
         string answer = await AnswerAsync(StaticFiles.Of(_directory), "app.js", "Accept-Encoding: br\r\n");
         Assert.StartsWith("HTTP/1.1 200", answer, StringComparison.Ordinal);
         Assert.EndsWith("plain", answer, StringComparison.Ordinal);

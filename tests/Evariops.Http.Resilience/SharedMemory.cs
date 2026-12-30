@@ -7,7 +7,6 @@ using Evariops.Http.Hosting;
 using Evariops.Http.Tests.Http2;
 using Evariops.Http.Tests.Http3;
 using Evariops.Http.WebSockets;
-using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
 namespace Evariops.Http.Resilience;
@@ -402,7 +401,7 @@ public sealed class SharedMemory : IDisposable
     [InlineData("large")]
     public async Task Files_that_disks_have_to_bring(string file)
     {
-        Assert.SkipUnless(RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(Here.HasRings, "io_uring is not available here.");
         DirectoryInfo directory = Directory.CreateDirectory(Path.Combine("/dev/shm", $"evariops-{Guid.NewGuid():n}")); // its file system does not say what it has in memory: a ring has to ask
         try
         {

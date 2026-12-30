@@ -6,14 +6,8 @@
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Description>HTTP/3 for Evariops.Http: QUIC in C#, with a key exchange that is always post-quantum, and no native library.</Description>
-    <PackageTags>http3;quic;server;post-quantum;performance;linux</PackageTags>
+    <PackageTags>http3;quic;server;post-quantum;performance;linux;windows</PackageTags>
   </PropertyGroup>
-
-  <ItemGroup>
-    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
-      <_Parameter1>linux</_Parameter1>
-    </AssemblyAttribute>
-  </ItemGroup>
 
   <!-- Its TLS, its buffers and its HTTP/3: that library knows nothing of this one -->
   <ItemGroup>

@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text;
 using Evariops.Http.Hosting;
-using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
 namespace Evariops.Http.Tests.Http2;
@@ -121,7 +120,7 @@ public sealed class BeginningTests
     [InlineData(HttpTransport.Sockets)]
     public async Task One_port_serves_both(HttpTransport transport)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         await using HttpServer server = new HttpServer(s_router, new HttpServerOptions { Transport = transport }).Listen(new IPEndPoint(IPAddress.Loopback, 0));
         server.Start();
         using var client = new HttpClient();

@@ -11,7 +11,7 @@ public sealed class FileCacheTests : IDisposable
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
     private static string? Read(FileCache cache, string path) =>
-        cache.Find(Encoding.UTF8.GetBytes(path), mayWait: true, out KeptFile? file) == FileCache.Found.Contents ? Encoding.UTF8.GetString(file!.Contents) : null;
+        cache.Find(FileNames.KeyOf(path), mayWait: true, out KeptFile? file) == FileCache.Found.Contents ? Encoding.UTF8.GetString(file!.Contents) : null;
 
     private string PathOf(string name) => Path.Combine(_directory, name);
 
@@ -69,7 +69,7 @@ public sealed class FileCacheTests : IDisposable
         string[] paths = await MakeAsync(1000, "a", "b");
         DateTime written = File.GetLastWriteTimeUtc(paths[0]);
         var cache = new FileCache();
-        cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out KeptFile? held);
+        cache.Find(FileNames.KeyOf(paths[0]), mayWait: true, out KeptFile? held);
         if (isReplaced)
         {
             File.SetLastWriteTimeUtc(paths[1], written);
@@ -132,7 +132,7 @@ public sealed class FileCacheTests : IDisposable
         var cache = new FileCache();
         Assert.Null(Read(cache, _directory));
         Assert.Null(Read(cache, PathOf("none")));
-        Assert.Null(Read(cache, ""));
+        Assert.Equal(FileCache.Found.Nothing, cache.Find([], mayWait: true, out _));
         File.WriteAllText(PathOf("file"), "file");
         Assert.Null(Read(cache, PathOf("file") + "/below"));
         Assert.Null(Read(cache, "/" + new string('a', 10_000)));
@@ -188,7 +188,7 @@ public sealed class FileCacheTests : IDisposable
         string[] paths = await MakeAsync(1001, "a");
         foreach (FileCache cache in (FileCache[])[new(mostPerFile: 1000), new(capacity: 1001), new(capacity: 0)])
         {
-            Assert.Equal(FileCache.Found.File, cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out _));
+            Assert.Equal(FileCache.Found.File, cache.Find(FileNames.KeyOf(paths[0]), mayWait: true, out _));
             Assert.Equal((0, 0, 0), (cache.Count, cache.HeldBytes, cache.Misses));
         }
 
@@ -247,7 +247,7 @@ public sealed class FileCacheTests : IDisposable
     {
         string[] paths = await MakeAsync(100, "a", "b", "c");
         var cache = new FileCache();
-        cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out KeptFile? given);
+        cache.Find(FileNames.KeyOf(paths[0]), mayWait: true, out KeptFile? given);
         Read(cache, paths[1]);
         Read(cache, paths[2]);
         Assert.True(cache.Remove(paths[0]));
@@ -303,6 +303,7 @@ public sealed class FileCacheTests : IDisposable
     [Fact]
     public async Task What_a_disk_has_to_bring_is_said_to_who_may_not_wait()
     {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only a ring may not wait.");
         string path = Path.Combine("/dev/shm", $"evariops-{Guid.NewGuid():n}"); // of a file system in memory: it does not say what it has, and is taken as a disk is
         try
         {
@@ -310,7 +311,7 @@ public sealed class FileCacheTests : IDisposable
             {
                 File.WriteAllBytes(path, new byte[size]);
                 await SettleAsync();
-                byte[] name = Encoding.UTF8.GetBytes(path);
+                byte[] name = FileNames.KeyOf(path);
                 var cache = new FileCache();
                 Assert.Equal(FileCache.Found.OnDisk, cache.Find(name, mayWait: false, out _));
                 Assert.Equal((0, 0), (cache.Count, cache.Misses));

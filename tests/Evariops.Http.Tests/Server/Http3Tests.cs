@@ -6,7 +6,6 @@ using Evariops.Http.Tests.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
 using Evariops.Http.WebSockets;
-using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.Http3.Http3Client;
 
 namespace Evariops.Http.Tests.Server;
@@ -34,7 +33,7 @@ public abstract class Http3Tests : IAsyncDisposable
     protected Http3Tests(HttpTransport transport, bool isAwsLc = false)
     {
         _cryptography = isAwsLc ? UnderTest.AwsLc : UnderTest.Cryptography;
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         _transport = transport;
         _router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>

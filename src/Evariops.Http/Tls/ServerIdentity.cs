@@ -54,7 +54,7 @@ internal sealed class ServerIdentity : IDisposable
         Sessions = new Sessions(clock);
         Profile = profile;
         if (Profile == TlsProfile.Strict && !MLDsa.IsSupported)
-            throw new PlatformNotSupportedException("The system's cryptography does not know ML-DSA, which comes with OpenSSL 3.5.");
+            throw new PlatformNotSupportedException("The system's cryptography does not know ML-DSA, which comes with OpenSSL 3.5, or with an up-to-date Windows 11 or Server 2025.");
         var chain = new X509Certificate2Collection();
         chain.ImportFromPem(certificates);
         try

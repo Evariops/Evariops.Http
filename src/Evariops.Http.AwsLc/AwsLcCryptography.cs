@@ -34,11 +34,11 @@ public sealed unsafe class AwsLcCryptography : TlsCryptography
     public static string? Version => s_version.Value;
 
     /// <inheritdoc/>
-    /// <remarks>.NET reads the certificates, and knows those of <see cref="TlsProfile.Strict"/> with OpenSSL 3.5 alone. The others take neither that nor .NET 11.</remarks>
+    /// <remarks>.NET reads the certificates, and knows those of <see cref="TlsProfile.Strict"/> with OpenSSL 3.5 alone, or with an up-to-date Windows 11 or Server 2025. The others take neither that nor .NET 11.</remarks>
     public override bool Supports(TlsProfile profile) => IsSupported && (profile != TlsProfile.Strict || MLDsa.IsSupported);
 
     internal override string Lacks => IsSupported
-        ? "The strict profile has certificates of ML-DSA, which .NET reads with OpenSSL 3.5."
+        ? "The strict profile has certificates of ML-DSA, which .NET reads with OpenSSL 3.5, or with an up-to-date Windows 11 or Server 2025."
         : $"AWS-LC is not there for this system ({RuntimeInformation.RuntimeIdentifier}).";
 
     internal override TlsCipher NewCipher(ReadOnlySpan<byte> key) => new AeadCipher(key);

@@ -2,7 +2,6 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Net;
 using System.Text;
-using Evariops.IO.Rings.Transport;
 using Grpc.Core;
 using Grpc.Net.Client;
 
@@ -22,7 +21,7 @@ public abstract class GrpcTests : IAsyncDisposable
 
     protected GrpcTests(HttpTransport transport)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         _server = new HttpServer(new Router()
             .Map(Verb.Post, "/test.Echo/{*rest}", static exchange => Encoding.ASCII.GetString(exchange.Rest) switch
             {

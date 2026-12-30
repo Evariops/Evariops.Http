@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Quic;
@@ -82,12 +83,32 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 
     private void Bind(IPEndPoint address, bool isFirst)
     {
-        const int SocketLevel = 1, ReusePort = 15, Ip = 0, IpDiscover = 10, IpV6 = 41, IpV6Discover = 23, Udp = 17, UdpSegment = 103;
-        const int Probe = 3; // whole or not at all, whatever the kernel thinks of the path (RFC 9000, 14)
+        const int Ip = 0, IpV6 = 41, Udp = 17, Probe = 3; // whole or not at all, whatever the kernel thinks of the path (RFC 9000, 14)
+        (int discover, int discoverV6, int segment) = OperatingSystem.IsWindows() ? (71, 71, 2) : (10, 23, 103);
         (_socket.ReceiveBufferSize, _socket.SendBufferSize) = (BufferSize, BufferSize);
         _socket.SendTimeout = MostWait;
         if (address.Address.Equals(IPAddress.IPv6Any))
             _socket.DualMode = true;
+        if (OperatingSystem.IsWindows())
+        {
+            HearNothingOfOthers();
+            _socket.Bind(address);
+        }
+        else
+        {
+            Share(address, isFirst);
+        }
+
+        TrySet(Ip, discover, Probe);
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            TrySet(IpV6, discoverV6, Probe);
+        _sendsTogether = TrySet(Udp, segment, QuicLink.LeastDatagram);
+    }
+
+    /// <summary>One of several that have the same port, on Linux.</summary>
+    private void Share(IPEndPoint address, bool isFirst)
+    {
+        const int SocketLevel = 1, ReusePort = 15;
 
         // The first takes the port for itself, and fails if somebody has it: all that share one would get a part of its clients. Only then does it let the others in
         if (!isFirst)
@@ -95,10 +116,16 @@ internal sealed class UdpSocket : UdpPort, IDisposable
         _socket.Bind(address);
         if (isFirst)
             Set(SocketLevel, ReusePort, 1);
-        TrySet(Ip, IpDiscover, Probe);
-        if (address.AddressFamily == AddressFamily.InterNetworkV6)
-            TrySet(IpV6, IpV6Discover, Probe);
-        _sendsTogether = TrySet(Udp, UdpSegment, QuicLink.LeastDatagram);
+    }
+
+    /// <summary>Windows fails to receive once a datagram that was sent did not go through, though the next one that waits is of another client: anybody could have it fail as often as they like.</summary>
+    [SupportedOSPlatform("windows")]
+    private void HearNothingOfOthers()
+    {
+        const int ConnectionReset = unchecked((int)0x9800000C), NetworkReset = unchecked((int)0x9800000F); // SIO_UDP_CONNRESET, SIO_UDP_NETRESET
+        byte[] no = new byte[sizeof(int)];
+        _socket.IOControl(ConnectionReset, no, null);
+        _socket.IOControl(NetworkReset, no, null);
     }
 
     private void Set(int level, int name, int value) => _socket.SetRawSocketOption(level, name, BitConverter.GetBytes(value));

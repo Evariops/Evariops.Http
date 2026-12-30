@@ -35,22 +35,24 @@ public abstract class ServerTests
         Http2OverStrictTls,
     }
 
-    /// <summary>Where a client goes, and how. By the web profile, .NET's own does its TLS; by the strict one, that is done for it.</summary>
+    /// <summary>Where a client goes, and how. By the web profile, .NET's own does its TLS where it can; by the strict one, that is done for it.</summary>
     private (string Scheme, int Port, Version Version, SocketsHttpHandler Handler) To(Endpoint endpoint)
     {
         Assert.SkipWhen(endpoint is Endpoint.Http1OverTls or Endpoint.Http2OverTls && !_server.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
         Version version = endpoint is Endpoint.Http1 or Endpoint.Http1OverTls or Endpoint.Http1OverStrictTls ? HttpVersion.Version11 : HttpVersion.Version20;
-        SocketsHttpHandler handler = endpoint is Endpoint.Http1OverStrictTls or Endpoint.Http2OverStrictTls
-            ? OpenSslStream.Handler(new IPEndPoint(IPAddress.Loopback, _server.TlsPort), _server.StrictCertificateFile, version.Major == 2 ? "h2" : "http/1.1")
-            : new SocketsHttpHandler();
-        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made by the fixture, for this run
-        return endpoint switch
+        var secure = new IPEndPoint(IPAddress.Loopback, _server.TlsPort);
+        switch (endpoint)
         {
-            Endpoint.Http1 => ("http", _server.Http1Port, version, handler),
-            Endpoint.Http2 => ("http", _server.Http2Port, version, handler),
-            Endpoint.Http1OverTls or Endpoint.Http2OverTls => ("https", _server.TlsPort, version, handler),
-            _ => ("http", _server.TlsPort, version, handler),
-        };
+            case Endpoint.Http1:
+                return ("http", _server.Http1Port, version, new SocketsHttpHandler());
+            case Endpoint.Http2:
+                return ("http", _server.Http2Port, version, new SocketsHttpHandler());
+            case Endpoint.Http1OverTls or Endpoint.Http2OverTls:
+                (string scheme, SocketsHttpHandler handler) = OpenSslStream.WebHandler(secure, _server.WebCertificateFile, version);
+                return (scheme, _server.TlsPort, version, handler);
+            default:
+                return ("http", _server.TlsPort, version, OpenSslStream.Handler(secure, _server.StrictCertificateFile, version.Major == 2 ? "h2" : "http/1.1"));
+        }
     }
 
     private async Task<HttpResponseMessage> GetAsync(Endpoint endpoint, string path, string? accepts = null)

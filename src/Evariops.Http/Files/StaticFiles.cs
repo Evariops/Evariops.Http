@@ -1,10 +1,10 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Unicode;
 using Evariops.Http.Buffers;
 using Evariops.Http.Protocol;
-using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Files;
 
@@ -14,12 +14,11 @@ namespace Evariops.Http.Files;
 /// </summary>
 /// <remarks>
 /// Each response says which version of the file it is of (<c>etag</c>, <c>last-modified</c>). A client that has that one already gets a 304 and no file, and one that has the beginning of it may ask for the rest
-/// alone (<c>range</c>), one part at a time.
+/// alone (<c>range</c>), one part at a time. On Windows a file is served by its name in any case of its letters, and by the short one that a volume may give it (<c>LONGNA~1.TXT</c>): what a route is to keep from
+/// clients is not to be in such a directory.
 /// </remarks>
 public static class StaticFiles
 {
-    private const int MostName = 512;
-
     /// <summary>Serves the files below a directory, for a route that ends with <c>{*path}</c>. <see cref="Routes.MapFiles"/> makes that route too.</summary>
     /// <param name="directory">The directory: nothing outside of it is served, but what a link in it names.</param>
     /// <param name="cache">What keeps their contents, which may have those of other directories too. Without one, they get one of their own, of 64 MiB.</param>
@@ -33,7 +32,7 @@ public static class StaticFiles
         byte[] keeping = Encoding.UTF8.GetBytes(cacheControl ?? "");
         if (!Grammar.IsWholeValue(keeping))
             throw new ArgumentException("This is no value of a field.", nameof(cacheControl));
-        directory = Path.GetFullPath(directory);
+        directory = FileNames.Whole(directory);
         byte[] root = Encoding.UTF8.GetBytes(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar);
         cache ??= new FileCache();
         return exchange => Serve(exchange, root, cache, keeping);
@@ -41,9 +40,9 @@ public static class StaticFiles
 
     private static ValueTask Serve(Exchange exchange, byte[] root, FileCache cache, byte[] keeping)
     {
-        Span<byte> path = stackalloc byte[root.Length + MostName + Brotli.Length];
+        Span<byte> path = stackalloc byte[root.Length + FileNames.Most + Brotli.Length];
         root.CopyTo(path);
-        if (!TryName(exchange.Rest, path[root.Length..], out int length))
+        if (!FileNames.TryRead(exchange.Rest, path[root.Length..], OperatingSystem.IsWindows(), out int length))
         {
             exchange.Respond(404);
             return default;
@@ -77,34 +76,34 @@ public static class StaticFiles
     private static bool TryRespond(Exchange exchange, FileCache cache, byte[] keeping, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, bool isVariant, bool mayWait, out ValueTask sent)
     {
         sent = default;
-        RingFileSource? file = null;
+        OpenFile file = default;
         switch (cache.Find(path, mayWait, out KeptFile? kept))
         {
             case FileCache.Found.Nothing:
-            case FileCache.Found.File when (file = Open(path, isVariant)) is null:
+            case FileCache.Found.File when !(file = Open(path, isVariant)).IsOpen:
                 return false;
-            case FileCache.Found.OnDisk:
+            case FileCache.Found.OnDisk when OperatingSystem.IsLinux(): // nobody else is told so
                 sent = Fetch(exchange, cache, keeping, [.. path, .. isVariant ? default : Brotli], isVariant);
                 return true;
         }
 
         FileIdentity identity = default;
-        if (file is not null)
+        if (file.IsOpen)
             FileIdentity.TryRead(file.Handle, out identity); // of the one that is open: its name may be that of another by now
         Validators version = kept is not null ? kept.Validators : Validators.Of(identity, stackalloc byte[Validators.Most]);
-        long length = kept?.Contents.Length ?? file!.Length;
+        long length = kept?.Contents.Length ?? file.Length;
         Conditions.Answer answer = Conditions.Judge(exchange, version, length, out long from, out long count);
         if (answer is not (Conditions.Answer.Whole or Conditions.Answer.Part))
         {
-            file?.Dispose();
+            file.Dispose();
             RespondWithout(exchange, answer, version, keeping, length);
             return true;
         }
 
-        bool isCounted = file is not null && exchange.Watch.ServingRing is not null && !exchange.TakesFiles;
+        bool isCounted = file.IsOpen && exchange.Watch.ServingRing is not null && !exchange.TakesFiles;
         if (isCounted && !HeldBytes.TryTake(Piece))
         {
-            file!.Dispose();
+            file.Dispose();
             exchange.Respond(503);
             return true;
         }
@@ -122,7 +121,7 @@ public static class StaticFiles
         if (kept is not null)
             exchange.RespondWith(type, kept.Contents.AsMemory((int)from, (int)count));
         else
-            sent = Read(exchange, type, file!, from, count, isCounted);
+            sent = Read(exchange, type, file, from, count, isCounted);
         return true;
     }
 
@@ -169,20 +168,16 @@ public static class StaticFiles
         exchange.AddKnown("content-range"u8, text[..written]);
     }
 
-    /// <summary>Null when it was removed since it was found. A variant that cannot be opened is done without: the file itself is there.</summary>
-    private static RingFileSource? Open(ReadOnlySpan<byte> path, bool isVariant)
+    /// <summary>None when it was removed since it was found. A variant that cannot be opened is done without: the file itself is there.</summary>
+    private static OpenFile Open(ReadOnlySpan<byte> path, bool isVariant)
     {
-        string name = Encoding.UTF8.GetString(path);
-        if (RingFileSource.TryOpen(name) is { } file)
-            return file;
         try
         {
-            File.OpenHandle(name).Dispose(); // which says why
-            return RingFileSource.TryOpen(name);
+            return OpenFile.Open(Encoding.UTF8.GetString(path));
         }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException || (isVariant && e is (IOException or UnauthorizedAccessException)))
         {
-            return null;
+            return default;
         }
     }
 
@@ -190,6 +185,7 @@ public static class StaticFiles
     /// One that would be kept, and that a disk has to bring first: a ring waits for it, and the thread serves the others meanwhile. It is read piece after piece, and nothing of it stays here but in the system's
     /// cache, from where it is then read at once: of many clients that ask for it at the same time, one alone has it brought into memory.
     /// </summary>
+    [SupportedOSPlatform("linux")]
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private static async ValueTask Fetch(Exchange exchange, FileCache cache, byte[] keeping, byte[] path, bool isVariant)
     {
@@ -202,12 +198,12 @@ public static class StaticFiles
         byte[] piece = ArrayPool<byte>.Shared.Rent(Piece);
         try
         {
-            using RingFileSource? file = Open(path.AsSpan(0, isVariant ? path.Length : path.Length - Brotli.Length), isVariant);
-            long length = file?.Length ?? 0;
+            using OpenFile file = Open(path.AsSpan(0, isVariant ? path.Length : path.Length - Brotli.Length), isVariant);
+            long length = file.Length;
             for (long at = 0; at < length;)
             {
                 Memory<byte> room = piece.AsMemory(0, (int)Math.Min(Piece, length - at));
-                int count = await file!.ReadAsync(at, room, next: length - at - room.Length).ConfigureAwait(false);
+                int count = await file.Source.ReadAsync(at, room, next: length - at - room.Length).ConfigureAwait(false);
                 if (count == 0)
                     break;
                 at += count;
@@ -223,7 +219,7 @@ public static class StaticFiles
     }
 
     /// <summary>One that is not kept, or a part of it.</summary>
-    private static ValueTask Read(Exchange exchange, ReadOnlySpan<byte> type, RingFileSource file, long from, long count, bool isCounted)
+    private static ValueTask Read(Exchange exchange, ReadOnlySpan<byte> type, OpenFile file, long from, long count, bool isCounted)
     {
         try
         {
@@ -238,7 +234,7 @@ public static class StaticFiles
         return Send(exchange, file, from, from + count, isCounted);
     }
 
-    private static void End(RingFileSource file, bool isCounted)
+    private static void End(OpenFile file, bool isCounted)
     {
         file.Dispose();
         if (isCounted)
@@ -252,7 +248,7 @@ public static class StaticFiles
     /// waited for: a connection that is asked for many files counts what it holds of the first before it is asked for the next.
     /// </summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private static async ValueTask Send(Exchange exchange, RingFileSource file, long from, long end, bool isCounted)
+    private static async ValueTask Send(Exchange exchange, OpenFile file, long from, long end, bool isCounted)
     {
         byte[]? piece = null;
         try
@@ -262,7 +258,7 @@ public static class StaticFiles
                 int count;
                 if (exchange.TakesFiles)
                 {
-                    count = await exchange.WriteFileAsync(file, at, end - at).ConfigureAwait(false);
+                    count = await exchange.WriteFileAsync(file.Source, at, end - at).ConfigureAwait(false);
                     if (count == 0)
                         return;
                     at += count;
@@ -271,7 +267,7 @@ public static class StaticFiles
 
                 piece ??= ArrayPool<byte>.Shared.Rent(Piece);
                 Memory<byte> room = piece.AsMemory(0, (int)Math.Min(Piece, end - at)); // of what was told, whatever is added to it meanwhile
-                count = exchange.Watch.ServingRing is not null ? await file.ReadAsync(at, room, next: end - at - room.Length).ConfigureAwait(false)
+                count = OperatingSystem.IsLinux() && exchange.Watch.ServingRing is not null ? await file.Source.ReadAsync(at, room, next: end - at - room.Length).ConfigureAwait(false)
                     : at == from ? RandomAccess.Read(file.Handle, room.Span, at)
                     : await RandomAccess.ReadAsync(file.Handle, room, at).ConfigureAwait(false);
                 if (count == 0)
@@ -285,27 +281,6 @@ public static class StaticFiles
             if (piece is not null)
                 ArrayPool<byte>.Shared.Return(piece); // a piece is copied, or has left, once it is written
             End(file, isCounted);
-        }
-    }
-
-    /// <summary>A name below the directory: no part of it goes up, nor starts anew.</summary>
-    private static bool TryName(ReadOnlySpan<byte> path, Span<byte> into, out int length)
-    {
-        length = 0;
-        if (path.IsEmpty || path.Length > MostName || path.IndexOf("%2F"u8) >= 0 || !UriText.TryUnescape(path, into, out length))
-            return false; // a slash that is part of a name is in no name here, and would hide from the routes where it leads
-        ReadOnlySpan<byte> name = into[..length];
-        if (name.IndexOfAny((byte)0, (byte)'\\') >= 0)
-            return false;
-        while (true)
-        {
-            int end = name.IndexOf((byte)'/');
-            ReadOnlySpan<byte> one = end < 0 ? name : name[..end];
-            if (one.IsEmpty || one.SequenceEqual("."u8) || one.SequenceEqual(".."u8))
-                return false;
-            if (end < 0)
-                return true;
-            name = name[(end + 1)..];
         }
     }
 }

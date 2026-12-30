@@ -12,13 +12,7 @@
     <ProjectReference Include="../../src/Evariops.Http.Quic/Evariops.Http.Quic.csproj" />
     <ProjectReference Include="../../src/Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
     <!-- A client of HTTP/3 that is not ours -->
-    <Compile Include="../../tests/Evariops.Http.Tests/Quic/OpenSslQuic.cs" LinkBase="Client" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
-      <_Parameter1>linux</_Parameter1>
-    </AssemblyAttribute>
+    <Compile Include="../../tests/Evariops.Http.Tests/Quic/OpenSslQuic.cs;../../tests/Evariops.Http.Tests/Tls/OpenSsl.cs" LinkBase="Client" />
   </ItemGroup>
 
 </Project>

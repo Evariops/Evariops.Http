@@ -239,7 +239,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     /// <summary>Listens. Requests are served from here on.</summary>
     /// <exception cref="SocketException">An address cannot be listened to: the server listens to none.</exception>
     /// <exception cref="PlatformNotSupportedException">
-    /// One is of a profile of TLS that is not supported here (<see cref="TlsCryptography.Supports"/>): the same.
+    /// One is of a profile of TLS that is not supported here (<see cref="TlsCryptography.Supports"/>), or io_uring is asked for and is not to be had: the same.
     /// </exception>
     public void Start()
     {
@@ -288,7 +288,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
 
     private void TellStart()
     {
-        if (!IsOnRings && _options.Transport == HttpTransport.Automatic)
+        if (OperatingSystem.IsLinux() && !IsOnRings && _options.Transport == HttpTransport.Automatic) // no other system has any
             _journal.HasNoRings();
         foreach ((ServerListener listener, Endpoint endpoint) in _listeners)
         {
@@ -337,7 +337,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         {
             ServerListener listener = endpoint.Listens is not null
                 ? endpoint.Listens(context)
-                : context.Rings is not null
+                : OperatingSystem.IsLinux() && context.Rings is not null
                 ? new RingListener(context.Rings.Listen(endpoint.Address), _options.HandlersMayBlock, _stopping.Token)
                 : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell);
             if (_http3 is not null && endpoint.Tls is not null && !endpoint.IsProxied)
@@ -349,9 +349,9 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
                     http3.Add((_http3.Listens(address, beside.Tls!, context), beside));
                     endpoint.Announces = Encoding.ASCII.GetBytes($"h3=\":{_http3.AnnouncedPort ?? address.Port}\"");
                 }
-                catch (SocketException e) when (endpoint.Address.Port == 0 && e.SocketErrorCode == SocketError.AddressAlreadyInUse && tries < MostTries)
+                catch (SocketException e) when (endpoint.Address.Port == 0 && (e.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied) && tries < MostTries)
                 {
-                    Forsake(listener); // the port that the system chose is free for TCP, and not for UDP: it chooses again
+                    Forsake(listener); // the port that the system chose is free for TCP, and not for UDP, or kept by Windows for something else: it chooses again
                     continue;
                 }
                 catch
@@ -370,7 +370,8 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     public bool IsOnRings { get; private set; }
 
     private RingTransport? RingsToUse() =>
-        _options.Transport == HttpTransport.Sockets || (_options.Transport == HttpTransport.Automatic && !RingTransport.IsAvailable()) ? null
+        _options.Transport == HttpTransport.Sockets || (_options.Transport == HttpTransport.Automatic && !(OperatingSystem.IsLinux() && RingTransport.IsAvailable())) ? null
+        : !OperatingSystem.IsLinux() ? throw new PlatformNotSupportedException("io_uring is of Linux alone: on this system the connections are those of .NET's sockets.")
         : new RingTransport(new RingTransportOptions
         {
             Backlog = _options.Backlog,

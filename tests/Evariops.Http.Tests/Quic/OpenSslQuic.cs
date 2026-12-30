@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using Evariops.Http.Tests.Tls;
 
 namespace Evariops.Http.Tests.Quic;
 
@@ -12,7 +13,6 @@ namespace Evariops.Http.Tests.Quic;
 /// <remarks>OpenSSL is never made to wait: what cannot go on is tried again a millisecond later. One thread at a time calls it for a connection and its streams.</remarks>
 internal sealed class OpenSslQuic : IAsyncDisposable
 {
-    private const string Ssl = "libssl.so.3", Crypto = "libcrypto.so.3";
     private const int SetGroups = 92, SetName = 55, Verify = 1, NoStreamByDefault = 0, AcceptStreams = 1, OneWay = 1, NoBlock = 1;
 
     private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(20);
@@ -26,41 +26,41 @@ internal sealed class OpenSslQuic : IAsyncDisposable
         public uint Flags;
     }
 
-    [DllImport(Ssl)] private static extern nint OSSL_QUIC_client_method();
-    [DllImport(Ssl)] private static extern nint SSL_CTX_new(nint method);
-    [DllImport(Ssl)] private static extern void SSL_CTX_free(nint context);
-    [DllImport(Ssl)] private static extern nint SSL_CTX_ctrl(nint context, int command, nint number, byte[] text);
-    [DllImport(Ssl)] private static extern int SSL_CTX_load_verify_locations(nint context, byte[] file, nint directory);
-    [DllImport(Ssl)] private static extern void SSL_CTX_set_verify(nint context, int mode, nint callback);
-    [DllImport(Ssl)] private static extern nint SSL_new(nint context);
-    [DllImport(Ssl)] private static extern void SSL_free(nint ssl);
-    [DllImport(Ssl)] private static extern nint SSL_ctrl(nint ssl, int command, nint number, byte[] text);
-    [DllImport(Ssl)] private static extern int SSL_set1_host(nint ssl, byte[] name);
-    [DllImport(Ssl)] private static extern int SSL_set_alpn_protos(nint ssl, byte[] names, uint length);
-    [DllImport(Ssl)] private static extern void SSL_set_bio(nint ssl, nint read, nint write);
-    [DllImport(Ssl)] private static extern int SSL_set1_initial_peer_addr(nint ssl, nint address);
-    [DllImport(Ssl)] private static extern int SSL_set_blocking_mode(nint ssl, int isBlocking);
-    [DllImport(Ssl)] private static extern int SSL_set_default_stream_mode(nint ssl, uint mode);
-    [DllImport(Ssl)] private static extern int SSL_set_incoming_stream_policy(nint ssl, int policy, ulong error);
-    [DllImport(Ssl)] private static extern int SSL_connect(nint ssl);
-    [DllImport(Ssl)] private static extern int SSL_get_error(nint ssl, int result);
-    [DllImport(Ssl)] private static extern int SSL_handle_events(nint ssl);
-    [DllImport(Ssl)] private static extern nint SSL_new_stream(nint ssl, ulong flags);
-    [DllImport(Ssl)] private static extern nint SSL_accept_stream(nint ssl, ulong flags);
-    [DllImport(Ssl)] private static extern int SSL_shutdown_ex(nint ssl, ulong flags, ref ulong error, nuint size);
-    [DllImport(Ssl)] private static extern int SSL_get_conn_close_info(nint ssl, out CloseInfo info, nuint size);
-    [DllImport(Ssl)] private static extern int SSL_read_ex(nint ssl, ref byte into, nuint length, out nuint count);
-    [DllImport(Ssl)] private static extern int SSL_write_ex(nint ssl, ref byte from, nuint length, out nuint count);
-    [DllImport(Ssl)] private static extern int SSL_stream_conclude(nint ssl, ulong flags);
-    [DllImport(Ssl)] private static extern int SSL_get_stream_read_state(nint ssl);
-    [DllImport(Ssl)] private static extern int SSL_get_stream_read_error_code(nint ssl, out ulong error);
-    [DllImport(Crypto)] private static extern nint BIO_new_dgram(int socket, int closes);
-    [DllImport(Crypto)] private static extern nint BIO_ADDR_new();
-    [DllImport(Crypto)] private static extern void BIO_ADDR_free(nint address);
-    [DllImport(Crypto)] private static extern int BIO_ADDR_rawmake(nint address, int family, byte[] bytes, nuint length, ushort port);
-    [DllImport(Crypto)] private static extern nuint ERR_get_error();
-    [DllImport(Crypto)] private static extern void ERR_clear_error();
-    [DllImport(Crypto)] private static extern void ERR_error_string_n(nuint error, byte[] into, nuint length);
+    [DllImport(OpenSsl.Ssl)] private static extern nint OSSL_QUIC_client_method();
+    [DllImport(OpenSsl.Ssl)] private static extern nint SSL_CTX_new(nint method);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_CTX_free(nint context);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_CTX_ctrl(nint context, int command, CLong number, byte[] text);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_CTX_load_verify_locations(nint context, byte[] file, nint directory);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_CTX_set_verify(nint context, int mode, nint callback);
+    [DllImport(OpenSsl.Ssl)] private static extern nint SSL_new(nint context);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_free(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_ctrl(nint ssl, int command, CLong number, byte[] text);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_set1_host(nint ssl, byte[] name);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_set_alpn_protos(nint ssl, byte[] names, uint length);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_set_bio(nint ssl, nint read, nint write);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_set1_initial_peer_addr(nint ssl, nint address);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_set_blocking_mode(nint ssl, int isBlocking);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_set_default_stream_mode(nint ssl, uint mode);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_set_incoming_stream_policy(nint ssl, int policy, ulong error);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_connect(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_get_error(nint ssl, int result);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_handle_events(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern nint SSL_new_stream(nint ssl, ulong flags);
+    [DllImport(OpenSsl.Ssl)] private static extern nint SSL_accept_stream(nint ssl, ulong flags);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_shutdown_ex(nint ssl, ulong flags, ref ulong error, nuint size);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_get_conn_close_info(nint ssl, out CloseInfo info, nuint size);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_read_ex(nint ssl, ref byte into, nuint length, out nuint count);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_write_ex(nint ssl, ref byte from, nuint length, out nuint count);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_stream_conclude(nint ssl, ulong flags);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_get_stream_read_state(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_get_stream_read_error_code(nint ssl, out ulong error);
+    [DllImport(OpenSsl.Crypto)] private static extern nint BIO_new_dgram(int socket, int closes);
+    [DllImport(OpenSsl.Crypto)] private static extern nint BIO_ADDR_new();
+    [DllImport(OpenSsl.Crypto)] private static extern void BIO_ADDR_free(nint address);
+    [DllImport(OpenSsl.Crypto)] private static extern int BIO_ADDR_rawmake(nint address, int family, byte[] bytes, nuint length, ushort port);
+    [DllImport(OpenSsl.Crypto)] private static extern CULong ERR_get_error();
+    [DllImport(OpenSsl.Crypto)] private static extern void ERR_clear_error();
+    [DllImport(OpenSsl.Crypto)] private static extern void ERR_error_string_n(CULong error, byte[] into, nuint length);
 
     /// <summary>A stream, of either end.</summary>
     public sealed class Stream(OpenSslQuic connection, nint ssl) : IDisposable
@@ -149,18 +149,18 @@ internal sealed class OpenSslQuic : IAsyncDisposable
         _socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp) { Blocking = false, ReceiveBufferSize = 4 * 1024 * 1024 };
         _socket.Bind(new IPEndPoint(address.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Loopback : IPAddress.IPv6Loopback, 0));
         _context = SSL_CTX_new(OSSL_QUIC_client_method());
-        Check(SSL_CTX_ctrl(_context, SetGroups, 0, Text(groups)) == 1);
+        Check(SSL_CTX_ctrl(_context, SetGroups, new CLong(0), Text(groups)) == 1);
         Check(SSL_CTX_load_verify_locations(_context, Text(certificateFile), 0) == 1);
         SSL_CTX_set_verify(_context, Verify, 0);
         _ssl = SSL_new(_context);
-        Check(SSL_ctrl(_ssl, SetName, 0, Text(host)) == 1);
+        Check(SSL_ctrl(_ssl, SetName, new CLong(0), Text(host)) == 1);
         Check(SSL_set1_host(_ssl, Text(host)) == 1);
         byte[] name = Encoding.ASCII.GetBytes(protocol);
         Check(SSL_set_alpn_protos(_ssl, [(byte)name.Length, .. name], (uint)name.Length + 1) == 0);
         nint bio = BIO_new_dgram((int)_socket.Handle, 0), peer = BIO_ADDR_new();
         SSL_set_bio(_ssl, bio, bio);
         byte[] bytes = address.Address.GetAddressBytes();
-        Check(BIO_ADDR_rawmake(peer, address.AddressFamily == AddressFamily.InterNetwork ? 2 : 10, bytes, (nuint)bytes.Length, (ushort)IPAddress.HostToNetworkOrder((short)address.Port)) == 1);
+        Check(BIO_ADDR_rawmake(peer, address.AddressFamily == AddressFamily.InterNetwork ? 2 : OperatingSystem.IsWindows() ? 23 : 10, bytes, (nuint)bytes.Length, (ushort)IPAddress.HostToNetworkOrder((short)address.Port)) == 1);
         Check(SSL_set1_initial_peer_addr(_ssl, peer) == 1);
         BIO_ADDR_free(peer);
         Check(SSL_set_blocking_mode(_ssl, 0) == 1);

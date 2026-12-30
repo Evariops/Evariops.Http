@@ -9,7 +9,8 @@ internal sealed class SocketListener : ServerListener
 {
     /// <summary>
     /// What the kernel holds of a connection and has not sent, when more is written. It would take some megabytes of each client that does not read, which nothing here sees, and which count all the same
-    /// in the memory that a container is given. What is on its way is not of that: a fast client far away is sent as much at a time as before.
+    /// in the memory that a container is given. What is on its way is not of that: a fast client far away is sent as much at a time as before. Windows has no such growth: it takes 64 KB, and says that the rest has
+    /// left once its client has it.
     /// </summary>
     public const int MostUnsent = 128 * 1024;
 
@@ -33,7 +34,8 @@ internal sealed class SocketListener : ServerListener
         {
             if (address.Address.Equals(IPAddress.IPv6Any))
                 _socket.DualMode = true;
-            _socket.SetRawSocketOption(Tcp, NotSentLowWater, BitConverter.GetBytes(MostUnsent)); // the connections that it accepts are born with it
+            if (OperatingSystem.IsLinux())
+                _socket.SetRawSocketOption(Tcp, NotSentLowWater, BitConverter.GetBytes(MostUnsent)); // the connections that it accepts are born with it
             _socket.Bind(address);
             _socket.Listen(backlog);
             Address = (IPEndPoint)_socket.LocalEndPoint!;

@@ -14,12 +14,13 @@ public sealed class SlowReaderTests
     [InlineData(HttpTransport.Sockets)]
     public async Task What_the_client_takes_is_seen(HttpTransport transport)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux alone tells it.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         const int Length = 3_000_000;
         CancellationToken cancelled = TestContext.Current.CancellationToken;
         Router router = new Router().MapGet("/", static x => x.Respond("application/octet-stream"u8, new byte[Length]));
         var address = new IPEndPoint(IPAddress.Loopback, 0);
-        ServerListener listener = transport == HttpTransport.Rings
+        ServerListener listener = Here.HasRings && transport == HttpTransport.Rings
             ? new RingListener(new RingTransport(new RingTransportOptions { MaxUnsentSize = SocketListener.MostUnsent }).Listen(address), handlersMayBlock: false, CancellationToken.None)
             : new SocketListener(address, 10, CancellationToken.None, static e => throw e);
         foreach (bool stops in (bool[])[false, true])

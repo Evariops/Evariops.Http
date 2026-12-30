@@ -7,7 +7,6 @@ using Evariops.Http.Buffers;
 using Evariops.Http.Tests;
 using Evariops.Http.Tests.Http2;
 using Evariops.Http.Tests.Tls;
-using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Resilience;
 
@@ -30,7 +29,7 @@ public abstract class Crowds : IAsyncLifetime
 
     protected Crowds(HttpTransport transport)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         Router router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {

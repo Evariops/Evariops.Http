@@ -6,7 +6,6 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using Evariops.Http.WebSockets;
-using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Tests.Server;
 
@@ -51,7 +50,7 @@ public abstract class HttpServerTests
 
     protected HttpServerTests(HttpTransport transport)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         _transport = transport;
     }
 

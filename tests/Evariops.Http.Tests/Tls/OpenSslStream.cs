@@ -17,20 +17,27 @@ internal sealed class OpenSslStream : Stream
     private OpenSslStream(NetworkStream network, OpenSslClient client) => (_network, _client) = (network, client);
 
     /// <summary>Connects, and agrees on TLS by the strict profile and on a protocol.</summary>
-    public static async Task<OpenSslStream> ConnectAsync(EndPoint server, string certificateFile, string protocol, CancellationToken cancelled, string host = "localhost")
+    public static async Task<OpenSslStream> ConnectAsync(EndPoint server, string certificateFile, string protocol, CancellationToken cancelled, string host = "localhost") =>
+        await AgreeAsync(await ConnectAsync(server, cancelled), new OpenSslClient(certificateFile, protocols: [protocol], host: host), protocol, cancelled);
+
+    private static async Task<Socket> ConnectAsync(EndPoint server, CancellationToken cancelled)
     {
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
             await socket.ConnectAsync(server, cancelled);
+            return socket;
         }
         catch
         {
             socket.Dispose();
             throw;
         }
+    }
 
-        var stream = new OpenSslStream(new NetworkStream(socket, ownsSocket: true), new OpenSslClient(certificateFile, protocols: [protocol], host: host));
+    private static async Task<OpenSslStream> AgreeAsync(Socket socket, OpenSslClient client, string protocol, CancellationToken cancelled)
+    {
+        var stream = new OpenSslStream(new NetworkStream(socket, ownsSocket: true), client);
         try
         {
             while (!await stream.ShakeAsync(cancelled))
@@ -68,6 +75,30 @@ internal sealed class OpenSslStream : Stream
     /// <summary>What an HTTP client connects with.</summary>
     public static SocketsHttpHandler Handler(EndPoint server, string certificateFile, string protocol, string host = "localhost") =>
         new() { ConnectCallback = async (_, cancelled) => await ConnectAsync(server, certificateFile, protocol, cancelled, host) };
+
+    /// <summary>
+    /// The same of the web profile, and what its addresses begin with. .NET has the TLS itself, but on Windows, whose own does not know the key exchange: it is OpenSSL's there, and the HTTP client takes that as in clear.
+    /// </summary>
+    /// <param name="server">Where to.</param>
+    /// <param name="certificateFile">The certificate of the server, made for the run.</param>
+    /// <param name="version">The version of HTTP.</param>
+    /// <param name="connect">How to connect, if not as any client.</param>
+    public static (string Scheme, SocketsHttpHandler Handler) WebHandler(EndPoint server, string certificateFile, Version version, Func<Task<Socket>>? connect = null)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            string protocol = version.Major == 2 ? "h2" : "http/1.1";
+            return ("http", new SocketsHttpHandler
+            {
+                ConnectCallback = async (_, cancelled) =>
+                    await AgreeAsync(connect is null ? await ConnectAsync(server, cancelled) : await connect(), new OpenSslClient(certificateFile, "X25519MLKEM768", protocols: [protocol]), protocol, cancelled),
+            });
+        }
+
+        var handler = new SocketsHttpHandler { ConnectCallback = async (_, cancelled) => new NetworkStream(connect is null ? await ConnectAsync(server, cancelled) : await connect(), ownsSocket: true) };
+        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
+        return ("https", handler);
+    }
 
     private async ValueTask<bool> HearAsync(CancellationToken cancelled)
     {

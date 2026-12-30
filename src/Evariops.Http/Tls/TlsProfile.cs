@@ -29,7 +29,7 @@ public sealed class TlsProfile
     private TlsProfile(string name, int rank, ushort scheme, params TlsGroup[] groups) => (Name, Rank, Scheme, Groups) = (name, rank, scheme, groups);
 
     /// <summary>
-    /// Whether connections can agree on it here by the algorithms of .NET: it needs OpenSSL 3.5 below, and all but <see cref="Strict"/> need .NET 11. Those of another library say so themselves
+    /// Whether connections can agree on it here by the algorithms of .NET: it needs OpenSSL 3.5 below, or an up-to-date Windows 11 or Server 2025, and all but <see cref="Strict"/> need .NET 11. Those of another library say so themselves
     /// (<see cref="TlsCryptography.Supports"/>).
     /// </summary>
     public bool IsSupported => TlsCryptography.DotNet.Supports(this);

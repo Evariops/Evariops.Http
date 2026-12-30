@@ -58,11 +58,13 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
 
     public override CancellationToken ClientLeft => _departure.Token;
 
-    /// <summary>What it has acknowledged, by what the kernel knows of the connection.</summary>
+    /// <summary>What it has acknowledged, by what the kernel knows of the connection. That is Linux: elsewhere nobody knows, and a client has a time that goes by how much it is sent.</summary>
     private protected override long Taken
     {
         get
         {
+            if (!OperatingSystem.IsLinux())
+                return -1;
             const int Tcp = 6, Info = 11, BytesAcked = 120; // of a tcp_info (linux/tcp.h)
             Span<byte> info = stackalloc byte[BytesAcked + sizeof(long)];
             try

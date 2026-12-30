@@ -15,12 +15,7 @@ internal sealed class FileTable
 
     public int Count { get; private set; }
 
-    public static int HashOf(ReadOnlySpan<byte> path)
-    {
-        var hash = new HashCode(); // which nobody can foresee: files may have the names that clients gave them
-        hash.AddBytes(path);
-        return hash.ToHashCode();
-    }
+    public static int HashOf(ReadOnlySpan<byte> path) => FileNames.HashOf(path, OperatingSystem.IsWindows());
 
     /// <summary>
     /// The file of a path, if it is still the one that was read. Its path is not looked at: what has the same identity has the same bytes, by whatever name.
@@ -38,7 +33,7 @@ internal sealed class FileTable
     public KeptFile? Find(int hash, ReadOnlySpan<byte> path)
     {
         KeptFile? file = _places[hash & (_places.Length - 1)];
-        while (file is not null && (file.Hash != hash || !path.SequenceEqual(file.Path)))
+        while (file is not null && (file.Hash != hash || !FileNames.AreSame(path, file.Path, OperatingSystem.IsWindows())))
             file = file.Next;
         return file;
     }

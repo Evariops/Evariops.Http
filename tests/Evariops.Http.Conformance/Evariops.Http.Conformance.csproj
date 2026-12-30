@@ -19,10 +19,4 @@
     <Compile Include="../Evariops.Http.Tests/WireInMemory.cs;../Evariops.Http.Tests/EngineConnection.cs;../Evariops.Http.Tests/Http2/FrameClient.cs;../Evariops.Http.Tests/Http3/QuicInMemory.cs;../Evariops.Http.Tests/Tls/TestIdentity.cs;../Evariops.Http.Tests/Tls/TlsEcho.cs;../Evariops.Http.Tests/Tls/UnderTest.cs;../Evariops.Http.Tests/Logbook.cs" Link="Shared/%(Filename)%(Extension)" />
   </ItemGroup>
 
-  <ItemGroup>
-    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
-      <_Parameter1>linux</_Parameter1>
-    </AssemblyAttribute>
-  </ItemGroup>
-
 </Project>

@@ -13,7 +13,7 @@ server slower than it was is not taken.
   language or another repository.
 - **Only what an application or a host needs is public**, and each change to it is declared (`PublicAPI.Unshipped.txt`).
 - **What is hot allocates nothing per request**, and works on UTF-8 bytes.
-- **It is for the systems of today**: Linux with the latest kernel that has long-term support (6.18, in December 2026), and the latest Windows, which is still to come. An older one may do, and nothing is done for it.
+- **It is for the systems of today**: Linux with the latest kernel that has long-term support (6.18, in December 2026), and the latest Windows (11 24H2 and Server 2025, or later). An older one may do, and nothing is done for it.
 
 ## What it covers
 
@@ -50,7 +50,7 @@ server slower than it was is not taken.
 - Running ASP.NET Core applications (`IServer`, `HttpContext`, middleware).
 - Being a proxy, a gateway or an HTTP client.
 - Authentication, sessions and templates: an application brings its own.
-- Systems other than Linux, for now: Windows is the next.
+- Systems other than Linux and Windows.
 
 ## What production needs, and is missing
 
@@ -59,6 +59,7 @@ server slower than it was is not taken.
 - **OpenAPI**: nothing describes the routes. The generator sees what their handlers take and return, and most statuses by the `Reply` that they make; attributes could say the rest.
 - **WebSockets**: no subprotocol.
 - **TLS**: no client certificate.
+- **Windows and arm64, tried**: both are written for, and built. The tests were run on neither yet: that is for the CI (`.github/workflows/ci.yml`), and what it finds is to be put right first.
 
 ## What a release waits for
 
@@ -72,7 +73,8 @@ The packages go together: `Evariops.Http.Quic` and `Evariops.Http.AwsLc` see the
 | What | For | How it goes |
 |:--|:--|:--|
 | OpenSSL 3.5, by `System.Security.Cryptography` | the algorithms of TLS | Those of AWS-LC, for who takes `Evariops.Http.AwsLc`. Certificates are still read by it. In C#, they would be another project: nothing promises that what .NET compiles takes the same time whatever the secret |
-| libc (`statx`) | the cache of files, and those of the certificates | nothing: it is Linux itself |
+| CNG, by the same, on Windows | the same | as OpenSSL |
+| libc (`statx`), and kernel32 with its like on Windows (`GetFileInformationByName`) | the cache of files, and those of the certificates | nothing: they are the systems themselves |
 
 ## The cache of files
 
@@ -106,6 +108,20 @@ What it does not do yet: weigh how often a file is asked for. A client that asks
 Where the thread pool serves (`HandlersMayBlock`, .NET's sockets, HTTP/3), a thread waits for the first piece of a file, and nobody else does.
 
 **A file is to be replaced by renaming another**, as deployments do. One that is written to while it is sent may arrive as a mix of both contents, and one that becomes shorter ends the connection.
+
+## Windows
+
+The server is the same, but for what the system has not, or does in another way:
+
+- **Connections are those of .NET's sockets**: there is no io_uring, and nothing is said of that in the log. Windows does not tell how much of a response a client has taken: one that reads slowly has a time that goes by how much it is
+  sent, where Linux has one for each piece that it takes.
+- **HTTP/3 has one socket**, where Linux shares the clients among several, and says nothing to routers nor hears them (ECN). Datagrams leave together (`UDP_SEND_MSG_SIZE`) as they do on Linux.
+- **The cryptography of .NET is CNG**, which has ML-KEM and ML-DSA once Windows is up to date. AWS-LC is there too.
+- **A file is known by what its volume calls it**: 64 bits on NTFS, 128 on ReFS, which Windows gives by one call and without opening it (`GetFileInformationByName`). Of a link, and of a file whose bytes a volume keeps once for
+  several, it has to be opened.
+- **A name is the same in capitals.** A file is kept once however its name is written, but routes are not looked for that way: `/Secret.txt` is no route of `/secret.txt`, and is the same file.
+- **A path goes to Windows as it is written** (`\\?\`): `NUL` is no device, and `a.txt.` is not `a.txt`. A name with a colon has no file, for `a.txt::$DATA` would be one, nor has one with any of `\\ * ? " < > |`.
+- **Who writes a new version may replace the file while it is sent**, as on Linux. One that is written to in place is seen to have changed once its writer closes it, for Windows says so no sooner.
 
 ## The versions of a file
 

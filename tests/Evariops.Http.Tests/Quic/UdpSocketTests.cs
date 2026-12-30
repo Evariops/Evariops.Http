@@ -48,6 +48,7 @@ public sealed class UdpSocketTests
     [Fact]
     public async Task A_port_has_several_sockets()
     {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux alone shares the clients among them.");
         UdpSocket[] sockets = UdpSocket.Open(new IPEndPoint(IPAddress.Loopback, 0), 4);
         IPEndPoint address = sockets[0].Address;
         Assert.All(sockets, s => Assert.Equal(address, s.Address));

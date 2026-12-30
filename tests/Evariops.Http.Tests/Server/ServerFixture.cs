@@ -4,7 +4,6 @@ using Evariops.Http.Files;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
 using Evariops.Http.WebSockets;
-using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Tests.Server;
 
@@ -27,13 +26,16 @@ public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = fals
     /// <summary>What a client of the strict profile trusts.</summary>
     public string StrictCertificateFile => _strict.CertificateFile;
 
+    /// <summary>The same, of the web profile.</summary>
+    public string WebCertificateFile => _web.CertificateFile;
+
     public static readonly byte[] Page = [.. Enumerable.Repeat("<p>static</p>"u8.ToArray(), 100).SelectMany(static p => p)];
 
     public static readonly byte[] Large = [.. Enumerable.Range(0, 3_000_000).Select(static i => (byte)(i * 31 >> 3))];
 
     public async ValueTask InitializeAsync()
     {
-        if ((transport == HttpTransport.Rings && !RingTransport.IsAvailable()) || (isAwsLc && !AwsLcCryptography.IsSupported))
+        if ((transport == HttpTransport.Rings && !Here.HasRings) || (isAwsLc && !AwsLcCryptography.IsSupported))
             return; // its tests are skipped
         string files = Path.Combine(_directory, "files");
         Directory.CreateDirectory(files);

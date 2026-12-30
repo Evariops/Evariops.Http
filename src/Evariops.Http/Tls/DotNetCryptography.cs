@@ -9,7 +9,7 @@ internal sealed class DotNetCryptography : TlsCryptography
 {
     public override bool Supports(TlsProfile profile) => MLKem.IsSupported && (profile == TlsProfile.Strict ? MLDsa.IsSupported : HasX25519);
 
-    internal override string Lacks => "The cryptography of .NET lacks what a profile of TLS takes: ML-KEM and ML-DSA come with OpenSSL 3.5, and X25519, for all but the strict one, with .NET 11.";
+    internal override string Lacks => "The cryptography of .NET lacks what a profile of TLS takes: ML-KEM and ML-DSA come with OpenSSL 3.5, or with an up-to-date Windows 11 or Server 2025, and X25519, for all but the strict one, with .NET 11.";
 
     internal override TlsCipher NewCipher(ReadOnlySpan<byte> key) => new Cipher(key);
 

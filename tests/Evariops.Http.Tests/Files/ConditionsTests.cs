@@ -290,10 +290,11 @@ public sealed class ConditionsTests(ConditionsTests.Site site) : IClassFixture<C
     [InlineData(-1, "Wed, 31 Dec 1969 23:59:59 GMT")]
     public async Task A_file_may_have_any_date(long time, string? expected)
     {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || time < DateTimeOffset.MaxValue.ToUnixTimeSeconds(), "No file has that date by .NET.");
         string path = Path.Combine(site.Root, $"at{time}.txt");
         await File.WriteAllTextAsync(path, Ten, TestContext.Current.CancellationToken);
         Assert.Equal(0, SetTime(path, time));
-        Assert.True(FileIdentity.TryRead(Encoding.UTF8.GetBytes(path), out FileIdentity identity));
+        Assert.True(FileIdentity.TryRead(FileNames.KeyOf(path), out FileIdentity identity));
         Assert.SkipUnless(identity.Modified == time, "The file system here has no such date.");
         await SettleAsync();
         foreach (Handler files in (Handler[])[FilesOf(isKept: true), FilesOf(isKept: false)])
@@ -305,6 +306,12 @@ public sealed class ConditionsTests(ConditionsTests.Site site) : IClassFixture<C
 
         static unsafe int SetTime(string path, long time)
         {
+            if (!OperatingSystem.IsLinux())
+            {
+                File.SetLastWriteTimeUtc(path, DateTimeOffset.FromUnixTimeSeconds(time).UtcDateTime);
+                return 0;
+            }
+
             long* times = stackalloc long[] { time, 0, time, 0 };
             fixed (byte* name = Encoding.UTF8.GetBytes(path + "\0"))
                 return utimensat(-100, name, times, 0);

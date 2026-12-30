@@ -5,7 +5,6 @@ using System.Security.Authentication;
 using Evariops.Http.Tests.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
-using Evariops.IO.Rings.Transport;
 using Microsoft.Extensions.Logging;
 
 namespace Evariops.Http.Tests.Server;
@@ -23,7 +22,7 @@ public abstract class LogTests
 
     protected LogTests(HttpTransport transport)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         _transport = transport;
     }
 

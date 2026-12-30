@@ -8,7 +8,7 @@ public sealed class FileTableTests
 {
     /// <summary>Few hashes for many files, when it is told so: they have to be told from each other all the same.</summary>
     private static KeptFile FileOf(int n, int hashes = int.MaxValue) =>
-        new(Encoding.ASCII.GetBytes($"/{n}"), n % hashes * 31, new FileIdentity((ulong)n + 1, 0, 0, 0, 0, 0, 0, 0), []);
+        new(Encoding.ASCII.GetBytes($"/{n}"), n % hashes * 31, new FileIdentity((ulong)n + 1, 0, 0, 0, 0, 0, 0), []);
 
     [Theory]
     [InlineData(int.MaxValue)]

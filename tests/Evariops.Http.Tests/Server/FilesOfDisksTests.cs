@@ -5,7 +5,6 @@ using System.Text;
 using Evariops.Http.Files;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
-using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Tests.Server;
 
@@ -24,7 +23,7 @@ public sealed class FilesOfDisksTests : IDisposable
 
     // One on a disk, whose file system tells what it has in memory; one in memory, whose file system does not, as that of a container's image
     private readonly string _onDisk = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"files-{Guid.NewGuid():n}")).FullName;
-    private readonly string _mute = Directory.CreateDirectory(Path.Combine("/dev/shm", $"evariops-disks-{Guid.NewGuid():n}")).FullName;
+    private readonly string _mute = Directory.CreateDirectory(Path.Combine(OperatingSystem.IsLinux() ? "/dev/shm" : Path.GetTempPath(), $"evariops-disks-{Guid.NewGuid():n}")).FullName;
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
@@ -51,9 +50,11 @@ public sealed class FilesOfDisksTests : IDisposable
     [DllImport("libc")]
     private static extern int posix_fadvise(int file, long offset, long length, int advice);
 
-    /// <summary>The next one to read it waits for the disk.</summary>
+    /// <summary>The next one to read it waits for the disk, on Linux. Elsewhere nobody asks whether it has to.</summary>
     private static void Forget(string path)
     {
+        if (!OperatingSystem.IsLinux())
+            return;
         const int DontNeed = 4;
         using var file = File.OpenHandle(path);
         Assert.Equal(0, posix_fadvise((int)file.DangerousGetHandle(), 0, 0, DontNeed));
@@ -61,7 +62,7 @@ public sealed class FilesOfDisksTests : IDisposable
 
     private static HttpServer Start(Router router, By by, params TlsCertificate[] tls)
     {
-        Assert.SkipUnless(by == By.Sockets || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(by == By.Sockets || Here.HasRings, "io_uring is not available here.");
         HttpServer server = new HttpServer(router, new HttpServerOptions { Cryptography = UnderTest.Cryptography, Transport = by == By.Sockets ? HttpTransport.Sockets : HttpTransport.Rings, HandlersMayBlock = by == By.RingsAndThreadPool })
             .Listen(new IPEndPoint(IPAddress.Loopback, 0))
             .ListenHttp2(new IPEndPoint(IPAddress.Loopback, 0));
@@ -126,15 +127,14 @@ public sealed class FilesOfDisksTests : IDisposable
         Make(Path.Combine(_onDisk, "a"), content);
         using var identity = new TestIdentity(TlsProfile.Web);
         await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk)), by, identity.ToCertificate());
-        using var handler = new SocketsHttpHandler();
-        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
-        using var client = new HttpClient(handler);
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {
+            (string scheme, SocketsHttpHandler handler) = OpenSslStream.WebHandler(server.Addresses[2], identity.CertificateFile, version);
+            using var client = new HttpClient(handler);
             Forget(Path.Combine(_onDisk, "a"));
             for (int time = 0; time < 2; time++)
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, $"https://127.0.0.1:{server.Addresses[2].Port}/files/a") { Version = version };
+                using var request = new HttpRequestMessage(HttpMethod.Get, $"{scheme}://127.0.0.1:{server.Addresses[2].Port}/files/a") { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
                 using HttpResponseMessage response = await client.SendAsync(request, Cancelled).WaitAsync(s_guard, Cancelled);
                 Same(content, await response.Content.ReadAsByteArrayAsync(Cancelled));
             }
@@ -156,12 +156,12 @@ public sealed class FilesOfDisksTests : IDisposable
         using var identity = new TestIdentity(TlsProfile.Web);
         var cache = new FileCache();
         await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk, cache)), by, isTls ? [identity.ToCertificate()] : []);
-        using var handler = new SocketsHttpHandler { MaxConnectionsPerServer = 1 };
-        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
-        using var client = new HttpClient(handler);
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {
-            string address = isTls ? $"https://127.0.0.1:{server.Addresses[2].Port}" : $"http://127.0.0.1:{server.Addresses[version.Major == 2 ? 1 : 0].Port}";
+            (string scheme, SocketsHttpHandler handler) = isTls ? OpenSslStream.WebHandler(server.Addresses[2], identity.CertificateFile, version) : ("http", new SocketsHttpHandler());
+            handler.MaxConnectionsPerServer = 1;
+            using var client = new HttpClient(handler);
+            string address = $"{scheme}://127.0.0.1:{server.Addresses[isTls ? 2 : version.Major == 2 ? 1 : 0].Port}";
             cache.Clear();
             Forget(path);
             foreach ((int from, int to) in ((int, int)[])[(size / 2, size - 1), (0, 0), (0, size - 1), (1, size - 1), (65_535, 65_536), (size - 1, size - 1), (12_345, 65_536), (0, 65_535)])
@@ -216,7 +216,10 @@ public sealed class FilesOfDisksTests : IDisposable
         }
 
         string large = Path.Combine(_onDisk, "large");
-        Assert.DoesNotContain(large, Directory.GetFiles("/proc/self/fd").Select(static fd => new FileInfo(fd).LinkTarget));
+        if (OperatingSystem.IsLinux())
+            Assert.DoesNotContain(large, Directory.GetFiles("/proc/self/fd").Select(static fd => new FileInfo(fd).LinkTarget));
+        else
+            File.OpenHandle(large, share: FileShare.None).Dispose(); // which Windows does not do for a file that is open
     }
 
     /// <summary>Only where nothing is between the file and the client, and where its thread may not wait.</summary>
@@ -298,7 +301,7 @@ public sealed class FilesOfDisksTests : IDisposable
         await client.SendAsync("GET /files/a HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray(), Cancelled);
         var buffer = new byte[1 << 20];
         long got = await client.ReceiveAsync(buffer, Cancelled);
-        using (FileStream file = File.OpenWrite(path))
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) // the server has it open: who wants it alone waits, on Windows
             file.SetLength(1000);
         try
         {

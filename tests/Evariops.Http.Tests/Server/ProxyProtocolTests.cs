@@ -4,7 +4,6 @@ using System.Text;
 using Evariops.Http.Hosting;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
-using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.ProxyHeaderTests;
 
 namespace Evariops.Http.Tests.Server;
@@ -22,7 +21,7 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
     /// <summary>Listens to proxies, and to whoever comes by itself.</summary>
     private HttpServer Start(TlsCertificate[]? tls = null, int ofOneAddress = 100, Action<HttpServer>? also = null)
     {
-        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         var server = new HttpServer(new HttpServerOptions
         {
             Transport = transport,
@@ -114,13 +113,9 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
         await using HttpServer server = Start([identity.ToCertificate()]);
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {
-            using var handler = new SocketsHttpHandler
-            {
-                ConnectCallback = async (_, _) => new NetworkStream(await FromAsync(server, Proxy, Binary(0x21, 0x11, Addresses("198.51.100.7:56324"))), ownsSocket: true),
-            };
-            handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
+            (string scheme, SocketsHttpHandler handler) = OpenSslStream.WebHandler(server.Addresses[0], identity.CertificateFile, version, () => FromAsync(server, Proxy, Binary(0x21, 0x11, Addresses("198.51.100.7:56324"))));
             using var client = new HttpClient(handler) { DefaultRequestVersion = version, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact };
-            Assert.Equal("[198.51.100.7:56324 https]", await client.GetStringAsync("https://localhost/", Cancelled));
+            Assert.Equal("[198.51.100.7:56324 https]", await client.GetStringAsync(scheme + "://localhost/", Cancelled));
         }
     }
 

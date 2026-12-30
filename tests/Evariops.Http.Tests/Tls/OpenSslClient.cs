@@ -9,43 +9,42 @@ namespace Evariops.Http.Tests.Tls;
 /// </summary>
 internal sealed class OpenSslClient : IDisposable
 {
-    private const string Ssl = "libssl.so.3", Crypto = "libcrypto.so.3";
     private const int SetGroups = 92, SetSchemes = 98, SetMinimum = 123, SetName = 55, Verify = 1, WantRead = 2, ZeroReturn = 6;
 
-    [DllImport(Ssl)] private static extern nint TLS_client_method();
-    [DllImport(Ssl)] private static extern nint SSL_CTX_new(nint method);
-    [DllImport(Ssl)] private static extern nint SSL_new(nint context);
-    [DllImport(Ssl)] private static extern void SSL_free(nint ssl);
-    [DllImport(Ssl)] private static extern void SSL_set_bio(nint ssl, nint read, nint write);
-    [DllImport(Ssl)] private static extern int SSL_do_handshake(nint ssl);
-    [DllImport(Ssl)] private static extern int SSL_shutdown(nint ssl);
-    [DllImport(Ssl)] private static extern int SSL_get_error(nint ssl, int result);
-    [DllImport(Ssl)] private static extern void SSL_CTX_free(nint context);
-    [DllImport(Ssl)] private static extern int SSL_CTX_set_ciphersuites(nint context, byte[] names);
-    [DllImport(Ssl)] private static extern int SSL_CTX_load_verify_locations(nint context, byte[] file, nint directory);
-    [DllImport(Ssl)] private static extern void SSL_CTX_set_verify(nint context, int mode, nint callback);
-    [DllImport(Ssl)] private static extern nint SSL_CTX_ctrl(nint context, int command, nint number, byte[] text);
-    [DllImport(Ssl)] private static extern nint SSL_ctrl(nint ssl, int command, nint number, byte[] text);
-    [DllImport(Ssl)] private static extern int SSL_set1_host(nint ssl, byte[] name);
-    [DllImport(Ssl)] private static extern int SSL_set_alpn_protos(nint ssl, byte[] names, uint length);
-    [DllImport(Ssl)] private static extern void SSL_get0_alpn_selected(nint ssl, out nint name, out uint length);
-    [DllImport(Ssl)] private static extern void SSL_set_connect_state(nint ssl);
-    [DllImport(Ssl)] private static extern int SSL_read(nint ssl, byte[] into, int length);
-    [DllImport(Ssl)] private static extern int SSL_write(nint ssl, byte[] from, int length);
-    [DllImport(Ssl)] private static extern int SSL_key_update(nint ssl, int isAsked);
-    [DllImport(Ssl)] private static extern nint SSL_get1_session(nint ssl);
-    [DllImport(Ssl)] private static extern int SSL_set_session(nint ssl, nint session);
-    [DllImport(Ssl)] private static extern int SSL_session_reused(nint ssl);
-    [DllImport(Ssl)] private static extern nint SSL_get0_group_name(nint ssl);
-    [DllImport(Ssl)] private static extern int SSL_SESSION_is_resumable(nint session);
-    [DllImport(Ssl)] private static extern void SSL_SESSION_free(nint session);
-    [DllImport(Crypto)] private static extern nint BIO_s_mem();
-    [DllImport(Crypto)] private static extern nint BIO_new(nint method);
-    [DllImport(Crypto)] private static extern nuint ERR_get_error();
-    [DllImport(Crypto)] private static extern void ERR_clear_error();
-    [DllImport(Crypto)] private static extern void ERR_error_string_n(nuint error, byte[] into, nuint length);
-    [DllImport(Crypto)] private static extern int BIO_read(nint bio, byte[] into, int length);
-    [DllImport(Crypto)] private static extern int BIO_write(nint bio, byte[] from, int length);
+    [DllImport(OpenSsl.Ssl)] private static extern nint TLS_client_method();
+    [DllImport(OpenSsl.Ssl)] private static extern nint SSL_CTX_new(nint method);
+    [DllImport(OpenSsl.Ssl)] private static extern nint SSL_new(nint context);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_free(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_set_bio(nint ssl, nint read, nint write);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_do_handshake(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_shutdown(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_get_error(nint ssl, int result);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_CTX_free(nint context);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_CTX_set_ciphersuites(nint context, byte[] names);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_CTX_load_verify_locations(nint context, byte[] file, nint directory);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_CTX_set_verify(nint context, int mode, nint callback);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_CTX_ctrl(nint context, int command, CLong number, byte[] text);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_ctrl(nint ssl, int command, CLong number, byte[] text);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_set1_host(nint ssl, byte[] name);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_set_alpn_protos(nint ssl, byte[] names, uint length);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_get0_alpn_selected(nint ssl, out nint name, out uint length);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_set_connect_state(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_read(nint ssl, byte[] into, int length);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_write(nint ssl, byte[] from, int length);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_key_update(nint ssl, int isAsked);
+    [DllImport(OpenSsl.Ssl)] private static extern nint SSL_get1_session(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_set_session(nint ssl, nint session);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_session_reused(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern nint SSL_get0_group_name(nint ssl);
+    [DllImport(OpenSsl.Ssl)] private static extern int SSL_SESSION_is_resumable(nint session);
+    [DllImport(OpenSsl.Ssl)] private static extern void SSL_SESSION_free(nint session);
+    [DllImport(OpenSsl.Crypto)] private static extern nint BIO_s_mem();
+    [DllImport(OpenSsl.Crypto)] private static extern nint BIO_new(nint method);
+    [DllImport(OpenSsl.Crypto)] private static extern CULong ERR_get_error();
+    [DllImport(OpenSsl.Crypto)] private static extern void ERR_clear_error();
+    [DllImport(OpenSsl.Crypto)] private static extern void ERR_error_string_n(CULong error, byte[] into, nuint length);
+    [DllImport(OpenSsl.Crypto)] private static extern int BIO_read(nint bio, byte[] into, int length);
+    [DllImport(OpenSsl.Crypto)] private static extern int BIO_write(nint bio, byte[] from, int length);
 
     private readonly nint _context, _ssl, _in, _out;
 
@@ -58,15 +57,15 @@ internal sealed class OpenSslClient : IDisposable
     public OpenSslClient(string certificateFile, string groups = "MLKEM1024", string suites = "TLS_AES_256_GCM_SHA384", string[]? protocols = null, string? schemes = null, string host = "localhost")
     {
         _context = SSL_CTX_new(TLS_client_method());
-        Check(SSL_CTX_ctrl(_context, SetMinimum, 0x0304, null!) == 1);
-        Check(SSL_CTX_ctrl(_context, SetGroups, 0, Text(groups)) == 1);
+        Check(SSL_CTX_ctrl(_context, SetMinimum, new CLong(0x0304), null!) == 1);
+        Check(SSL_CTX_ctrl(_context, SetGroups, new CLong(0), Text(groups)) == 1);
         Check(SSL_CTX_set_ciphersuites(_context, Text(suites)) == 1);
         if (schemes is not null)
-            Check(SSL_CTX_ctrl(_context, SetSchemes, 0, Text(schemes)) == 1);
+            Check(SSL_CTX_ctrl(_context, SetSchemes, new CLong(0), Text(schemes)) == 1);
         Check(SSL_CTX_load_verify_locations(_context, Text(certificateFile), 0) == 1);
         SSL_CTX_set_verify(_context, Verify, 0);
         _ssl = SSL_new(_context);
-        Check(SSL_ctrl(_ssl, SetName, 0, Text(host)) == 1);
+        Check(SSL_ctrl(_ssl, SetName, new CLong(0), Text(host)) == 1);
         Check(SSL_set1_host(_ssl, Text(host)) == 1);
         if (protocols is not null)
         {

@@ -6,15 +6,8 @@
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Description>A small and fast HTTP server for .NET, without ASP.NET Core: HTTP/1.1, HTTP/2, HTTP/3, WebSockets and TLS, with typed handlers, JSON, static files and compression.</Description>
-    <PackageTags>http;http2;http3;websocket;tls;server;performance;linux</PackageTags>
+    <PackageTags>http;http2;http3;websocket;tls;server;performance;linux;windows</PackageTags>
   </PropertyGroup>
-
-  <!-- The cache of files asks the kernel (statx) -->
-  <ItemGroup>
-    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
-      <_Parameter1>linux</_Parameter1>
-    </AssemblyAttribute>
-  </ItemGroup>
 
   <!-- .NET itself, io_uring, JSON, and the codecs of the responses: nothing else, and ArchitectureTests holds it to that -->
   <ItemGroup>

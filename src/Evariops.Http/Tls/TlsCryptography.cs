@@ -15,7 +15,7 @@ public abstract class TlsCryptography
     {
     }
 
-    /// <summary>That of <c>System.Security.Cryptography</c>, which is the system's OpenSSL: what a server has unless it is told otherwise.</summary>
+    /// <summary>That of <c>System.Security.Cryptography</c>, which is the system's OpenSSL, or that of Windows: what a server has unless it is told otherwise.</summary>
     public static TlsCryptography DotNet { get; } = new DotNetCryptography();
 
     /// <summary>Whether connections can agree on a profile here, by this.</summary>

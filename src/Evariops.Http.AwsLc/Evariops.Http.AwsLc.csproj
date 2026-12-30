@@ -7,14 +7,8 @@
     <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Description>The cryptography of AWS-LC for the TLS of Evariops.Http: new connections in half the time, or less.</Description>
-    <PackageTags>http;tls;post-quantum;aws-lc;cryptography;server;performance;linux</PackageTags>
+    <PackageTags>http;tls;post-quantum;aws-lc;cryptography;server;performance;linux;windows</PackageTags>
   </PropertyGroup>
-
-  <ItemGroup>
-    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
-      <_Parameter1>linux</_Parameter1>
-    </AssemblyAttribute>
-  </ItemGroup>
 
   <!-- The server knows nothing of this library, and does without it -->
   <ItemGroup>
