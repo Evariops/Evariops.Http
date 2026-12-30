@@ -173,10 +173,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private async ValueTask End()
     {
         if (_stage == Stage.Nothing)
-        {
-            _fields?.Release();
-            Respond(404);
-        }
+            Respond(StatusOfNothing);
 
         if (_stage == Stage.StartedInChunks && Verb != Verb.Head)
             WriteLastChunk();

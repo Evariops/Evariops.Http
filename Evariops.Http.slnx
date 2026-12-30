@@ -2,10 +2,12 @@
   <Folder Name="/src/">
     <Project Path="src/Evariops.Http/Evariops.Http.csproj" />
     <Project Path="src/Evariops.Http.Quic/Evariops.Http.Quic.csproj" />
+    <Project Path="src/Evariops.Http.SourceGeneration/Evariops.Http.SourceGeneration.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Evariops.Http.Conformance/Evariops.Http.Conformance.csproj" />
     <Project Path="tests/Evariops.Http.Resilience/Evariops.Http.Resilience.csproj" />
+    <Project Path="tests/Evariops.Http.SourceGeneration.Tests/Evariops.Http.SourceGeneration.Tests.csproj" />
     <Project Path="tests/Evariops.Http.Tests/Evariops.Http.Tests.csproj" />
   </Folder>
   <Folder Name="/bench/">

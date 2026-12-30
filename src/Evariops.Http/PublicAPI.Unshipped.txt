@@ -22,7 +22,8 @@ Evariops.Http.Exchange.Text(string! text) -> void
 Evariops.Http.Exchange.TryGetHeader(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
 Evariops.Http.Exchange.TryGetParameter(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
 Evariops.Http.Exchange.TryGetParameter<T>(System.ReadOnlySpan<byte> name, out T value) -> bool
-Evariops.Http.Exchange.TryGetQuery(System.ReadOnlySpan<byte> name, out long value) -> bool
+Evariops.Http.Exchange.TryGetQuery(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
+Evariops.Http.Exchange.TryGetQuery<T>(System.ReadOnlySpan<byte> name, out T value) -> bool
 Evariops.Http.Exchange.TryGetTrailer(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
 Evariops.Http.Exchange.Verb.get -> Evariops.Http.Verb
 Evariops.Http.Files.FileCache
@@ -142,18 +143,24 @@ static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPi
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
 static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapDelete<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.MapDelete<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapDelete<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapFiles<T>(this T routes, string! path, string! directory, Evariops.Http.Files.FileCache? cache = null) -> T
 static Evariops.Http.Routes.MapGet<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.MapGet<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapGet<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapGroup(this Evariops.Http.IRoutes! routes, string! path) -> Evariops.Http.IRoutes!
 static Evariops.Http.Routes.MapPatch<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.MapPatch<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapPatch<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Tls.TlsProfile.Strict.get -> Evariops.Http.Tls.TlsProfile!
 static Evariops.Http.Tls.TlsProfile.Web.get -> Evariops.Http.Tls.TlsProfile!
 virtual Evariops.Http.Exchange.AcceptWebSocket(bool compresses = false) -> Evariops.Http.WebSockets.WebSocketLink?

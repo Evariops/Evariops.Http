@@ -1,0 +1,6 @@
+<Project>
+  <!-- Lets the handlers that are generated take the place of the calls that they are of (Evariops.Http.SourceGeneration) -->
+  <PropertyGroup>
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);Evariops.Http.Generated</InterceptorsNamespaces>
+  </PropertyGroup>
+</Project>

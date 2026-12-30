@@ -1,0 +1,307 @@
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Evariops.Http.SourceGeneration;
+
+/// <summary>A call that adds a route: the code of its handler, when there is one to write, and what is wrong with it.</summary>
+/// <param name="Code">The method that takes the place of the call, whose number is <see cref="Number"/>.</param>
+/// <param name="Problems">What is wrong.</param>
+internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
+{
+    /// <summary>What stands for the number of the method.</summary>
+    public const string Number = "\u0001";
+
+    private static readonly SymbolDisplayFormat s_full = SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    public static bool IsName(string name) => name is "Map" or "MapGet" or "MapPost" or "MapPut" or "MapDelete" or "MapPatch";
+
+    /// <summary>Null when the call is another's, or has nothing for us to do.</summary>
+    public static RouteCall? Read(InvocationExpressionSyntax syntax, SemanticModel model, CancellationToken cancel)
+    {
+        if (model.GetOperation(syntax, cancel) is not IInvocationOperation call || !IsOurs(call.TargetMethod.ContainingType, "Routes") || call.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "handler") is not { } handler)
+            return null;
+        if (handler.Parameter!.Type.SpecialType != SpecialType.System_Delegate)
+            return handler.Parameter.Type.Name == "Action" && FindLost(handler, model, cancel) is { } lost ? new RouteCall(null, new([lost])) : null;
+        return new HandlerWriter(call, syntax, handler, model, cancel).Write();
+    }
+
+    /// <summary>
+    /// What <c>x => Answer(x)</c> returns, when nobody gets it. C# takes this lambda for one that returns nothing, whatever that method returns: a <see cref="Task"/> would go on alone.
+    /// </summary>
+    private static Problem? FindLost(IArgumentOperation handler, SemanticModel model, CancellationToken cancel)
+    {
+        if (handler.Value is not IDelegateCreationOperation { Target: IAnonymousFunctionOperation { Symbol: var symbol, Syntax: LambdaExpressionSyntax { ExpressionBody: { } body } } })
+            return null;
+        if (body is not (InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ConditionalAccessExpressionSyntax) || model.GetTypeInfo(body, cancel).Type is not { SpecialType: not SpecialType.System_Void } type || type.TypeKind == TypeKind.Error)
+            return null;
+        bool isAwaited = type.GetMembers("GetAwaiter").Any(static m => m is IMethodSymbol { Parameters.Length: 0 }) || type.BaseType is { Name: "Task" };
+        return Problem.At(isAwaited ? Problem.NotAwaited : Problem.Lost, body, type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), symbol.Parameters[0].Name);
+    }
+
+    private static bool IsOurs(ITypeSymbol? type, string name) => IsOf(type, name, "Evariops", "Http");
+
+    private static bool IsOf(ITypeSymbol? type, string name, params string[] @namespace)
+    {
+        if (type is null || type.Name != name)
+            return false;
+        INamespaceSymbol? at = type.ContainingNamespace;
+        for (int i = @namespace.Length - 1; i >= 0; i--, at = at.ContainingNamespace)
+        {
+            if (at is null || at.Name != @namespace[i])
+                return false;
+        }
+
+        return at is { IsGlobalNamespace: true };
+    }
+
+    /// <summary>Writes the handler of one call.</summary>
+    private sealed class HandlerWriter(IInvocationOperation call, InvocationExpressionSyntax syntax, IArgumentOperation handler, SemanticModel model, CancellationToken cancel)
+    {
+        private const string Exchange = "global::Evariops.Http.Exchange", Bytes = "global::System.ReadOnlySpan<byte>", Refuse = "{ exchange.Respond(400); return RETURN; }";
+
+        private readonly List<Problem> _problems = [];
+        private readonly StringBuilder _reads = new();
+        private readonly string? _path = call.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "path")?.Value.ConstantValue is { HasValue: true, Value: string path } ? path : null;
+        private readonly HashSet<string> _taken = new(StringComparer.OrdinalIgnoreCase);
+
+        public RouteCall Write()
+        {
+            IMethodSymbol? method = MethodOf(handler.Value, out ITypeSymbol? type);
+            if (method is null)
+            {
+                _problems.Add(Problem.At(Problem.Unknown, handler.Syntax, "", "it is a delegate of any type. Write the lambda or the method in the call itself"));
+                return Done(null);
+            }
+
+            string[] arguments = [.. method.Parameters.Select(Read)];
+            if (!method.Parameters.Any(static p => IsOurs(p.Type, "Exchange")))
+                TellUnused();
+            string? answer = Answer(method, $"serves({string.Join(", ", arguments)})", out bool isAsync);
+            if (_problems.Any(static p => p.Rule.DefaultSeverity == DiagnosticSeverity.Error) || answer is null || model.GetInterceptableLocation(syntax, cancel) is not { } place)
+                return Done(null);
+
+            // The lambda's own type may have no name: that of another lambda of the same form is the same
+            string itself = type is { CanBeReferencedByName: true } ? $"({type.ToDisplayString(s_full)})handler" : $"Reading.As(handler, static {TypeOf(method.ReturnType)} ({string.Join(", ", method.Parameters.Select(Form))}) => throw null!)";
+            string verb = call.TargetMethod.Name == "Map" ? "global::Evariops.Http.Verb verb, " : "", name = call.TargetMethod.Name;
+            string body = _reads.Replace("RETURN", isAsync ? "" : "default").Replace("return ;", "return;").ToString();
+            return Done($$"""
+                        /// <summary>{{Comment($"{name}(\"{_path ?? "..."}\"), {place.GetDisplayLocation()}")}}</summary>
+                        {{place.GetInterceptsLocationAttributeSyntax()}}
+                        public static TRoutes {{name}}{{Number}}<TRoutes>(this TRoutes routes, {{verb}}string path, global::System.Delegate handler) where TRoutes : global::Evariops.Http.IRoutes
+                        {
+                            var serves = {{itself}};
+                            return global::Evariops.Http.Routes.{{name}}(routes, {{(verb.Length > 0 ? "verb, " : "")}}path, (global::Evariops.Http.Handler)({{(isAsync ? "async " : "")}}exchange =>
+                            {
+                {{body}}                {{answer}}
+                {{(isAsync ? "" : "                return default;\n")}}            }));
+                        }
+
+                """);
+        }
+
+        private RouteCall Done(string? code) => new(code, new([.. _problems]));
+
+        private static string Comment(string text) => text.Replace("&", "&amp;").Replace("<", "&lt;").Replace("\n", " ").Replace("\r", " ");
+
+        /// <summary>What the handler is, and the type of the delegate that was made of it.</summary>
+        private static IMethodSymbol? MethodOf(IOperation value, out ITypeSymbol? type)
+        {
+            while (value is IConversionOperation conversion)
+                value = conversion.Operand;
+            type = value.Type;
+            return value switch
+            {
+                IDelegateCreationOperation { Target: IAnonymousFunctionOperation lambda } => lambda.Symbol,
+                IDelegateCreationOperation { Target: IMethodReferenceOperation reference } => reference.Method,
+                _ => (type as INamedTypeSymbol)?.DelegateInvokeMethod,
+            };
+        }
+
+        private string TypeOf(ITypeSymbol type) => type.SpecialType == SpecialType.System_Void ? "void" : type.ToDisplayString(s_full);
+
+        private string Form(IParameterSymbol parameter, int index) => $"{TypeOf(parameter.Type)} a{index}{(parameter.HasExplicitDefaultValue ? " = " + DefaultOf(parameter) : "")}";
+
+        private static string DefaultOf(IParameterSymbol parameter)
+        {
+            if (parameter.ExplicitDefaultValue is not { } value)
+                return "default";
+            string text = value switch
+            {
+                double.NaN => "double.NaN",
+                double.PositiveInfinity => "double.PositiveInfinity",
+                double.NegativeInfinity => "double.NegativeInfinity",
+                float.NaN => "float.NaN",
+                float.PositiveInfinity => "float.PositiveInfinity",
+                float.NegativeInfinity => "float.NegativeInfinity",
+                double number => number.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "D",
+                float number => number.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "F",
+                decimal number => number.ToString(System.Globalization.CultureInfo.InvariantCulture) + "M",
+                _ => SymbolDisplay.FormatPrimitive(value, quoteStrings: true, useHexadecimalNumbers: false)!,
+            };
+            ITypeSymbol type = Underlying(parameter.Type) ?? parameter.Type;
+            return type.TypeKind == TypeKind.Enum || type.SpecialType is not (SpecialType.System_String or SpecialType.System_Boolean) ? $"({type.ToDisplayString(s_full)})({text})" : text;
+        }
+
+        private static ITypeSymbol? Underlying(ITypeSymbol type) => type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : null;
+
+        // ---- What it takes --------------------------------------------------------------------------------------
+
+        /// <summary>Writes how a parameter is read, and gives what the handler is given.</summary>
+        private string Read(IParameterSymbol parameter, int index)
+        {
+            if (IsOurs(parameter.Type, "Exchange") && parameter.RefKind == RefKind.None)
+                return "exchange";
+            if (IsOf(parameter.Type, "CancellationToken", "System", "Threading") && parameter.RefKind == RefKind.None)
+                return "exchange.ClientLeft";
+
+            string argument = "a" + index, text = "t" + index;
+            ITypeSymbol type = Underlying(parameter.Type) ?? parameter.Type;
+            string full = type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full);
+            if (WhyNot(parameter, type) is { } why)
+            {
+                _problems.Add(Problem.At(Problem.Parameter, parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancel) is { } declared && declared.SyntaxTree == syntax.SyntaxTree ? declared : handler.Syntax,
+                    $"{parameter.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} {parameter.Name}", why));
+                return argument;
+            }
+
+            string? parsed = IsText(type) ? null : type.TypeKind == TypeKind.Enum
+                ? $"Reading.TryParseEnum<{full}>({text}, {(type.GetAttributes().Any(static a => IsOf(a.AttributeClass, "FlagsAttribute", "System")) ? "true" : "false")}, out var v{index})"
+                : $"Reading.{(Is(type, "IUtf8SpanParsable") ? "TryParse" : "TryParseText")}<{full}>({text}, out var v{index})";
+            string value = parsed is not null ? "v" + index : type.SpecialType == SpecialType.System_String ? $"global::System.Text.Encoding.UTF8.GetString({text})" : text;
+            string? ofPath = _path is null ? null : NamesOf(_path).FirstOrDefault(n => string.Equals(n, parameter.Name, StringComparison.OrdinalIgnoreCase));
+            string name = SymbolDisplay.FormatLiteral(ofPath ?? parameter.Name, quote: true) + "u8";
+            if (ofPath is not null)
+                _taken.Add(ofPath);
+            string? get = ofPath is not null ? "exchange.TryGetParameter" : _path is not null && IsWhole(call.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "routes")?.Value) ? "exchange.TryGetQuery" : null;
+            string find = get is null ? $"Reading.TryFind(exchange, {name}, out {Bytes} {text})" : $"{get}({name}, out {Bytes} {text})";
+
+            // The exchange reads what .NET reads from UTF-8, and has a faster way for whole numbers
+            string? whole = get is not null && !IsText(type) && type.TypeKind != TypeKind.Enum && Is(type, "IUtf8SpanParsable") ? $"{get}({name}, out {full} v{index})" : null;
+            if (ofPath is not null)
+            {
+                Line($"if (!{whole ?? find + (parsed is null ? "" : " || !" + parsed)}) {Refuse}");
+                Line($"{TypeOf(parameter.Type)} {argument} = {value};");
+                return argument;
+            }
+
+            bool isOptional = parameter.HasExplicitDefaultValue || Underlying(parameter.Type) is not null || (parameter.Type.IsReferenceType && parameter.Type.NullableAnnotation != NullableAnnotation.NotAnnotated);
+            if (!isOptional)
+            {
+                Line($"if (!{whole ?? find + (parsed is null ? "" : " || !" + parsed)}) {Refuse}");
+                Line($"{TypeOf(parameter.Type)} {argument} = {value};");
+                return argument;
+            }
+
+            Line($"{TypeOf(parameter.Type)} {argument} = {(parameter.HasExplicitDefaultValue ? DefaultOf(parameter) : "default")};");
+            if (whole is not null)
+            {
+                Line($"if ({whole}) {argument} = {value};");
+                Line($"else if ({find}) {Refuse}");
+                return argument;
+            }
+
+            Line($"if ({find})");
+            Line("{");
+            if (parsed is not null)
+                Line($"    if (!{parsed}) {Refuse}");
+            Line($"    {argument} = {value};");
+            Line("}");
+            return argument;
+        }
+
+        private void Line(string text) => _reads.Append("                ").Append(text).Append('\n');
+
+        private static bool IsText(ITypeSymbol type) => type.SpecialType == SpecialType.System_String || IsBytes(type);
+
+        private static bool IsBytes(ITypeSymbol type) => IsOf(type, "ReadOnlySpan", "System") && IsOfBytes(type);
+
+        private static bool IsOfBytes(ITypeSymbol type) => type is INamedTypeSymbol { TypeArguments: { Length: 1 } of } && of[0].SpecialType == SpecialType.System_Byte;
+
+        private static bool Is(ITypeSymbol type, string parsable) => type.AllInterfaces.Any(i => i.TypeArguments.Length == 1 && IsOf(i, parsable, "System") && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], type));
+
+        /// <summary>Whether the whole path is in the call: a group has the beginning of its own.</summary>
+        private static bool IsWhole(IOperation? routes)
+        {
+            while (routes is IConversionOperation conversion)
+                routes = conversion.Operand;
+            return IsOurs(routes?.Type, "HttpServer") || IsOurs(routes?.Type, "Router");
+        }
+
+        /// <summary>Why a parameter cannot be given, or null.</summary>
+        private string? WhyNot(IParameterSymbol parameter, ITypeSymbol type)
+        {
+            if (parameter.RefKind != RefKind.None || parameter.IsParams)
+                return "it is no plain parameter";
+            if (!IsNameable(type))
+                return "generated code cannot name its type, which is private, of its file alone or generic";
+            if (!IsText(type) && type.TypeKind != TypeKind.Enum && !Is(type, "IUtf8SpanParsable") && !Is(type, "IParsable"))
+                return "a parameter is the Exchange, a CancellationToken, or something that a text can be: a string, a number, an enum, an IParsable. Take the Exchange, and read it from there";
+            if (parameter.Name.Length == 0 || parameter.ContainingSymbol.ContainingType is { Name: "Func" or "Action" } of && IsOf(of, of.Name, "System"))
+                return "it is found by its name, that this type of delegate does not have. Write the lambda or the method in the call itself";
+            return null;
+        }
+
+        private bool IsNameable(ITypeSymbol type) => type switch
+        {
+            IArrayTypeSymbol array => IsNameable(array.ElementType),
+            INamedTypeSymbol named => !named.IsFileLocal && !named.IsAnonymousType && (named.ContainingType is null || IsNameable(named.ContainingType)) && named.TypeArguments.All(IsNameable) && model.Compilation.IsSymbolAccessibleWithin(named, model.Compilation.Assembly),
+            _ => false,
+        };
+
+        private static IEnumerable<string> NamesOf(string path)
+        {
+            for (int at = path.IndexOf('{'); at >= 0; at = path.IndexOf('{', at + 1))
+            {
+                int end = path.IndexOf('}', at);
+                if (end < 0)
+                    yield break;
+                yield return path.Substring(at + 1, end - at - 1).TrimStart('*');
+            }
+        }
+
+        private void TellUnused()
+        {
+            if (_path is null)
+                return;
+            foreach (string name in NamesOf(_path))
+            {
+                if (!_taken.Contains(name))
+                    _problems.Add(Problem.At(Problem.Unused, handler.Syntax, name));
+            }
+        }
+
+        // ---- What it gives --------------------------------------------------------------------------------------
+
+        /// <summary>What sends the result of a call. Null when nothing can.</summary>
+        private string? Answer(IMethodSymbol method, string called, out bool isAsync)
+        {
+            ITypeSymbol type = method.ReturnType;
+            isAsync = type.Name is "Task" or "ValueTask" && IsOf(type, type.Name, "System", "Threading", "Tasks");
+            if (isAsync)
+                called = $"await {called}.ConfigureAwait(false)";
+            if (type.SpecialType == SpecialType.System_Void || (isAsync && type is INamedTypeSymbol { TypeArguments.Length: 0 }))
+                return called + ";"; // the server does the rest
+            if (isAsync)
+                type = ((INamedTypeSymbol)type).TypeArguments[0];
+            ITypeSymbol bare = Underlying(type) ?? type;
+            if (IsBytes(bare))
+                return $"exchange.Text({called});";
+            string? sending = bare switch
+            {
+                { SpecialType: SpecialType.System_String } => "Text",
+                { SpecialType: SpecialType.System_Boolean } => "Bool",
+                { SpecialType: >= SpecialType.System_SByte and <= SpecialType.System_UInt64 } => "Number",
+                IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte, Rank: 1 } => "Bytes",
+                _ when IsOf(bare, "ReadOnlyMemory", "System") && IsOfBytes(bare) => "Bytes",
+                _ => null,
+            };
+            if (sending is not null)
+                return sending == "Number" ? $"Sending.Number<{bare.ToDisplayString(s_full)}>(exchange, {called});" : $"Sending.{sending}(exchange, {called});";
+            _problems.Add(Problem.At(Problem.Result, handler.Syntax, type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), "a result is a text, bytes, a whole number or a bool. Take the Exchange, and respond by it"));
+            return null;
+        }
+    }
+}

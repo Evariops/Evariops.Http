@@ -36,14 +36,15 @@ internal sealed class RouteTree
     /// <param name="path">Its path.</param>
     /// <param name="at">The slash of the next segment, or the end.</param>
     /// <param name="count">The parameters that were taken before.</param>
-    public Route? Find(Exchange exchange, ReadOnlySpan<byte> path, int at, int count)
+    /// <param name="others">When there is none, the methods that the path has here, a bit for each.</param>
+    public Route? Find(Exchange exchange, ReadOnlySpan<byte> path, int at, int count, ref uint others)
     {
         for (RouteTree node = this; ;)
         {
             if (at == path.Length)
             {
                 exchange.RestAt = at;
-                return node._here?.Of(exchange.Verb);
+                return node._here?.Of(exchange.Verb, ref others);
             }
 
             int from = at + 1;
@@ -66,7 +67,7 @@ internal sealed class RouteTree
                         continue;
                     }
 
-                    if (named.Find(exchange, path, at, count) is { } precise)
+                    if (named.Find(exchange, path, at, count, ref others) is { } precise)
                         return precise;
                 }
 
@@ -80,28 +81,16 @@ internal sealed class RouteTree
                         continue;
                     }
 
-                    if (any.Find(exchange, path, at, count + 1) is { } found)
+                    if (any.Find(exchange, path, at, count + 1, ref others) is { } found)
                         return found;
                 }
             }
 
-            if (rest?.Of(exchange.Verb) is not { } all)
+            if (rest?.Of(exchange.Verb, ref others) is not { } all)
                 return null;
             exchange.Values[count] = (uint)(from << 16 | path.Length - from);
             exchange.RestAt = from;
             return all;
         }
-    }
-
-    /// <summary>The methods of all the routes that a path has here, a bit for each.</summary>
-    public uint VerbsOf(ReadOnlySpan<byte> path)
-    {
-        if (path.IsEmpty)
-            return _here?.Verbs ?? 0;
-        int length = path[1..].IndexOf((byte)'/');
-        if (length < 0)
-            length = path.Length - 1;
-        ReadOnlySpan<byte> left = path[(length + 1)..];
-        return (_names?.Find(path.Slice(1, length))?.VerbsOf(left) ?? 0) | (length > 0 ? _any?.VerbsOf(left) ?? 0 : 0) | (_rest?.Verbs ?? 0);
     }
 }

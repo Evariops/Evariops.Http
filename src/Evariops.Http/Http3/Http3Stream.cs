@@ -575,11 +575,12 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
             {
                 Status = error switch
                 {
-                    null => 404,
+                    null => StatusOfNothing,
                     RequestException e => e.Status,
                     _ => 500,
                 };
-                _fields?.Release();
+                if (error is not null)
+                    _fields?.Release();
                 Respond(default, default(ReadOnlySpan<byte>));
             }
             else if (!_ended)

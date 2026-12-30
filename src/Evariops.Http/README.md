@@ -26,8 +26,8 @@ Everything else is internal: `Http1`, `Http2`, `Http3`, `Compression`, `Protocol
 ## Routes
 
 ```csharp
-app.MapGet("/users/me", exchange => exchange.Text("you"u8));
-app.MapGet("/users/{id}", exchange => ...);          // exchange.TryGetParameter("id"u8, out int id)
+app.MapGet("/users/me", () => "you");
+app.MapGet("/users/{id}", (int id) => ...);
 app.MapPost("/users/{id}/posts", async exchange => ...);
 app.MapGet("/pages/{*path}", exchange => ...);       // all that is left of the path, slashes included, or nothing: exchange.Rest
 
@@ -40,7 +40,38 @@ Of the routes that serve a path, the most precise does, in whatever order they w
 next one may. Two routes of the same paths and the same method are refused as they are added.
 
 A path is what it is written: `/users/` is not `/users`. A parameter has a segment for itself, and may be anything: what it has to be is for its handler to say. It comes without its escapes, and a slash may
-have been one of them. So it is no name of a file until somebody has looked at it; `MapFiles` does.
+have been one of them. So it is no name of a file until somebody has looked at it; `MapFiles` does. A handler that takes the `Exchange` has it by `exchange.TryGetParameter("id"u8, out int id)`.
+
+## Handlers
+
+A handler takes the `Exchange`, and responds by it. `exchange => ...` waits for nothing, `async exchange => ...` does. When it ends without a response, the client gets one that has no body, of the status that it
+has set, or a 204.
+
+Any other lambda or method is given what its parameters say, and what it returns is the response:
+
+```csharp
+app.MapGet("/users/{id}", (int id) => $"User {id}");                       // from the path: 400 when it is no number
+app.MapGet("/search", (string q, int page = 1, string? sort = null) => ...); // from the query: 400 without q
+app.MapPost("/jobs", async (Exchange exchange, CancellationToken left) => ...); // the request itself, and whether its client is still there
+app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // the bytes of the text: nothing is allocated
+```
+
+| It takes | |
+|:--|:--|
+| `Exchange`, `CancellationToken` | the request, and `ClientLeft` |
+| a `string`, a number, a `Guid`, a date, an `enum`, any `IParsable<T>`, a `ReadOnlySpan<byte>` | the parameter of the path that has its name, or else the value of the query |
+
+| It returns | |
+|:--|:--|
+| a `string`, a `ReadOnlySpan<byte>` | a text |
+| a whole number, a `bool` | that, in JSON |
+| a `byte[]`, a `ReadOnlyMemory<byte>` | bytes |
+| null | a 404 |
+| nothing | what the exchange was told, or a 204 |
+| a `Task`, a `ValueTask` | the same, once it is over |
+
+The code that does this is generated as the application is built, and nothing is looked up as it runs: it is what one would write, and it goes through trimming and native compilation. What it cannot do is an error of
+the build (`EVHTTP001` and those that follow), and so is `exchange => SaveAsync(exchange)`, that nobody would wait for.
 
 ## Where it listens
 

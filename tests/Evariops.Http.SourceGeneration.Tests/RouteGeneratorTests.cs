@@ -1,0 +1,133 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace Evariops.Http.SourceGeneration.Tests;
+
+/// <summary>What the generator says of the handlers that it cannot write, where, and that all that it writes is C#.</summary>
+public sealed class RouteGeneratorTests
+{
+    private static readonly CSharpParseOptions s_options = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.CSharp14)
+        .WithFeatures([new("InterceptorsNamespaces", "Evariops.Http.Generated")]);
+
+    private static readonly CSharpCompilation s_nothing = CSharpCompilation.Create("App",
+        references: ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+            .Where(static p => Path.GetFileName(p).StartsWith("System.", StringComparison.Ordinal) || Path.GetFileName(p) is "mscorlib.dll" or "netstandard.dll")
+            .Append(typeof(Router).Assembly.Location).Select(static p => MetadataReference.CreateFromFile(p)),
+        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+    private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
+
+    private const string Beginning = """
+        using System;
+        using System.IO;
+        using System.Threading;
+        using System.Threading.Tasks;
+        using Evariops.Http;
+
+        public static class App
+        {
+            private sealed class Hidden : IParsable<Hidden>
+            {
+                public static Hidden Parse(string s, IFormatProvider? p) => new();
+                public static bool TryParse(string? s, IFormatProvider? p, out Hidden value) { value = new(); return true; }
+            }
+
+            private static Task Slowly(Exchange x) => Task.Delay(1);
+            private static Task<string> SlowText(Exchange x) => Task.FromResult("");
+            private static bool Tries(Exchange x) => true;
+            private static string Takes(in int id, params string[] names) => "";
+
+            public static void Map<TAny>(HttpServer app, Delegate any, Func<int, string> named, string path) where TAny : IParsable<TAny>
+            {
+                
+        """;
+
+    private static CSharpCompilation Compile(string call) => s_nothing.AddSyntaxTrees(CSharpSyntaxTree.ParseText(Beginning.TrimEnd(' ') + "        " + call + "\n    }\n}\n", s_options, path: "App.cs"));
+
+    /// <summary>What is said of a call: the rules, and the text that each is about.</summary>
+    private static string[] SaidOf(string call)
+    {
+        CSharpCompilation app = Compile(call);
+        Assert.DoesNotContain(app.GetDiagnostics(Cancelled), static d => d.Severity >= DiagnosticSeverity.Warning);
+        CSharpGeneratorDriver.Create([new RouteGenerator().AsSourceGenerator()], parseOptions: s_options).RunGeneratorsAndUpdateCompilation(app, out Compilation built, out var said, Cancelled);
+        Assert.DoesNotContain(built.GetDiagnostics(Cancelled), static d => d.Severity >= DiagnosticSeverity.Warning);
+        Assert.Equal(built.SyntaxTrees.Count() == 2, !said.Any(static d => d.Severity == DiagnosticSeverity.Error) && call.Contains("written", StringComparison.Ordinal));
+        string text = app.SyntaxTrees[0].ToString();
+        return [.. said.Select(d => $"{d.Id} {text.Substring(d.Location.SourceSpan.Start, d.Location.SourceSpan.Length)}")];
+    }
+
+    // ---- What it cannot do ------------------------------------------------------------------------------------
+
+    [Theory]
+    // A parameter that no text can be
+    [InlineData("""app.MapGet("/", (Stream body) => "a");""", "EVHTTP001 Stream body")]
+    [InlineData("""app.MapGet("/", (object any) => "a");""", "EVHTTP001 object any")]
+    [InlineData("""app.MapGet("/", (int[] ids) => "a");""", "EVHTTP001 int[] ids")]
+    [InlineData("""app.MapGet("/", (int id, Uri? to, Random r) => "a");""", "EVHTTP001 Uri? to", "EVHTTP001 Random r")]
+    // One that generated code cannot name
+    [InlineData("""app.MapGet("/", (Hidden hidden) => "a");""", "EVHTTP001 Hidden hidden")]
+    [InlineData("""app.MapGet("/", (TAny any) => "a");""", "EVHTTP001 TAny any")]
+    [InlineData("""app.MapGet("/", (ref int id) => "a");""", "EVHTTP001 ref int id")]
+    [InlineData("""app.MapGet("/", Takes);""", "EVHTTP001 in int id", "EVHTTP001 params string[] names")]
+    // A result that is no response
+    [InlineData("""app.MapGet("/", () => new object());""", "EVHTTP002 () => new object()")]
+    [InlineData("""app.MapGet("/", () => 1.5);""", "EVHTTP002 () => 1.5")]
+    [InlineData("""app.MapGet("/", () => 'c');""", "EVHTTP002 () => 'c'")]
+    [InlineData("""app.MapGet("/", async () => { await Task.Yield(); return new Version(); });""", "EVHTTP002 async () => { await Task.Yield(); return new Version(); }")]
+    // What nobody knows
+    [InlineData("""app.MapGet("/", any);""", "EVHTTP005 any")]
+    [InlineData("""app.MapGet("/", named);""", "EVHTTP001 named")]
+    public void What_it_cannot_write_is_an_error(string call, params string[] said) => Assert.Equal(said, SaidOf(call));
+
+    /// <summary>C# takes these for handlers that return nothing: a task would go on when its request is over.</summary>
+    [Theory]
+    [InlineData("""app.MapGet("/", x => Slowly(x));""", "EVHTTP003 Slowly(x)")]
+    [InlineData("""app.MapGet("/", (x) => SlowText(x));""", "EVHTTP003 SlowText(x)")]
+    [InlineData("""app.Map(Verb.Get, "/", x => Slowly(x).ConfigureAwait(false));""", "EVHTTP003 Slowly(x).ConfigureAwait(false)")]
+    [InlineData("""app.MapGet("/", x => Tries(x));""", "EVHTTP004 Tries(x)")]
+    [InlineData("""app.MapGet("/", x => x.ToString());""", "EVHTTP004 x.ToString()")]
+    [InlineData("""app.MapGet("/", x => x.Text("a"));""")]
+    [InlineData("""app.MapGet("/", x => x.Status = 404);""")]
+    [InlineData("""app.MapGet("/", x => { Tries(x); });""")]
+    [InlineData("""app.MapGet("/", async x => await Slowly(x));""")]
+    public void A_result_that_nobody_gets_is_told_of(string call, params string[] said) => Assert.Equal(said, SaidOf(call));
+
+    [Theory]
+    [InlineData("""app.MapGet("/users/{id}", (int userId) => "written");""", "EVHTTP006 (int userId) => \"written\"")]
+    [InlineData("""app.MapGet("/{a}/{b}/{*c}", (int b) => "written");""", "EVHTTP006 (int b) => \"written\"", "EVHTTP006 (int b) => \"written\"")]
+    [InlineData("""app.MapGet("/users/{id}", (Exchange x) => "written");""")] // which may read it itself
+    [InlineData("""app.MapGet("/users/{ID}", (int id) => "written");""")]
+    [InlineData("""app.MapGet(path, (int id) => "written");""")]
+    [InlineData("""app.MapGroup("/users/{id}").MapGet("/", (int id) => "written");""")]
+    public void A_parameter_of_the_path_that_is_not_taken_is_told_of(string call, params string[] said) => Assert.Equal(said, SaidOf(call));
+
+    /// <summary>What it says is where it is, in words that say what to do.</summary>
+    [Fact]
+    public void An_error_says_what_to_do()
+    {
+        CSharpGeneratorDriver.Create([new RouteGenerator().AsSourceGenerator()], parseOptions: s_options).RunGeneratorsAndUpdateCompilation(Compile("""app.MapGet("/", x => SlowText(x));"""), out _, out var said, Cancelled);
+        Diagnostic one = Assert.Single(said);
+        Assert.Equal(("App.cs", "Nobody waits for this 'Task<string>', and the request ends before it: write 'async x => await ...'"), (one.Location.GetLineSpan().Path, one.GetMessage(System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    // ---- What is not its own ----------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("""app.MapFiles("/files", "/srv");""")]
+    [InlineData("""app.MapGroup("/api");""")]
+    [InlineData("""new Other().MapGet("/", (object any) => any); } } public class Other { public void MapGet(string path, Delegate handler) { } public void Nothing() {""")]
+    [InlineData("""Evariops.Routes.MapGet("/", (object any) => any); } } namespace Evariops { public static class Routes { public static void MapGet(string path, Delegate handler) { } } } public static class More { public static void Nothing() {""")]
+    public void It_leaves_the_calls_of_others_alone(string call) => Assert.Empty(SaidOf(call));
+
+    /// <summary>An editor runs it at each key: a call that has not moved is not written again.</summary>
+    [Fact]
+    public void It_does_nothing_twice()
+    {
+        CSharpCompilation app = Compile("""app.MapGet("/users/{id}", (int id) => "written");""");
+        GeneratorDriver driver = CSharpGeneratorDriver.Create([new RouteGenerator().AsSourceGenerator()], parseOptions: s_options, driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true)).RunGenerators(app, Cancelled);
+        driver = driver.RunGenerators(app.AddSyntaxTrees(CSharpSyntaxTree.ParseText("public static class Elsewhere;", s_options, path: "Elsewhere.cs", cancellationToken: Cancelled)), Cancelled);
+        GeneratorRunResult again = driver.GetRunResult().Results[0];
+        Assert.All(again.TrackedSteps[RouteGenerator.CallsStep].SelectMany(static s => s.Outputs), static o => Assert.True(o.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged));
+        Assert.All(again.TrackedOutputSteps.SelectMany(static s => s.Value).SelectMany(static s => s.Outputs), static o => Assert.Equal(IncrementalStepRunReason.Cached, o.Reason));
+    }
+}

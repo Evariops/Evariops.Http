@@ -6,6 +6,21 @@ namespace Evariops.Http;
 /// The ways to say what serves a path. A handler that waits for nothing is an <see cref="Action{T}"/>, <c>exchange => exchange.Text("Hello!"u8)</c>, and one that does a <see cref="Handler"/>,
 /// <c>async exchange => ...</c>. Each gives back what it was called on, for the next.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Any other delegate is given what its parameters say, and its result is the response: <c>(int id) => $"User {id}"</c>. The code that does it is generated as the application is built, and is what one would write; a
+/// handler that it does not understand is an error there. A parameter is, by its type and its name:
+/// </para>
+/// <list type="bullet">
+/// <item>the <see cref="Exchange"/> itself, or a <see cref="CancellationToken"/>, which is <see cref="Exchange.ClientLeft"/>;</item>
+/// <item>a parameter of the path that has its name, or else a value of the query: a <see cref="string"/>, a number, a <see cref="Guid"/>, an <see cref="Enum"/>, whatever is an <see cref="IParsable{TSelf}"/>, or
+/// the bytes of the text as a <c>ReadOnlySpan&lt;byte&gt;</c>. One that is not what it has to be gets a 400, and so does one that is missing, unless it may be null or has a default value.</item>
+/// </list>
+/// <para>
+/// A result is a text, a <see cref="string"/> or its bytes as a <c>ReadOnlySpan&lt;byte&gt;</c>; bytes that are none, a <c>byte[]</c> or a <see cref="ReadOnlyMemory{T}"/>; or a whole number or a <see cref="bool"/>, in JSON. A null is a
+/// 404, and nothing at all a 204. A <see cref="Task"/> or a <see cref="ValueTask"/> is waited for.
+/// </para>
+/// </remarks>
 public static class Routes
 {
     /// <summary>Adds a route.</summary>
@@ -76,6 +91,34 @@ public static class Routes
     /// <summary>Adds a route of PATCH, whose handler has given its response once it returns.</summary>
     /// <inheritdoc cref="Map{T}(T, Verb, string, Handler)"/>
     public static T MapPatch<T>(this T routes, string path, Action<Exchange> handler) where T : IRoutes => routes.Map(Verb.Patch, path, handler);
+
+    /// <summary>Adds a route whose handler is given what it asks for, and whose response is what it returns (<see cref="Routes"/>).</summary>
+    /// <inheritdoc cref="Map{T}(T, Verb, string, Handler)"/>
+    /// <exception cref="NotSupportedException">The generator that comes with the library did not run: the compiler is no recent one of C#, or was told not to.</exception>
+    public static T Map<T>(this T routes, Verb verb, string path, Delegate handler) where T : IRoutes => throw NotGenerated(path);
+
+    /// <summary>Adds a route of GET whose handler is given what it asks for, and whose response is what it returns (<see cref="Routes"/>).</summary>
+    /// <inheritdoc cref="Map{T}(T, Verb, string, Delegate)"/>
+    public static T MapGet<T>(this T routes, string path, Delegate handler) where T : IRoutes => throw NotGenerated(path);
+
+    /// <summary>Adds a route of POST whose handler is given what it asks for, and whose response is what it returns (<see cref="Routes"/>).</summary>
+    /// <inheritdoc cref="Map{T}(T, Verb, string, Delegate)"/>
+    public static T MapPost<T>(this T routes, string path, Delegate handler) where T : IRoutes => throw NotGenerated(path);
+
+    /// <summary>Adds a route of PUT whose handler is given what it asks for, and whose response is what it returns (<see cref="Routes"/>).</summary>
+    /// <inheritdoc cref="Map{T}(T, Verb, string, Delegate)"/>
+    public static T MapPut<T>(this T routes, string path, Delegate handler) where T : IRoutes => throw NotGenerated(path);
+
+    /// <summary>Adds a route of DELETE whose handler is given what it asks for, and whose response is what it returns (<see cref="Routes"/>).</summary>
+    /// <inheritdoc cref="Map{T}(T, Verb, string, Delegate)"/>
+    public static T MapDelete<T>(this T routes, string path, Delegate handler) where T : IRoutes => throw NotGenerated(path);
+
+    /// <summary>Adds a route of PATCH whose handler is given what it asks for, and whose response is what it returns (<see cref="Routes"/>).</summary>
+    /// <inheritdoc cref="Map{T}(T, Verb, string, Delegate)"/>
+    public static T MapPatch<T>(this T routes, string path, Delegate handler) where T : IRoutes => throw NotGenerated(path);
+
+    private static NotSupportedException NotGenerated(string path) =>
+        new($"No code was generated for the handler of '{path}': the project has to be built with the generator of Evariops.Http, which comes with its package. Without it, a handler takes the Exchange alone.");
 
     /// <summary>Serves the files of a directory, and of those below it.</summary>
     /// <typeparam name="T">What it is added to.</typeparam>

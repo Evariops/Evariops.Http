@@ -28,6 +28,21 @@
     <None Include="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 
+  <!-- The generator of handlers goes in this package, as .NET's own do in theirs: the reference orders the builds, and the target asks where its assembly is -->
+  <ItemGroup>
+    <ProjectReference Include="../Evariops.Http.SourceGeneration/Evariops.Http.SourceGeneration.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="buildTransitive/Evariops.Http.props" Pack="true" PackagePath="buildTransitive/" />
+  </ItemGroup>
+
+  <Target Name="PackSourceGenerator" BeforeTargets="_GetPackageFiles">
+    <MSBuild Projects="../Evariops.Http.SourceGeneration/Evariops.Http.SourceGeneration.csproj" Targets="GetTargetPath">
+      <Output TaskParameter="TargetOutputs" ItemName="SourceGeneratorAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <None Include="@(SourceGeneratorAssembly)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    </ItemGroup>
+  </Target>
+
   <Target Name="FindRings" BeforeTargets="CollectPackageReferences;ResolveProjectReferences" Condition="!Exists('$(RingsSource)/src/Evariops.IO.Rings.Transport')">
     <Error Text="Evariops.IO.Rings.Transport is not in $(RingsSource). Until it is published, clone Evariops.IO beside this repository, or say where it is: -p:RingsSource=..., or in Directory.Build.local.props." />
   </Target>

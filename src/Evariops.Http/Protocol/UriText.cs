@@ -40,6 +40,29 @@ internal static class UriText
         return true;
     }
 
+    /// <summary>The same of a field of a form, or of a query: a plus sign is a space, and an escape that is not whole is the text that it is (URL Standard, 5.1). Gives the length.</summary>
+    public static int UnescapeForm(ReadOnlySpan<byte> text, Span<byte> into)
+    {
+        int length = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            byte c = text[i];
+            if (c == '+')
+            {
+                c = (byte)' ';
+            }
+            else if (c == '%' && TryReadEscape(text[i..], out byte value))
+            {
+                c = value;
+                i += 2;
+            }
+
+            into[length++] = c;
+        }
+
+        return length;
+    }
+
     /// <summary>Whether a path may be written otherwise than its normal form: most are that already. One with a name that begins with a dot is looked at for nothing.</summary>
     public static bool MayNotBeNormal(ReadOnlySpan<byte> path)
     {

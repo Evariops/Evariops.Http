@@ -41,7 +41,8 @@ public sealed class Router : IRoutes
         }
 
         ReadOnlySpan<byte> path = exchange.Path;
-        if (_names.Find(path)?.Of(exchange.Verb) is { } route)
+        uint others = 0;
+        if (_names.Find(path)?.Of(exchange.Verb, ref others) is { } route)
         {
             exchange.RestAt = path.Length;
             if (exchange.IsWatched)
@@ -49,17 +50,17 @@ public sealed class Router : IRoutes
             return route.Handler(exchange);
         }
 
-        if (path is [(byte)'/', ..] && _patterns?.Find(exchange, path, 0, 0) is { } found)
+        if (path is [(byte)'/', ..] && _patterns?.Find(exchange, path, 0, 0, ref others) is { } found)
         {
             exchange.Route = found;
             return found.Handler(exchange);
         }
 
-        Refuse(exchange, path);
+        Refuse(exchange, path, others);
         return default;
     }
 
-    private void Refuse(Exchange exchange, ReadOnlySpan<byte> path)
+    private static void Refuse(Exchange exchange, ReadOnlySpan<byte> path, uint allowed)
     {
         exchange.RestAt = 0;
         if (exchange.Verb == Verb.Other)
@@ -68,9 +69,6 @@ public sealed class Router : IRoutes
             return;
         }
 
-        uint allowed = _names.Find(path)?.Verbs ?? 0;
-        if (path is [(byte)'/', ..])
-            allowed |= _patterns?.VerbsOf(path) ?? 0;
         if (allowed != 0)
         {
             // The path is known, and not by this method: the client is told those it has (RFC 9110, 15.5.6)

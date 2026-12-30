@@ -160,7 +160,7 @@ public abstract class Exchange
     public bool TryGetParameter<T>(ReadOnlySpan<byte> name, [MaybeNullWhen(false)] out T value) where T : IUtf8SpanParsable<T>
     {
         value = default;
-        return TryGetParameter(name, out ReadOnlySpan<byte> text) && T.TryParse(text, CultureInfo.InvariantCulture, out value);
+        return TryGetParameter(name, out ReadOnlySpan<byte> text) && (TryParseWhole(text, out value) || T.TryParse(text, CultureInfo.InvariantCulture, out value));
     }
 
     /// <summary>Whether an escape of the path is not whole: it is as it was sent, and is that of nothing.</summary>
@@ -207,34 +207,99 @@ public abstract class Exchange
         value = Head.ValueOf(Head.Fields[index]);
     }
 
-    /// <summary>A number of the query. The last one of that name counts.</summary>
-    public bool TryGetQuery(ReadOnlySpan<byte> name, out long value)
+    /// <summary>A value of the query: of <c>?page=2</c>, <c>page</c>. The last one of that name counts.</summary>
+    /// <param name="name">Its name, in the case that it has.</param>
+    /// <param name="value">What follows the equals sign, in UTF-8 and without escapes, a plus sign being a space as in a form. Nothing, for one that has no such sign.</param>
+    /// <returns>False when the query has none of that name.</returns>
+    public bool TryGetQuery(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
     {
+        bool isFound = TryFindInQuery(name, out value);
+        value = UnescapeForm(value);
+        return isFound;
+    }
+
+    /// <summary>The same, as it was sent.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryFindInQuery(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        value = default;
+        bool isFound = false;
         ReadOnlySpan<byte> query = Query;
-        bool found = false;
-        value = 0;
         while (!query.IsEmpty)
         {
             int end = query.IndexOf((byte)'&');
             ReadOnlySpan<byte> pair = end < 0 ? query : query[..end];
             query = end < 0 ? default : query[(end + 1)..];
-            if (pair.Length <= name.Length || pair[name.Length] != '=' || !pair.StartsWith(name))
-                continue;
-            ReadOnlySpan<byte> text = pair[(name.Length + 1)..];
-            if (text.Contains((byte)'%'))
-                text = Unescape(text);
-            if (!Utf8Parser.TryParse(text, out value, out int used) || used != text.Length)
-                return false;
-            found = true;
+            if (pair.StartsWith(name) && (pair.Length == name.Length || pair[name.Length] == '='))
+            {
+                value = pair.Length == name.Length ? default : pair[(name.Length + 1)..];
+                isFound = true;
+            }
+            else if (HasEscapedName(pair, name))
+            {
+                value = pair.IndexOf((byte)'=') is >= 0 and var equals ? pair[(equals + 1)..] : default;
+                isFound = true;
+            }
         }
 
-        return found;
+        return isFound;
+    }
+
+    /// <summary>Whether a pair has this name, written with escapes. There is one where the two begin to differ, or it has another: that is seen at once of most.</summary>
+    private static bool HasEscapedName(ReadOnlySpan<byte> pair, ReadOnlySpan<byte> name)
+    {
+        int at = 0;
+        while (at < pair.Length && at < name.Length && pair[at] == name[at])
+            at++;
+        if (at >= pair.Length || pair[at] is not ((byte)'%' or (byte)'+'))
+            return false;
+        int equals = pair.IndexOf((byte)'=');
+        return UnescapeForm(equals < 0 ? pair : pair[..equals]).SequenceEqual(name);
+    }
+
+    /// <summary>A value of the query that is a number, a date, a <see cref="Guid"/> or the like.</summary>
+    /// <typeparam name="T">What it is, written as it is in no language.</typeparam>
+    /// <param name="name">Its name, in the case that it has.</param>
+    /// <param name="value">Its value.</param>
+    /// <returns>False when it is not that, or the query has none of that name.</returns>
+    public bool TryGetQuery<T>(ReadOnlySpan<byte> name, [MaybeNullWhen(false)] out T value) where T : IUtf8SpanParsable<T>
+    {
+        value = default;
+        return TryFindInQuery(name, out ReadOnlySpan<byte> text) && (TryParseWhole(text, out value) || T.TryParse(UnescapeForm(text), CultureInfo.InvariantCulture, out value));
+    }
+
+    /// <summary>Whole numbers are most of what is asked for, and most are digits alone: they go faster. False of another value, and of any that .NET has to read.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryParseWhole<T>(ReadOnlySpan<byte> text, [MaybeNullWhen(false)] out T value)
+    {
+        if (typeof(T) == typeof(int) && Utf8Parser.TryParse(text, out int number, out int used) && used == text.Length)
+        {
+            value = (T)(object)number;
+            return true;
+        }
+
+        if (typeof(T) == typeof(long) && Utf8Parser.TryParse(text, out long large, out used) && used == text.Length)
+        {
+            value = (T)(object)large;
+            return true;
+        }
+
+        value = default;
+        return false;
     }
 
     private static ReadOnlySpan<byte> Unescape(ReadOnlySpan<byte> text)
     {
         var into = new byte[text.Length];
         return UriText.TryUnescape(text, into, out int length) ? into.AsSpan(0, length) : default;
+    }
+
+    private static ReadOnlySpan<byte> UnescapeForm(ReadOnlySpan<byte> text)
+    {
+        if (text.IndexOfAny((byte)'%', (byte)'+') < 0)
+            return text;
+        var into = new byte[text.Length];
+        return into.AsSpan(0, UriText.UnescapeForm(text, into));
     }
 
     // ---- The body of the request ----------------------------------------------------------------------------
@@ -282,6 +347,9 @@ public abstract class Exchange
 
     /// <summary>One more field, that is known to be right.</summary>
     private protected abstract void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value);
+
+    /// <summary>The status of a response that its handler did not give: the one that it said, or else that there is nothing to say. Its fields go with it.</summary>
+    private protected int StatusOfNothing => Status == 200 ? 204 : Status is > 200 and <= 999 ? Status : 500;
 
     /// <summary>Whether a response of this status has no body, whatever it is asked for (RFC 9110, 6.4.1).</summary>
     private protected bool HasNoBody => Status is 204 or 205 or 304;

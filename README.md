@@ -30,7 +30,18 @@ Hello!
 
 That is a whole program. A handler gets an `Exchange`, which is the request and its response in one object, and it looks the same whichever version of HTTP the
 client speaks. When it has something to wait for, make it `async`. The `u8` is there because the server works on UTF-8 bytes from end to end, so your text doesn't
-have to become a `string` along the way. A plain `"Hello!"` works too.
+have to become a `string` along the way.
+
+Or leave the `Exchange` out, say what you need, and return the response:
+
+```csharp
+app.MapGet("/hello/{name}", (string name) => $"Hello, {name}!");
+app.MapGet("/add", (int a, int b = 1) => a + b);                 // /add?a=41
+app.MapGet("/slow", async () => { await Task.Delay(100); return "Better late than never"; });
+```
+
+If you know ASP.NET Core's minimal APIs, you know these. There is no reflection behind them: the code that reads `name` and sends your text is generated when you
+build, and it costs what you would have written by hand. A lambda it can't handle is a compile error, not a surprise at run time.
 
 ## Try it
 
@@ -56,13 +67,7 @@ JSON, bring the serializer you like:
 using System.Text.Json;
 
 app.MapFiles("/files", "/srv/www");
-app.MapGet("/users/{id}", exchange =>
-{
-    if (exchange.TryGetParameter("id"u8, out int id))
-        exchange.Text($"This is user {id}");
-    else
-        exchange.Respond(400);
-});
+app.MapGet("/users/{id}", (int id) => $"This is user {id}"); // /users/me is a 400
 app.MapGet("/time", exchange => exchange.RespondCompressed("application/json"u8, JsonSerializer.SerializeToUtf8Bytes(DateTimeOffset.UtcNow)));
 ```
 

@@ -17,7 +17,8 @@
 
   <!-- Its TLS, its buffers and its HTTP/3: that library knows nothing of this one -->
   <ItemGroup>
-    <ProjectReference Include="../Evariops.Http/Evariops.Http.csproj" />
+    <!-- Its generator of handlers is for who takes this library alone too -->
+    <ProjectReference Include="../Evariops.Http/Evariops.Http.csproj" PrivateAssets="none" />
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />

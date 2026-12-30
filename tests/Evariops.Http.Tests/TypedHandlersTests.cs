@@ -1,0 +1,294 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Text;
+
+namespace Evariops.Http.Tests;
+
+/// <summary>Handlers that are given what their parameters say, by the code that is generated for them: this project is built with the generator, as one that has the package is.</summary>
+public sealed class TypedHandlersTests
+{
+    public enum Colour
+    {
+        Red,
+        DarkBlue,
+    }
+
+    [Flags]
+    public enum Days
+    {
+        None = 0,
+        Monday = 1,
+        Tuesday = 2,
+    }
+
+    /// <summary>One of an application's own, which .NET knows by its interface alone.</summary>
+    public readonly record struct Point(int X, int Y) : IParsable<Point>
+    {
+        static Point IParsable<Point>.Parse(string s, IFormatProvider? provider) => throw new NotSupportedException();
+
+        static bool IParsable<Point>.TryParse([NotNullWhen(true)] string? s, IFormatProvider? provider, out Point result)
+        {
+            string[] parts = s!.Split(',');
+            result = default;
+            if (parts.Length != 2 || !int.TryParse(parts[0], provider, out int x) || !int.TryParse(parts[1], provider, out int y))
+                return false;
+            result = new Point(x, y);
+            return true;
+        }
+    }
+
+    private static async Task<(int Status, string Type, string Body)> AskAsync(Router router, string target, string verb = "GET")
+    {
+        string answer = Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(await EngineConnection.AnswerAsync(router, $"{verb} {target} HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n")));
+        int end = answer.IndexOf("\r\n\r\n", StringComparison.Ordinal), type = answer.IndexOf("Content-Type: ", StringComparison.Ordinal);
+        return (int.Parse(answer.AsSpan(9, 3), CultureInfo.InvariantCulture), type < 0 ? "" : answer[(type + 14)..answer.IndexOf('\r', type)], answer[(end + 4)..]);
+    }
+
+    private static async Task AssertAsync(Router router, string target, string? body, int status = 200, string verb = "GET")
+    {
+        (int Status, string Type, string Body) answer = await AskAsync(router, target, verb);
+        Assert.Equal((target, body is null ? 400 : status, body ?? ""), (target, answer.Status, answer.Body));
+    }
+
+    // ---- What a handler takes ---------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_handler_takes_the_parameters_of_its_path()
+    {
+        Router router = new Router()
+            .MapGet("/", () => "Hello!")
+            .MapGet("/hello/{name}", (string name) => $"Hello, {name}!")
+            .MapGet("/users/{id}", (int id) => $"User {id}")
+            .MapGet("/users/{id}/posts/{post}", (Guid post, long id) => $"{id} {post:N}")
+            .MapGet("/files/{*path}", (string path) => $"[{path}]")
+            .MapGet("/bytes/{name}", (ReadOnlySpan<byte> name) => $"{name.Length}")
+            .MapGet("/case/{Id}", (byte id) => $"{id}");
+        await AssertAsync(router, "/", "Hello!");
+        await AssertAsync(router, "/hello/caf%C3%A9%2F1", "Hello, café/1!");
+        await AssertAsync(router, "/users/42", "User 42");
+        await AssertAsync(router, "/users/-42", "User -42");
+        await AssertAsync(router, "/users/x", null);
+        await AssertAsync(router, "/users/4294967296", null);
+        await AssertAsync(router, "/users/7/posts/01234567-89ab-cdef-0123-456789abcdef", "7 0123456789abcdef0123456789abcdef");
+        await AssertAsync(router, "/users/7/posts/8", null);
+        await AssertAsync(router, "/files/a/b", "[a/b]");
+        await AssertAsync(router, "/files/", "[]");
+        await AssertAsync(router, "/bytes/%C3%A9", "2");
+        await AssertAsync(router, "/case/255", "255");
+        await AssertAsync(router, "/case/256", null);
+    }
+
+    [Fact]
+    public async Task It_takes_the_values_of_the_query()
+    {
+        Router router = new Router()
+            .MapGet("/search", (string q, int page = 1, string? sort = null, int? size = null) => $"{q}|{page}|{sort ?? "none"}|{size?.ToString(CultureInfo.InvariantCulture) ?? "none"}")
+            .MapGet("/all", (bool a, DateOnly b, double c, Colour d, Point e, decimal f, char g, Colour h = Colour.DarkBlue, string i = "a\"\\b", double j = 1.5, long k = long.MinValue) =>
+                string.Create(CultureInfo.InvariantCulture, $"{a} {b:O} {c} {d} {e.X}/{e.Y} {f} {g} {h} {i} {j} {k}"))
+            .MapGet("/days", (Days on) => $"{(int)on}")
+            .MapGet("/bytes", (ReadOnlySpan<byte> q) => $"{q.Length}");
+        await AssertAsync(router, "/search?q=a", "a|1|none|none");
+        await AssertAsync(router, "/search?q=caf%c3%a9+noir&page=2&sort=up&size=10", "café noir|2|up|10");
+        await AssertAsync(router, "/search?q=", "|1|none|none");
+        await AssertAsync(router, "/search?q", "|1|none|none");
+        await AssertAsync(router, "/search?q=a&q=b&page=x&page=3", "b|3|none|none");
+        await AssertAsync(router, "/search?%71=a&p%61ge=2", "a|2|none|none");
+        await AssertAsync(router, "/search?q=100%&page=1", "100%|1|none|none");
+        await AssertAsync(router, "/search", null);           // it is missing
+        await AssertAsync(router, "/search?Q=a", null);       // that is another
+        await AssertAsync(router, "/search?qq=a&xq=b", null);
+        await AssertAsync(router, "/search?q=a&page=", null); // it may be missing, and not be wrong
+        await AssertAsync(router, "/search?q=a&size=x", null);
+        await AssertAsync(router, "/all?a=true&b=2026-12-31&c=-1.5e3&d=red&e=3,4&f=0.10&g=%C3%A9", "True 2026-12-31 -1500 Red 3/4 0.10 é DarkBlue a\"\\b 1.5 -9223372036854775808");
+        await AssertAsync(router, "/all?a=true&b=2026-12-31&c=1&d=1&e=3,4&f=1&g=x&h=RED&i=&j=2&k=3", "True 2026-12-31 1 DarkBlue 3/4 1 x Red  2 3");
+        await AssertAsync(router, "/all?a=true&b=2026-12-31&c=1&d=7&e=3,4&f=1&g=x", null); // no such colour
+        await AssertAsync(router, "/all?a=true&b=2026-12-31&c=1&d=1&e=3&f=1&g=x", null);
+        await AssertAsync(router, "/days?on=monday,Tuesday", "3");
+        await AssertAsync(router, "/bytes?q=%C3%A9", "2");
+    }
+
+    /// <summary>The culture of the machine is not that of a request.</summary>
+    [Fact]
+    public async Task Numbers_are_written_as_they_are_in_no_language()
+    {
+        Router router = new Router().MapGet("/{n}", (double n) => n > 1 ? "more" : "less");
+        CultureInfo before = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("") { NumberFormat = { NumberDecimalSeparator = ",", NumberGroupSeparator = "." } };
+            await AssertAsync(router, "/0.5", "less");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = before;
+        }
+    }
+
+    [Fact]
+    public async Task It_may_take_the_exchange_too()
+    {
+        Router router = new Router()
+            .MapPost("/users/{id}", (Exchange exchange, int id) =>
+            {
+                exchange.Status = 201;
+                exchange.AddHeader("location"u8, "/users/1"u8);
+                return $"{exchange.Verb} {id}";
+            })
+            .MapGet("/given", (Exchange exchange, string? name) => exchange.Text($"given {name}"))
+            .MapGet("/left", (CancellationToken left) => $"{left.CanBeCanceled} {left.IsCancellationRequested}")
+            .MapGet("/gone", (Exchange exchange) => { exchange.Status = 410; })
+            .MapGet("/itself", (Exchange exchange) =>
+            {
+                exchange.Respond(403);
+                return (string?)null;
+            });
+        await AssertAsync(router, "/users/7", "Post 7", 201, "POST");
+        await AssertAsync(router, "/given?name=a", "given a");
+        await AssertAsync(router, "/left", "True False");
+        await AssertAsync(router, "/gone", "", 410);
+        await AssertAsync(router, "/itself", "", 403);
+    }
+
+    /// <summary>The path of a group is not in the call: a parameter of it is found as one of the path is, and goes before one of the query.</summary>
+    [Fact]
+    public async Task It_takes_those_of_its_group_too()
+    {
+        var router = new Router();
+        IRoutes users = router.MapGroup("/users/{id}");
+        users.MapGet("/", (int id) => $"user {id}").MapGet("/posts/{post}", (int id, int post, int page = 1) => $"{id} {post} {page}");
+        string path = "/" + "{" + (users is null ? "" : "name") + "}/x"; // which is no constant
+        router.MapGet(path, (string name) => name);
+        await AssertAsync(router, "/users/7", "user 7");
+        await AssertAsync(router, "/users/7?id=8", "user 7");
+        await AssertAsync(router, "/users/x?id=8", null);
+        await AssertAsync(router, "/users/7/posts/8?page=2", "7 8 2");
+        await AssertAsync(router, "/some/x?name=other", "some");
+    }
+
+    // ---- What it gives ----------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task What_it_returns_is_the_response()
+    {
+        const string Text = "text/plain; charset=utf-8", Json = "application/json", Bytes = "application/octet-stream";
+        Router router = new Router()
+            .MapGet("/text", () => "é")
+            .MapGet("/utf8", () => "é"u8)
+            .MapGet("/none", () => (string?)null)
+            .MapGet("/bytes", () => new byte[] { 65, 66 })
+            .MapGet("/memory", () => new ReadOnlyMemory<byte>([67, 68]))
+            .MapGet("/number", () => long.MinValue)
+            .MapGet("/small", () => (byte)7)
+            .MapGet("/perhaps", (bool isThere) => isThere ? 5 : (int?)null)
+            .MapGet("/true", () => true)
+            .MapGet("/nothing", () => { })
+            .MapDelete("/nothing", () => { });
+        Assert.Equal((200, Text, "é"), await AskAsync(router, "/text"));
+        Assert.Equal((200, Text, "é"), await AskAsync(router, "/utf8"));
+        Assert.Equal((404, "", ""), await AskAsync(router, "/none"));
+        Assert.Equal((200, Bytes, "AB"), await AskAsync(router, "/bytes"));
+        Assert.Equal((200, Bytes, "CD"), await AskAsync(router, "/memory"));
+        Assert.Equal((200, Json, "-9223372036854775808"), await AskAsync(router, "/number"));
+        Assert.Equal((200, Json, "7"), await AskAsync(router, "/small"));
+        Assert.Equal((200, Json, "5"), await AskAsync(router, "/perhaps?isThere=true"));
+        Assert.Equal((404, "", ""), await AskAsync(router, "/perhaps?isThere=false"));
+        Assert.Equal((200, Json, "true"), await AskAsync(router, "/true"));
+        Assert.Equal((204, "", ""), await AskAsync(router, "/nothing"));
+        Assert.Equal((204, "", ""), await AskAsync(router, "/nothing", "DELETE"));
+    }
+
+    [Fact]
+    public async Task What_it_waits_for_is_waited_for()
+    {
+        Router router = new Router()
+            .MapGet("/task/{id}", async (int id) =>
+            {
+                await Task.Delay(20);
+                return $"task {id}";
+            })
+            .MapGet("/value/{id}", async ValueTask<int?> (int id) =>
+            {
+                await Task.Yield();
+                return id == 0 ? null : id;
+            })
+            .MapGet("/nothing", async (Exchange exchange) =>
+            {
+                await Task.Yield();
+                exchange.Status = 202;
+            })
+            .MapGet("/method/{id}", Later)
+            .MapGet("/fails", async Task<string> (int id = 0) =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("on purpose");
+            });
+        await AssertAsync(router, "/task/7", "task 7");
+        await AssertAsync(router, "/task/x", null);
+        await AssertAsync(router, "/value/7", "7");
+        await AssertAsync(router, "/value/0", "", 404);
+        await AssertAsync(router, "/nothing", "", 202);
+        await AssertAsync(router, "/method/7?times=2", "7 7 ");
+        await AssertAsync(router, "/fails", "", 500);
+    }
+
+    private static async Task<string> Later(int id, int times = 1)
+    {
+        await Task.Yield();
+        return string.Concat(Enumerable.Repeat($"{id} ", times));
+    }
+
+    private string _state = "of an instance";
+
+    private string State(int id) => $"{_state} {id}";
+
+    internal delegate string Show(int id, string name);
+
+    /// <summary>However the handler is written, and the route added.</summary>
+    [Fact]
+    public async Task A_handler_may_be_a_method_or_a_delegate()
+    {
+        static string Local(int id) => $"local {id}";
+        Show show = static (id, name) => $"{name} {id}";
+        Func<string> plain = static () => "plain";
+        int count = 0;
+        Router router = new Router().MapGet("/state/{id}", State).MapGet("/local/{id}", Local).MapGet("/show/{id}", show).MapGet("/plain", plain)
+            .MapGet("/captured", () => $"{++count}")
+            .Map(Verb.Options, "/options/{id}", (int id) => $"options {id}")
+            .MapGet(handler: (int id) => $"named {id}", path: "/named/{id}")
+            .MapPut("/put/{id}", (int id) => $"put {id}").MapPatch("/patch/{id}", (int id) => $"patch {id}").MapDelete("/delete/{id}", (int id) => $"delete {id}");
+        Routes.MapGet(router, "/static/{id}", (int id) => $"static {id}");
+        await AssertAsync(router, "/state/1", "of an instance 1");
+        _state = "changed";
+        await AssertAsync(router, "/state/1", "changed 1");
+        await AssertAsync(router, "/local/2", "local 2");
+        await AssertAsync(router, "/show/3?name=a", "a 3");
+        await AssertAsync(router, "/plain", "plain");
+        await AssertAsync(router, "/captured", "1");
+        await AssertAsync(router, "/captured", "2");
+        await AssertAsync(router, "/options/4", "options 4", verb: "OPTIONS");
+        await AssertAsync(router, "/named/5", "named 5");
+        await AssertAsync(router, "/put/6", "put 6", verb: "PUT");
+        await AssertAsync(router, "/patch/7", "patch 7", verb: "PATCH");
+        await AssertAsync(router, "/delete/8", "delete 8", verb: "DELETE");
+        await AssertAsync(router, "/static/9", "static 9");
+    }
+
+    [Fact]
+    public async Task A_server_takes_them_as_a_router_does()
+    {
+        await using var app = new HttpServer();
+        app.MapGet("/users/{id}", (int id) => $"user {id}");
+        app.Listen("http://127.0.0.1:0").Start();
+        using var client = new HttpClient();
+        Assert.Equal("user 7", await client.GetStringAsync(new Uri($"http://{app.Addresses[0]}/users/7"), TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>A call that no code was generated for, as one by reflection, says so.</summary>
+    [Fact]
+    public void Without_the_generator_it_is_refused()
+    {
+        System.Reflection.MethodInfo map = typeof(Routes).GetMethods().Single(static m => m.Name == "MapGet" && m.GetParameters()[2].ParameterType == typeof(Delegate)).MakeGenericMethod(typeof(Router));
+        var refused = Assert.Throws<System.Reflection.TargetInvocationException>(() => map.Invoke(null, [new Router(), "/a", () => "a"]));
+        Assert.Contains("'/a'", Assert.IsType<NotSupportedException>(refused.InnerException).Message);
+    }
+}
