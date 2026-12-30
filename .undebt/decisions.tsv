@@ -1,0 +1,4 @@
+id	verdict	rule	file	symbol	by	reason
+BCL-08	keep	BCL-08			assistant	A file that speaks a protocol takes the words of the one class that has them, by name: there is no region
+COM-16	keep	COM-16			assistant	The internals are documented on purpose: what the RFCs ask, and why, is said where it is done
+COM-18	keep	COM-18			assistant	Each is a title between dashes, of one form everywhere: it parts a long file, and numbers nothing
