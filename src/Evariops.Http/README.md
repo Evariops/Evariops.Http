@@ -396,4 +396,4 @@ Browsers come to it once a response over TLS has told them where it is: the firs
 `RunAsync` stops on Ctrl+C or SIGTERM; `StopAsync` does the same on demand. Nothing more is accepted, the connections that wait for a request
 end, and the requests that run are answered. What still runs after `HttpServerOptions.ShutdownTimeout`, 30 seconds by default, is cut.
 
-Requirements: Linux, 6.1 or later for io_uring; .NET 10 or 11; OpenSSL 3.5 for TLS, unless `Evariops.Http.AwsLc` is there and the profile is the web one.
+Requirements: Linux, with the latest long-term kernel (6.18 today; io_uring takes 6.1 at the least); .NET 10 or 11; OpenSSL 3.5 for TLS, unless `Evariops.Http.AwsLc` is there and the profile is the web one.

@@ -1,14 +1,16 @@
 <Project>
 
   <!--
-    dotnet build src/Evariops.Http.AwsLc -t:BuildAwsLc                      for this machine, by its compiler
-    dotnet build src/Evariops.Http.AwsLc -t:BuildAwsLcForAll                for all that a package is for, by zig
+    dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc
 
-    None of it is a part of the build: it takes git and CMake, and a compiler of C, and nobody needs those to build the server. The sources come with what Perl and Go would
-    generate, so that neither is needed.
+    Makes the library for the system that it runs on, as those who make AWS-LC say to (its BUILDING.md), and keeps it once it has passed all their tests. It takes git, CMake, Ninja, Clang, Perl and Go.
+    None of it is a part of the build: nobody needs those to build the server.
 
-    A library that is made on a system asks for the glibc of that system, or a later one. That of a package is for old ones too, back to where .NET itself goes, and for musl and arm64: zig is a
-    compiler that has the headers of them all, wherever it runs.
+    It is made on the system that it is for, by a compiler of that system, and not on another by a compiler that can: the random numbers of AWS-LC begin with the time that some code takes on the processor
+    (jitterentropy), and that code is as good as what a compiler makes of it. What AWS tries is what this does.
+
+    A package has one for each system: Ubuntu 26.04 and Alpine, as the images of .NET's SDK have them, on x64 and on arm64. A library may ask for the glibc of the system that made it: this one asks for less, 2.38, and
+    that is looked at. Clang, for GCC makes some signatures a seventh slower.
   -->
   <PropertyGroup>
     <AwsLcSource>https://github.com/aws/aws-lc</AwsLcSource>
@@ -16,30 +18,26 @@
     <!-- A commit is what it holds: no tag that is moved can change it -->
     <AwsLcCommit>99ba05918ab9a80159d7404f8aefc2c21fb668ed</AwsLcCommit>
     <AwsLcDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '../../artifacts/aws-lc', '$(AwsLcVersion)'))</AwsLcDirectory>
+    <AwsLcLatestGlibc>38</AwsLcLatestGlibc> <!-- 2.38 -->
+    <AwsLcEarliestClang>22</AwsLcEarliestClang>
     <CMake Condition="'$(CMake)' == ''">cmake</CMake>
-    <Zig Condition="'$(Zig)' == ''">zig</Zig>
+    <Clang Condition="'$(Clang)' == ''">clang</Clang>
   </PropertyGroup>
 
   <ItemGroup>
-    <AwsLcSystem Include="linux-x64" System="linux-x64" Triple="x86_64-linux-gnu.2.27" Processor="x86_64" />
-    <AwsLcSystem Include="linux-arm64" System="linux-arm64" Triple="aarch64-linux-gnu.2.27" Processor="aarch64" />
-    <AwsLcSystem Include="linux-musl-x64" System="linux-musl-x64" Triple="x86_64-linux-musl" Processor="x86_64" />
-    <AwsLcSystem Include="linux-musl-arm64" System="linux-musl-arm64" Triple="aarch64-linux-musl" Processor="aarch64" />
+    <AwsLcSystem Include="linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64">
+      <System>%(Identity)</System> <!-- which stays, once an item is of its file -->
+    </AwsLcSystem>
     <!-- In a package, one for each system -->
     <None Include="@(AwsLcSystem->'$(AwsLcDirectory)%(Identity)/libawslc.so')" Pack="true" PackagePath="runtimes/%(System)/native/" Visible="false" />
     <None Include="$(AwsLcDirectory)LICENSE" Pack="true" PackagePath="/AWS-LC-LICENSE" Visible="false" />
   </ItemGroup>
 
-  <!-- Beside a program of this repository, that which was made for this machine alone, which no package takes, or else that of its system -->
+  <!-- Beside a program of this repository, that of its system -->
   <ItemGroup>
-    <AwsLcHere Include="$(AwsLcDirectory)here/libawslc.so" Condition="Exists('$(AwsLcDirectory)here/libawslc.so')" />
-    <AwsLcHere Include="$(AwsLcDirectory)$(NETCoreSdkRuntimeIdentifier)/libawslc.so" Condition="'@(AwsLcHere)' == '' And Exists('$(AwsLcDirectory)$(NETCoreSdkRuntimeIdentifier)/libawslc.so')" />
+    <AwsLcHere Include="$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/libawslc.so" Condition="Exists('$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/libawslc.so')" />
     <None Include="@(AwsLcHere)" Link="libawslc.so" CopyToOutputDirectory="PreserveNewest" Pack="false" Visible="false" />
   </ItemGroup>
-
-  <Target Name="NeedAwsLcForAll" BeforeTargets="GenerateNuspec">
-    <Error Condition="!Exists('$(AwsLcDirectory)%(AwsLcSystem.Identity)/libawslc.so')" Text="A package has AWS-LC for every system, and that of %(AwsLcSystem.Identity) was not made: dotnet build src/Evariops.Http.AwsLc -t:BuildAwsLcForAll" />
-  </Target>
 
   <Target Name="GetAwsLc">
     <PropertyGroup>
@@ -54,28 +52,50 @@
   </Target>
 
   <Target Name="BuildAwsLc" DependsOnTargets="GetAwsLc">
-    <CallTarget Targets="CompileAwsLc" />
-  </Target>
-
-  <Target Name="BuildAwsLcForAll" DependsOnTargets="GetAwsLc">
-    <Exec Command="&quot;$(Zig)&quot; version" StandardOutputImportance="low" />
-    <!-- One flag of a source of random numbers is written in a way that zig does not take. It is the same one, by its usual name -->
-    <Exec Command="git apply &quot;$(MSBuildThisFileDirectory)zig.patch&quot;" WorkingDirectory="$(AwsLcDirectory)source" />
-    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CompileAwsLc" Properties="AwsLcFor=%(AwsLcSystem.Identity);AwsLcTarget=%(AwsLcSystem.Triple);AwsLcProcessor=%(AwsLcSystem.Processor)" />
-  </Target>
-
-  <Target Name="CompileAwsLc">
     <PropertyGroup>
-      <AwsLcFor Condition="'$(AwsLcFor)' == ''">here</AwsLcFor>
-      <Built>$(AwsLcDirectory)build-$(AwsLcFor)</Built>
-      <Options>-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_LIBSSL=OFF -DBUILD_TOOL=OFF -DBUILD_TESTING=OFF -DDISABLE_GO=ON -DDISABLE_PERL=ON -DCMAKE_SHARED_LINKER_FLAGS=-s</Options>
-      <Options Condition="'$(AwsLcTarget)' != ''">$(Options) -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=$(AwsLcProcessor) &quot;-DCMAKE_C_COMPILER=$(Zig);cc;-target;$(AwsLcTarget)&quot; &quot;-DCMAKE_ASM_COMPILER=$(Zig);cc;-target;$(AwsLcTarget)&quot; -DCMAKE_C_FLAGS=-fno-sanitize=undefined</Options>
+      <Built>$(AwsLcDirectory)build-$(NETCoreSdkPortableRuntimeIdentifier)</Built>
+      <Made>$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/libawslc.so</Made>
     </PropertyGroup>
-    <Exec Command="&quot;$(CMake)&quot; -S &quot;$(AwsLcDirectory)source&quot; -B &quot;$(Built)&quot; $(Options)" StandardOutputImportance="low" IgnoreStandardErrorWarningFormat="true" />
-    <Exec Command="&quot;$(CMake)&quot; --build &quot;$(Built)&quot; --target crypto --parallel $([System.Environment]::ProcessorCount)" StandardOutputImportance="low" IgnoreStandardErrorWarningFormat="true" />
+    <RemoveDir Directories="$(Built)" />
+    <Exec Command="&quot;$(CMake)&quot; -G Ninja -S &quot;$(AwsLcDirectory)source&quot; -B &quot;$(Built)&quot; &quot;-DCMAKE_C_COMPILER=$(Clang)&quot; &quot;-DCMAKE_CXX_COMPILER=$(Clang)++&quot; -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_LIBSSL=OFF -DCMAKE_SHARED_LINKER_FLAGS=-s" StandardOutputImportance="low" IgnoreStandardErrorWarningFormat="true" />
+    <!-- Which are of the very file that is kept -->
+    <Exec Command="&quot;$(CMake)&quot; --build &quot;$(Built)&quot; --target run_tests" StandardOutputImportance="low" IgnoreStandardErrorWarningFormat="true" />
     <!-- libcrypto.so is OpenSSL's name too: this one has its own -->
-    <Copy SourceFiles="$(Built)/crypto/libcrypto.so" DestinationFiles="$(AwsLcDirectory)$(AwsLcFor)/libawslc.so" />
-    <Message Importance="high" Text="AWS-LC $(AwsLcVersion) for $(AwsLcFor): $(AwsLcDirectory)$(AwsLcFor)/libawslc.so" />
+    <Copy SourceFiles="$(Built)/crypto/libcrypto.so" DestinationFiles="$(Made)" />
+    <Message Importance="high" Text="AWS-LC $(AwsLcVersion) has passed its tests: $(Made)" />
+  </Target>
+
+  <!-- What a package needs -->
+  <UsingTask TaskName="ReadLibrary" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Library Required="true" />
+      <Glibc ParameterType="System.Int32" Output="true" />
+      <Clang ParameterType="System.Int32" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Globalization" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string text = Encoding.ASCII.GetString(File.ReadAllBytes(Library));
+        // Each function that a library asks for has the version of glibc that brought it, by its name; and compilers sign
+        foreach (Match one in Regex.Matches(text, @"GLIBC_2\.(\d+)"))
+            Glibc = Math.Max(Glibc, int.Parse(one.Groups[1].Value, CultureInfo.InvariantCulture));
+        Match clang = Regex.Match(text, @"clang version (\d+)");
+        Clang = clang.Success ? int.Parse(clang.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="NeedAwsLcForAll" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('$(AwsLcDirectory)%(AwsLcSystem.Identity)/libawslc.so')" Text="A package has AWS-LC for every system, and that of %(AwsLcSystem.Identity) is not there. It is made on such a system: dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc" />
+    <ReadLibrary Library="$(AwsLcDirectory)%(AwsLcSystem.Identity)/libawslc.so">
+      <Output TaskParameter="Glibc" ItemName="AwsLcGlibc" />
+      <Output TaskParameter="Clang" ItemName="AwsLcClang" />
+    </ReadLibrary>
+    <Error Condition="%(AwsLcGlibc.Identity) &gt; $(AwsLcLatestGlibc)" Text="A library of AWS-LC asks for glibc 2.%(AwsLcGlibc.Identity), and that of a package may ask for 2.$(AwsLcLatestGlibc) at the most: some systems that this is for have no later one." />
+    <Error Condition="%(AwsLcClang.Identity) &lt; $(AwsLcEarliestClang)" Text="A library of AWS-LC was made by another compiler than Clang $(AwsLcEarliestClang) or later, which that of a package is made by." />
   </Target>
 
 </Project>

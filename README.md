@@ -158,7 +158,7 @@ don't pass, with the reasons.
 
 ## Before you get attached
 
-- **It runs on Linux only**, for now.
+- **It runs on Linux only**, for now. We target the latest long-term kernel, 6.18 today: older ones may work, but nobody looks after them. Windows is next, and there too, only the latest.
 - **TLS is 1.3 with a post-quantum key exchange, or nothing, unless you ask for less.** That is on purpose, and it has a price: browsers older than Chrome and Edge 131, Firefox 132 or
   Safari 26 are turned away. By Cloudflare's count, that is still over a quarter of browser traffic.
 - **There are two TLS profiles, and a way out.** `Web` is the one for browsers, and needs .NET 11, or .NET 10 with `Evariops.Http.AwsLc`. `Strict`, the default, is post-quantum down to the certificate: it is for

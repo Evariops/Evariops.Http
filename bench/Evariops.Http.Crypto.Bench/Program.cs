@@ -9,7 +9,7 @@ int threads = args.Length > 0 && int.TryParse(args[0], out int asked) ? asked : 
 string only = args.Length > 1 ? args[1] : args.FirstOrDefault(static a => !int.TryParse(a, out _)) ?? "";
 if (!AwsLcCryptography.IsSupported)
 {
-    Console.Error.WriteLine("AWS-LC is not there. To make it, with git, CMake and a C compiler:\n  dotnet build src/Evariops.Http.AwsLc -t:BuildAwsLc");
+    Console.Error.WriteLine("AWS-LC is not there. To make it, as src/Evariops.Http.AwsLc/README.md says:\n  dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc");
     return 1;
 }
 

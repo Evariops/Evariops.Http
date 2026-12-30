@@ -30,7 +30,7 @@ rest that you deploy. `AwsLcCryptography.Version` tells which one runs. It is of
 
 ## What it needs
 
-- Linux on x64 or arm64, with glibc 2.27 or later, or with musl. `AwsLcCryptography.IsSupported` tells whether the library is there for a system; a server that is given it where it is not does not
+- Linux on x64 or arm64, with glibc 2.38 or later (Ubuntu 24.04, Debian 13, RHEL 10, Azure Linux 3), or with musl. `AwsLcCryptography.IsSupported` tells whether the library is there for a system; a server that is given it where it is not does not
   start, and says so.
 - For `TlsProfile.Web` and `TlsProfile.Compatible`, .NET 10 is enough, with any OpenSSL that .NET takes. .NET still reads the certificates by it, and makes the random numbers of the server.
 - For `TlsProfile.Strict`, OpenSSL 3.5: .NET reads certificates of ML-DSA with that one alone.
@@ -40,11 +40,21 @@ rest that you deploy. `AwsLcCryptography.Version` tells which one runs. It is of
 The package has it. From the sources of this repository, it is made once, from those of AWS-LC at the commit that `AwsLc.targets` names. No binary of anybody else is taken:
 
 ```sh
-dotnet build src/Evariops.Http.AwsLc -t:BuildAwsLc        # for this machine: git, CMake and a C compiler
-dotnet build src/Evariops.Http.AwsLc -t:BuildAwsLcForAll  # for a package: git, CMake and zig, a C compiler for every system
+dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc
 ```
 
-`-p:CMake=` and `-p:Zig=` say where these are when they are not on the path. What a machine makes for itself needs its glibc, or a later one: a package is of the second command.
+It is made [as AWS says to](https://github.com/aws/aws-lc/blob/main/BUILDING.md): by git, CMake, Ninja, Clang, Perl and Go, on the system that it is for. All the tests of AWS run on it, and one that
+does not pass them is not kept. `-p:CMake=` and `-p:Clang=` say where these are when they are not on the path.
+
+A library needs the glibc of the system that made it, or a later one. For your machine, that is all there is to know. A package has four, each made on its own system, as the images of .NET's SDK have them: Ubuntu 26.04 for
+glibc, and Alpine for musl, both on x64 and on arm64. All are made by Clang 22 or later: with GCC, some signatures take a seventh longer. Bring them together in `artifacts/aws-lc`; `dotnet pack` says which one is
+missing, asks for a later glibc, or was made by another compiler.
+
+```sh
+apt-get install git cmake ninja-build clang-22 libstdc++-15-dev golang perl   # Ubuntu 26.04, with -p:Clang=/usr/lib/llvm-22/bin/clang
+apk add git cmake ninja clang22 build-base linux-headers go perl              # Alpine 3.24, with -p:Clang=/usr/lib/llvm22/bin/clang
+```
+
 Its tests are skipped where the library was not made. `EVARIOPS_CRYPTOGRAPHY=aws-lc` has all tests of the repository run by it.
 
 AWS-LC has [its own license](https://github.com/aws/aws-lc/blob/main/LICENSE), which comes with the package.

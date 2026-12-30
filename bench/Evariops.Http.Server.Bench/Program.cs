@@ -15,7 +15,7 @@ if (args is ["load", var what, .. var servers])
     return Load.Run(what, servers);
 if (!AwsLcCryptography.IsSupported)
 {
-    Console.Error.WriteLine("AWS-LC is not there. To make it, with git, CMake and a C compiler:\n  dotnet build src/Evariops.Http.AwsLc -t:BuildAwsLc");
+    Console.Error.WriteLine("AWS-LC is not there. To make it, as src/Evariops.Http.AwsLc/README.md says:\n  dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc");
     return 1;
 }
 

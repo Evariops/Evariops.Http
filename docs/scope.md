@@ -13,6 +13,7 @@ server slower than it was is not taken.
   language or another repository.
 - **Only what an application or a host needs is public**, and each change to it is declared (`PublicAPI.Unshipped.txt`).
 - **What is hot allocates nothing per request**, and works on UTF-8 bytes.
+- **It is for the systems of today**: Linux with the latest kernel that has long-term support (6.18, in December 2026), and the latest Windows, which is still to come. An older one may do, and nothing is done for it.
 
 ## What it covers
 
@@ -49,7 +50,7 @@ server slower than it was is not taken.
 - Running ASP.NET Core applications (`IServer`, `HttpContext`, middleware).
 - Being a proxy, a gateway or an HTTP client.
 - Authentication, sessions and templates: an application brings its own.
-- Systems other than Linux, for now.
+- Systems other than Linux, for now: Windows is the next.
 
 ## What production needs, and is missing
 

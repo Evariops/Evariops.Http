@@ -1,7 +1,7 @@
 # Benchmarks
 
 Both are about the cryptography of the server: what it has by .NET, which on Linux is the system's OpenSSL, against [AWS-LC](../src/Evariops.Http.AwsLc/README.md). That library has to be there, and is
-made once: `dotnet build src/Evariops.Http.AwsLc -t:BuildAwsLc`.
+made once: `dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc`.
 
 ## Call by call
 
