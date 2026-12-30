@@ -63,11 +63,11 @@ public static class StaticFiles
         if (takesBrotli)
         {
             Brotli.CopyTo(path[name.Length..]);
-            if (TryRespond(exchange, cache, keeping, path, TypeOf(name), isVariant: true, mayWait, out ValueTask compressed))
+            if (TryRespond(exchange, cache, keeping, path, FileTypes.Of(name), isVariant: true, mayWait, out ValueTask compressed))
                 return compressed;
         }
 
-        if (!TryRespond(exchange, cache, keeping, name, TypeOf(name), isVariant: false, mayWait, out ValueTask sent))
+        if (!TryRespond(exchange, cache, keeping, name, FileTypes.Of(name), isVariant: false, mayWait, out ValueTask sent))
             exchange.Respond(404);
         return sent;
     }
@@ -307,21 +307,5 @@ public static class StaticFiles
                 return true;
             name = name[(end + 1)..];
         }
-    }
-
-    private static ReadOnlySpan<byte> TypeOf(ReadOnlySpan<byte> path)
-    {
-        ReadOnlySpan<byte> extension = path[(path.LastIndexOf((byte)'.') + 1)..];
-        return extension.SequenceEqual("css"u8) ? "text/css"u8
-            : extension.SequenceEqual("js"u8) ? "text/javascript"u8
-            : extension.SequenceEqual("html"u8) ? "text/html; charset=utf-8"u8
-            : extension.SequenceEqual("json"u8) ? "application/json"u8
-            : extension.SequenceEqual("svg"u8) ? "image/svg+xml"u8
-            : extension.SequenceEqual("webp"u8) ? "image/webp"u8
-            : extension.SequenceEqual("woff2"u8) ? "font/woff2"u8
-            : extension.SequenceEqual("png"u8) ? "image/png"u8
-            : extension.SequenceEqual("jpg"u8) ? "image/jpeg"u8
-            : extension.SequenceEqual("txt"u8) ? "text/plain"u8
-            : "application/octet-stream"u8;
     }
 }
