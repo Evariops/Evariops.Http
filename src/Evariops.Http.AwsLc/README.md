@@ -1,6 +1,6 @@
 # Evariops.Http.AwsLc
 
-The cryptography of [AWS-LC](https://github.com/aws/aws-lc) for the TLS of [Evariops.Http](https://github.com/Evariops/Evariops.Http), in the place of the system's OpenSSL:
+The cryptography of [AWS-LC](https://github.com/aws/aws-lc) for the TLS of [Evariops.Http](https://github.com/Evariops/Evariops.Http), in the place of the system's own, OpenSSL on Linux and CNG on Windows:
 
 ```csharp
 using Evariops.Http.Tls;
@@ -30,10 +30,11 @@ rest that you deploy. `AwsLcCryptography.Version` tells which one runs. It is of
 
 ## What it needs
 
-- Linux on x64 or arm64, with glibc 2.38 or later (Ubuntu 24.04, Debian 13, RHEL 10, Azure Linux 3), or with musl. `AwsLcCryptography.IsSupported` tells whether the library is there for a system; a server that is given it where it is not does not
+- Linux on x64 or arm64, with glibc 2.38 or later (Ubuntu 24.04, Debian 13, RHEL 10, Azure Linux 3), or with musl; or Windows 11 24H2 or Server 2025, on x64 or arm64, where nothing else has to be installed.
+  `AwsLcCryptography.IsSupported` tells whether the library is there for a system; a server that is given it where it is not does not
   start, and says so.
 - For `TlsProfile.Web` and `TlsProfile.Compatible`, .NET 10 is enough, with any OpenSSL that .NET takes. .NET still reads the certificates by it, and makes the random numbers of the server.
-- For `TlsProfile.Strict`, OpenSSL 3.5: .NET reads certificates of ML-DSA with that one alone.
+- For `TlsProfile.Strict`, OpenSSL 3.5 on Linux, or an up-to-date Windows: .NET reads certificates of ML-DSA with these alone.
 
 ## Making the library
 
@@ -46,14 +47,16 @@ dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc
 It is made [as AWS says to](https://github.com/aws/aws-lc/blob/main/BUILDING.md): by git, CMake, Ninja, Clang, Perl and Go, on the system that it is for. All the tests of AWS run on it, and one that
 does not pass them is not kept. `-p:CMake=` and `-p:Clang=` say where these are when they are not on the path.
 
-A library needs the glibc of the system that made it, or a later one. For your machine, that is all there is to know. A package has four, each made on its own system, as the images of .NET's SDK have them: Ubuntu 26.04 for
-glibc, and Alpine for musl, both on x64 and on arm64. All are made by Clang 22 or later: with GCC, some signatures take a seventh longer. Bring them together in `artifacts/aws-lc`; `dotnet pack` says which one is
-missing, asks for a later glibc, or was made by another compiler.
+A library of Linux needs the glibc of the system that made it, or a later one. For your machine, that is all there is to know. A package has six, each made on its own system: Ubuntu 26.04 for glibc and Alpine for musl, as the images
+of .NET's SDK have them, and Windows, all on x64 and on arm64. Those of Linux are made by Clang 22 or later: with GCC, some signatures take a seventh longer. Those of Windows are made by the `clang-cl` of Visual Studio. Bring them together in `artifacts/aws-lc`; `dotnet pack` says which one is
+missing, asks for a later glibc, was made by another compiler, or needs the C++ runtime of Microsoft, which not everybody has.
 
 ```sh
 apt-get install git cmake ninja-build clang-22 libstdc++-15-dev golang perl   # Ubuntu 26.04, with -p:Clang=/usr/lib/llvm-22/bin/clang
 apk add git cmake ninja clang22 build-base linux-headers go perl              # Alpine 3.24, with -p:Clang=/usr/lib/llvm22/bin/clang
 ```
+
+On Windows, it takes the same tools, NASM on x64, and Visual Studio 2026 with its C++ and its Clang. Run it in a developer prompt of the processor that it is for, x64 or arm64. No library was made there yet.
 
 Its tests are skipped where the library was not made. `EVARIOPS_CRYPTOGRAPHY=aws-lc` has all tests of the repository run by it.
 

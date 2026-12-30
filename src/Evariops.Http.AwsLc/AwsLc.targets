@@ -4,13 +4,16 @@
     dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc
 
     Makes the library for the system that it runs on, as those who make AWS-LC say to (its BUILDING.md), and keeps it once it has passed all their tests. It takes git, CMake, Ninja, Clang, Perl and Go.
-    None of it is a part of the build: nobody needs those to build the server.
+    None of it is a part of the build: nobody needs those to build the server. On Windows it runs where the compiler is, a developer prompt of Visual Studio, and takes NASM too on x64.
 
     It is made on the system that it is for, by a compiler of that system, and not on another by a compiler that can: the random numbers of AWS-LC begin with the time that some code takes on the processor
     (jitterentropy), and that code is as good as what a compiler makes of it. What AWS tries is what this does.
 
-    A package has one for each system: Ubuntu 26.04 and Alpine, as the images of .NET's SDK have them, on x64 and on arm64. A library may ask for the glibc of the system that made it: this one asks for less, 2.38, and
-    that is looked at. Clang, for GCC makes some signatures a seventh slower.
+    A package has one for each system: Ubuntu 26.04 and Alpine, as the images of .NET's SDK have them, and Windows, each on x64 and on arm64. A library may ask for the glibc of the system that made it: this one asks for
+    less, 2.38, and that is looked at. Clang, for GCC makes some signatures a seventh slower.
+
+    On Windows that is clang-cl, which AWS tries on both processors. Of the C library of Microsoft, the part that Windows has stays there (ucrt), and the part that it lacks, which each user would have to install, comes within
+    (vcruntime): .NET itself is made that way.
   -->
   <PropertyGroup>
     <AwsLcSource>https://github.com/aws/aws-lc</AwsLcSource>
@@ -21,22 +24,33 @@
     <AwsLcLatestGlibc>38</AwsLcLatestGlibc> <!-- 2.38 -->
     <AwsLcEarliestClang>22</AwsLcEarliestClang>
     <CMake Condition="'$(CMake)' == ''">cmake</CMake>
+    <AwsLcIsWindows>$([MSBuild]::IsOSPlatform('Windows'))</AwsLcIsWindows>
+    <Clang Condition="'$(Clang)' == '' and '$(AwsLcIsWindows)' == 'true'">clang-cl</Clang>
     <Clang Condition="'$(Clang)' == ''">clang</Clang>
+    <!-- libcrypto is OpenSSL's name too: this one has its own -->
+    <AwsLcLibrary>libawslc.so</AwsLcLibrary>
+    <AwsLcLibrary Condition="'$(AwsLcIsWindows)' == 'true'">awslc.dll</AwsLcLibrary>
   </PropertyGroup>
 
   <ItemGroup>
     <AwsLcSystem Include="linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64">
+      <Library>libawslc.so</Library>
+    </AwsLcSystem>
+    <AwsLcSystem Include="win-x64;win-arm64">
+      <Library>awslc.dll</Library>
+    </AwsLcSystem>
+    <AwsLcSystem Update="@(AwsLcSystem)">
       <System>%(Identity)</System> <!-- which stays, once an item is of its file -->
     </AwsLcSystem>
     <!-- In a package, one for each system -->
-    <None Include="@(AwsLcSystem->'$(AwsLcDirectory)%(Identity)/libawslc.so')" Pack="true" PackagePath="runtimes/%(System)/native/" Visible="false" />
+    <None Include="@(AwsLcSystem->'$(AwsLcDirectory)%(Identity)/%(Library)')" Pack="true" PackagePath="runtimes/%(System)/native/" Visible="false" />
     <None Include="$(AwsLcDirectory)LICENSE" Pack="true" PackagePath="/AWS-LC-LICENSE" Visible="false" />
   </ItemGroup>
 
   <!-- Beside a program of this repository, that of its system -->
   <ItemGroup>
-    <AwsLcHere Include="$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/libawslc.so" Condition="Exists('$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/libawslc.so')" />
-    <None Include="@(AwsLcHere)" Link="libawslc.so" CopyToOutputDirectory="PreserveNewest" Pack="false" Visible="false" />
+    <AwsLcHere Include="$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/$(AwsLcLibrary)" Condition="Exists('$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/$(AwsLcLibrary)')" />
+    <None Include="@(AwsLcHere)" Link="$(AwsLcLibrary)" CopyToOutputDirectory="PreserveNewest" Pack="false" Visible="false" />
   </ItemGroup>
 
   <Target Name="GetAwsLc">
@@ -54,14 +68,22 @@
   <Target Name="BuildAwsLc" DependsOnTargets="GetAwsLc">
     <PropertyGroup>
       <Built>$(AwsLcDirectory)build-$(NETCoreSdkPortableRuntimeIdentifier)</Built>
-      <Made>$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/libawslc.so</Made>
+      <Made>$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/$(AwsLcLibrary)</Made>
+      <Library>$(Built)/crypto/libcrypto.so</Library>
+      <Compilers>&quot;-DCMAKE_C_COMPILER=$(Clang)&quot; &quot;-DCMAKE_CXX_COMPILER=$(Clang)++&quot; -DCMAKE_SHARED_LINKER_FLAGS=-s</Compilers>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(AwsLcIsWindows)' == 'true'">
+      <Library>$(Built)/crypto/crypto.dll</Library>
+      <Runtime>/NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib</Runtime>
+      <Compilers>&quot;-DCMAKE_C_COMPILER=$(Clang)&quot; &quot;-DCMAKE_CXX_COMPILER=$(Clang)&quot; -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded &quot;-DCMAKE_SHARED_LINKER_FLAGS=$(Runtime)&quot; &quot;-DCMAKE_EXE_LINKER_FLAGS=$(Runtime)&quot;</Compilers>
+      <!-- Windows looks for a library beside the program and on the path: the tests are in other directories -->
+      <WithLibrary>set &quot;PATH=$(Built)\crypto;$(Built);%PATH%&quot; &amp;&amp; </WithLibrary>
     </PropertyGroup>
     <RemoveDir Directories="$(Built)" />
-    <Exec Command="&quot;$(CMake)&quot; -G Ninja -S &quot;$(AwsLcDirectory)source&quot; -B &quot;$(Built)&quot; &quot;-DCMAKE_C_COMPILER=$(Clang)&quot; &quot;-DCMAKE_CXX_COMPILER=$(Clang)++&quot; -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_LIBSSL=OFF -DCMAKE_SHARED_LINKER_FLAGS=-s" StandardOutputImportance="low" IgnoreStandardErrorWarningFormat="true" />
+    <Exec Command="&quot;$(CMake)&quot; -G Ninja -S &quot;$(AwsLcDirectory)source&quot; -B &quot;$(Built)&quot; $(Compilers) -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_LIBSSL=OFF" StandardOutputImportance="low" IgnoreStandardErrorWarningFormat="true" />
     <!-- Which are of the very file that is kept -->
-    <Exec Command="&quot;$(CMake)&quot; --build &quot;$(Built)&quot; --target run_tests" StandardOutputImportance="low" IgnoreStandardErrorWarningFormat="true" />
-    <!-- libcrypto.so is OpenSSL's name too: this one has its own -->
-    <Copy SourceFiles="$(Built)/crypto/libcrypto.so" DestinationFiles="$(Made)" />
+    <Exec Command="$(WithLibrary)&quot;$(CMake)&quot; --build &quot;$(Built)&quot; --target run_tests" StandardOutputImportance="low" IgnoreStandardErrorWarningFormat="true" />
+    <Copy SourceFiles="$(Library)" DestinationFiles="$(Made)" />
     <Message Importance="high" Text="AWS-LC $(AwsLcVersion) has passed its tests: $(Made)" />
   </Target>
 
@@ -71,6 +93,7 @@
       <Library Required="true" />
       <Glibc ParameterType="System.Int32" Output="true" />
       <Clang ParameterType="System.Int32" Output="true" />
+      <NeedsRuntime ParameterType="System.Boolean" Output="true" />
     </ParameterGroup>
     <Task>
       <Using Namespace="System.Globalization" />
@@ -84,18 +107,24 @@
             Glibc = Math.Max(Glibc, int.Parse(one.Groups[1].Value, CultureInfo.InvariantCulture));
         Match clang = Regex.Match(text, @"clang version (\d+)");
         Clang = clang.Success ? int.Parse(clang.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
+        // And a library of Windows names those that it needs
+        NeedsRuntime = text.IndexOf("vcruntime", StringComparison.OrdinalIgnoreCase) >= 0;
       ]]></Code>
     </Task>
   </UsingTask>
 
   <Target Name="NeedAwsLcForAll" BeforeTargets="GenerateNuspec">
-    <Error Condition="!Exists('$(AwsLcDirectory)%(AwsLcSystem.Identity)/libawslc.so')" Text="A package has AWS-LC for every system, and that of %(AwsLcSystem.Identity) is not there. It is made on such a system: dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc" />
-    <ReadLibrary Library="$(AwsLcDirectory)%(AwsLcSystem.Identity)/libawslc.so">
+    <Error Condition="!Exists('$(AwsLcDirectory)%(AwsLcSystem.Identity)/%(AwsLcSystem.Library)')" Text="A package has AWS-LC for every system, and that of %(AwsLcSystem.Identity) is not there. It is made on such a system: dotnet msbuild src/Evariops.Http.AwsLc -t:BuildAwsLc" />
+    <ReadLibrary Library="$(AwsLcDirectory)%(AwsLcSystem.Identity)/%(AwsLcSystem.Library)" Condition="'%(AwsLcSystem.Library)' == 'libawslc.so'">
       <Output TaskParameter="Glibc" ItemName="AwsLcGlibc" />
       <Output TaskParameter="Clang" ItemName="AwsLcClang" />
     </ReadLibrary>
+    <ReadLibrary Library="$(AwsLcDirectory)%(AwsLcSystem.Identity)/%(AwsLcSystem.Library)" Condition="'%(AwsLcSystem.Library)' == 'awslc.dll'">
+      <Output TaskParameter="NeedsRuntime" ItemName="AwsLcNeedsRuntime" />
+    </ReadLibrary>
     <Error Condition="%(AwsLcGlibc.Identity) &gt; $(AwsLcLatestGlibc)" Text="A library of AWS-LC asks for glibc 2.%(AwsLcGlibc.Identity), and that of a package may ask for 2.$(AwsLcLatestGlibc) at the most: some systems that this is for have no later one." />
     <Error Condition="%(AwsLcClang.Identity) &lt; $(AwsLcEarliestClang)" Text="A library of AWS-LC was made by another compiler than Clang $(AwsLcEarliestClang) or later, which that of a package is made by." />
+    <Error Condition="'%(AwsLcNeedsRuntime.Identity)' == 'true'" Text="A library of AWS-LC for Windows needs the C++ runtime of Microsoft, which those who take the package may not have." />
   </Target>
 
 </Project>
