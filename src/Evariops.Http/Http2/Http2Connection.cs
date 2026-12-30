@@ -517,7 +517,18 @@ internal sealed class Http2Connection
 
         _blockStream = id;
         _blockEndsStream = ends;
-        (_block ??= new PooledBuffer()).Write(payload);
+        _block ??= new PooledBuffer();
+        WriteBlock(payload);
+    }
+
+    /// <summary>Headers that come in several frames: until the last, they are kept.</summary>
+    private void WriteBlock(ReadOnlySpan<byte> payload)
+    {
+        _block!.Write(payload);
+        if (_block.Length > MostBlock)
+            throw new Http2Exception(Http2Error.EnhanceYourCalm, "The headers are too large.");
+        if (!Counts(0))
+            throw new Http2Exception(Http2Error.EnhanceYourCalm, "There is no memory left for headers that do not come whole.");
     }
 
     private static ReadOnlySpan<byte> WithoutPadding(byte flags, ReadOnlySpan<byte> payload)
@@ -534,14 +545,13 @@ internal sealed class Http2Connection
     {
         Check(_blockStream != 0 && id != 0, Http2Error.Protocol);
         Noise(payload.IsEmpty ? NoiseOfReset : 1); // of a byte each, they would cost the client little and this one much
-        _block!.Write(payload);
-        if (_block.Length > MostBlock)
-            throw new Http2Exception(Http2Error.EnhanceYourCalm, "The headers are too large.");
+        WriteBlock(payload);
         if ((flags & EndHeaders) == 0)
             return;
         _blockStream = 0;
-        TakeBlock(id, _blockEndsStream, _block.Written);
+        TakeBlock(id, _blockEndsStream, _block!.Written);
         _block.Release();
+        Counts(0);
     }
 
     private void TakeBlock(int id, bool ends, ReadOnlySpan<byte> block)
@@ -642,7 +652,7 @@ internal sealed class Http2Connection
     private bool _isShareOver;
 
     /// <summary>What there is now, and so many bytes more. False: there is no room for those.</summary>
-    private bool Counts(long more) => _isShareOver || _share.TryHold(_held + _came + _leaving + _costs + more);
+    private bool Counts(long more) => _isShareOver || _share.TryHold(_held + _came + _leaving + _costs + (_block?.Length ?? 0) + more);
 
     private void Refuse(Http2Stream stream, Http2Error error)
     {
@@ -1062,7 +1072,7 @@ internal sealed class Http2Connection
         {
             _isFlushing = true;
             _flushes++;
-            _leaving = length;
+            _leaving = length + HeldShare.OfKernel;
             if (!Counts(0))
                 _watch.Abort("There is no memory left for what its client does not take.");
             _ = Follow(flushing);

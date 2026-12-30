@@ -114,9 +114,12 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         return;
                 }
 
+                long begun = _buffer.Length; // of a head that has not come whole
                 input.AdvanceTo(_buffer.Start, _buffer.End);
                 if (_unflushed && !await Flush().ConfigureAwait(false))
                     return;
+                if (!_share.TryHold(begun))
+                    RequestException.Throw(503, "There is no memory left for a head that does not come whole.");
                 if (_inputEnded || watch.IsStopping)
                     return;
             }
@@ -804,7 +807,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         const int Small = 64 * 1024;
         if (bytes <= Small)
             return true;
-        return _share.TryHold((_body?.Length ?? 0) + _copied + bytes) && (_isCounted = true);
+        return _share.TryHold((_body?.Length ?? 0) + _copied + bytes + HeldShare.OfKernel) && (_isCounted = true); // so much is there to be counted if it waits
     }
 
     private void WriteLarge(ReadOnlySpan<byte> bytes)
@@ -904,7 +907,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied)
     {
         watch.Waits(ConnectionWatch.For.Room);
-        if (!_isCounted && !_share.TryHold((_body?.Length ?? 0) + copied))
+        if (!_share.TryHold((_body?.Length ?? 0) + copied + HeldShare.OfKernel))
             watch.Abort("There is no memory left for what its client does not take.");
         FlushResult flushed = await flushing.ConfigureAwait(false);
         Uncount();

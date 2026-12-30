@@ -42,6 +42,12 @@ internal struct HeldShare
     /// <summary>What anyone may hold.</summary>
     public const int Own = 16 * 1024;
 
+    /// <summary>
+    /// What a connection counts for, with what waits, once its client does not read. The kernel holds what it took of the response, and what the client sends meanwhile: twice this at the most, and seldom that.
+    /// It is not ours, but a container pays for it all the same.
+    /// </summary>
+    public const int OfKernel = 128 * 1024;
+
     private const int Step = 64 * 1024, SmallStep = 16 * 1024;
 
     private long _counted;

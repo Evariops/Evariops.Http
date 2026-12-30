@@ -259,7 +259,7 @@ public abstract class HttpServerTests
     /// <summary>A process that has little memory has few connections, unless it is told otherwise.</summary>
     [Fact]
     public void The_connections_have_a_bound_by_the_memory_that_there_is() =>
-        Assert.InRange(new HttpServerOptions().MaxConnections, 1024, Math.Max(1024, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (128 * 1024)));
+        Assert.Equal(Math.Max(1024, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (512 * 1024)), new HttpServerOptions().MaxConnections);
 
     [Fact]
     public async Task A_client_that_resets_its_connection_is_no_failure()

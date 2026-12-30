@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.IO.Pipelines;
 using System.Net.Sockets;
 
@@ -11,11 +10,10 @@ namespace Evariops.Http.Hosting;
 /// </summary>
 internal sealed class SocketConnection : ByteConnection, IDuplexPipe
 {
-    private const int MostReceived = 256 * 1024; // and not read yet
     private const int MostToSend = 64 * 1024;
     private const int LeastRoom = 2048;          // to receive into
 
-    private static readonly PipeOptions s_received = Bounded(MostReceived), s_sent = Bounded(MostToSend);
+    private static readonly PipeOptions s_received = Bounded(SocketListener.MostUnread), s_sent = Bounded(MostToSend);
 
     private static PipeOptions Bounded(int most) =>
         new(readerScheduler: PipeScheduler.Inline, writerScheduler: PipeScheduler.Inline, pauseWriterThreshold: most, resumeWriterThreshold: most / 2, useSynchronizationContext: false);
@@ -23,6 +21,13 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
     private readonly Socket _socket;
     private readonly Pipe _received, _sent = new(s_sent);
     private Task _receiving = Task.CompletedTask, _sending = Task.CompletedTask;
+
+    // Who may write what comes: whoever receives it, but for the time that it waits for the client and has no memory in its hands
+    private const int IsReceiving = 0, IsWaiting = 1, IsOver = 2;
+    private int _writer;
+
+    /// <summary>Where all connections put what nobody will read.</summary>
+    private static readonly byte[] s_dropped = GC.AllocateUninitializedArray<byte>(64 * 1024, pinned: true);
 
     private SocketConnection(Socket socket, Pipe received, CancellationToken stopping)
         : base(received.Reader, stopping)
@@ -65,7 +70,12 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
             while (true)
             {
                 // A connection that waits for its client holds no memory for what will come
-                if (await operation.ReceiveAsync(_socket, Memory<byte>.Empty).ConfigureAwait(false) != SocketError.Success)
+                if (Interlocked.CompareExchange(ref _writer, IsWaiting, IsReceiving) != IsReceiving)
+                    break;
+                SocketError error = await operation.ReceiveAsync(_socket, Memory<byte>.Empty).ConfigureAwait(false);
+                if (Interlocked.CompareExchange(ref _writer, IsReceiving, IsWaiting) != IsWaiting)
+                    break;
+                if (error != SocketError.Success)
                     return;
                 if (await operation.ReceiveAsync(_socket, writer.GetMemory(LeastRoom)).ConfigureAwait(false) != SocketError.Success || operation.BytesTransferred == 0)
                     return;
@@ -76,12 +86,9 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
 
             // Nobody reads any more: what still comes is dropped, until the client ends its side or the socket is closed
             await writer.CompleteAsync().ConfigureAwait(false);
-            byte[] dropped = ArrayPool<byte>.Shared.Rent(16 * 1024);
-            while (await operation.ReceiveAsync(_socket, dropped).ConfigureAwait(false) == SocketError.Success && operation.BytesTransferred > 0)
+            while (await operation.ReceiveAsync(_socket, s_dropped).ConfigureAwait(false) == SocketError.Success && operation.BytesTransferred > 0)
             {
             }
-
-            ArrayPool<byte>.Shared.Return(dropped);
         }
         catch (ObjectDisposedException)
         {
@@ -125,6 +132,8 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
     {
         Enter(Phase.Ending);
         await _received.Reader.CompleteAsync().ConfigureAwait(false);
+        if (Interlocked.Exchange(ref _writer, IsOver) == IsWaiting)
+            await _received.Writer.CompleteAsync().ConfigureAwait(false); // the pipe keeps what came for as long as it has a writer: a client that says no more would have it kept
         await _sent.Writer.CompleteAsync().ConfigureAwait(false);
         await _sending.ConfigureAwait(false);
         if (ClientStillSends)

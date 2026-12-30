@@ -42,6 +42,11 @@ public sealed class SharedMemory : IDisposable
             ArrayPool<byte>.Shared.Return(large);
             return default;
         })
+        .Map(Verb.Get, "/smaller", static exchange =>
+        {
+            exchange.Respond("application/octet-stream"u8, new byte[100_000]);
+            return default;
+        })
         .Map(Verb.Get, "/large-piece", static async exchange =>
         {
             exchange.Start("application/octet-stream"u8, Megabyte);
@@ -193,6 +198,27 @@ public sealed class SharedMemory : IDisposable
             Assert.Equal(0, Held);
         }
 
+        await connection.LeaveAsync();
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>The kernel holds something too, on both sides, of a connection that goes nowhere: it is counted for as long as that lasts, with the response.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_the_kernel_holds_for_a_client_that_does_not_read(bool isHttp2)
+    {
+        const int Length = 100_000, OfKernel = 128 * 1024;
+        var connection = new EngineConnection(s_router, isHttp2);
+        await connection.SendAsync(isHttp2
+            ? [.. Preface, .. Frame(Settings, 0, 0, [0, 4, 0, 16, 0, 0]), .. Frame(WindowUpdate, 0, 0, [0, 16, 0, 0]), .. Get(1, "/smaller")]
+            : "GET /smaller HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray());
+        Assert.InRange(Held, Length + OfKernel, 2 * (Length + OfKernel));
+        while (connection.TakeAnswer().Length > 0)
+        {
+        }
+
+        Assert.Equal(0, Held);
         await connection.LeaveAsync();
         await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
     }

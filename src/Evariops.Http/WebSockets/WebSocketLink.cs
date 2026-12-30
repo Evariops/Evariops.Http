@@ -429,7 +429,7 @@ public sealed class WebSocketLink : IDisposable
             if (waits)
             {
                 _watch?.Waits(ConnectionWatch.For.Room);
-                if (!_share.TryHold(Kept + left + unsent))
+                if (!_share.TryHold(Kept + left + unsent + HeldShare.OfKernel))
                     _watch?.Abort("There is no memory left for what its client does not take.");
             }
 

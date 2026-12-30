@@ -39,7 +39,7 @@ What clients leave with the server, as bodies that do not come whole and respons
 a request whose body has no room gets a 503, and so does one whose large response would have to wait, whatever its handler gave. A response that has begun is cut: `WriteAsync` throws an
 `IOException`, as it does for any client that is gone.
 
-`HttpServerOptions.MaxConnections` follows that memory too: one connection for each 256 KB, and 1024 at the least. Tell it another number if your clients are many and say little.
+`HttpServerOptions.MaxConnections` follows that memory too: one connection for each 512 KB, and 1024 at the least. Tell it another number if your clients are many and say little.
 
 ## TLS
 

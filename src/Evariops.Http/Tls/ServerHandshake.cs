@@ -29,6 +29,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
 
     private ServerIdentity? _identity;  // that of the profile that the first hello is of
     private readonly PooledBuffer _in = new(), _out = new();
+    private HeldShare _share;           // of a message that has not come whole
     private KeySchedule? _keys;
     private byte[]? _start;             // of the first hello, once the client was asked for another
     private int _resumed = -1;          // which of the sessions of the client goes on, if one does
@@ -83,7 +84,12 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         if (length > MostHello)
             throw new TlsException(TlsAlert.IllegalParameter, "A message is too long.");
         if (came.Length < Header + length)
+        {
+            if (!_share.TryHold(came.Length))
+                throw new TlsException(TlsAlert.InternalError, "There is no memory left for a message that does not come whole.");
             return;
+        }
+
         if (came.Length > Header + length)
             throw Unexpected(); // each of its messages waits for the server's, and most are the last under their keys (RFC 9846, 5.1)
         if (level == TlsLevel.Hello)
@@ -91,6 +97,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         else
             TakeFinished(came);
         _in.Release();
+        _share.TryHold(0);
     }
 
     private static TlsException Unexpected() => new(TlsAlert.UnexpectedMessage, "A message is not in its place.");
@@ -423,6 +430,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         _keys?.Dispose();
         CryptographicOperations.ZeroMemory(_finished);
         _in.Release();
+        _share.TryHold(0);
         _out.Release();
     }
 }

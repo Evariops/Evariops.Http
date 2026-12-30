@@ -13,6 +13,9 @@ internal sealed class SocketListener : ServerListener
     /// </summary>
     public const int MostUnsent = 128 * 1024;
 
+    /// <summary>What came of a connection and was not looked at yet, past which no more is received: the kernel has as much for it, then its client waits.</summary>
+    public const int MostUnread = 64 * 1024;
+
     private static readonly TimeSpan s_afterRefusal = TimeSpan.FromMilliseconds(100);
 
     private readonly Socket _socket;

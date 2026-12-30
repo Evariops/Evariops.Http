@@ -25,6 +25,7 @@ public abstract class Crowds : IAsyncLifetime
     private readonly ConcurrentQueue<Exception> _failures = new();
     private readonly HttpServer _server;
     private readonly long _held = HeldBytes.Now;
+    private volatile TaskCompletionSource _all = new();
 
     protected Crowds(HttpTransport transport)
     {
@@ -53,6 +54,11 @@ public abstract class Crowds : IAsyncLifetime
                     await exchange.WriteAsync(new ReadOnlySequence<byte>(new byte[10_000]));
                     await Task.Yield();
                 }
+            })
+            .Map(Verb.Post, "/unread", async exchange =>
+            {
+                await _all.Task;
+                exchange.Respond("text/plain"u8, "enough"u8);
             })
             .Map(Verb.Post, "/length", static async exchange =>
             {
@@ -115,6 +121,49 @@ public abstract class Crowds : IAsyncLifetime
             for (int i = Interlocked.Increment(ref next); i < count; i = Interlocked.Increment(ref next))
                 await client(i);
         })).WaitAsync(s_guard, Cancelled);
+    }
+
+    /// <summary>
+    /// A client has a few seconds to read its last response, while it still sends. What it sent before is nothing to anyone by then: others that come meanwhile are served in the same memory.
+    /// </summary>
+    [Fact]
+    public async Task What_was_sent_and_not_read_is_forgotten_with_the_last_response()
+    {
+        const int Clients = 256, Sent = 50_000; // each less than what makes the server receive no more
+        byte[] request = [.. "POST /unread HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 1000000\r\n\r\n"u8, .. new byte[Sent]], answer = new byte[4096];
+        var clients = new List<Socket>();
+        try
+        {
+            long before = GC.GetTotalMemory(forceFullCollection: true);
+            long[] held = new long[3];
+            for (int crowd = 0; crowd < held.Length; crowd++)
+            {
+                _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                for (int i = 0; i < Clients; i++)
+                {
+                    Socket client = await ConnectAsync();
+                    clients.Add(client);
+                    for (int at = 0; at < request.Length;)
+                        at += await client.SendAsync(request.AsMemory(at), Cancelled).AsTask().WaitAsync(s_guard, Cancelled);
+                }
+
+                await Task.Delay(100, Cancelled); // the server has received it all
+                held[crowd] = GC.GetTotalMemory(forceFullCollection: true) - before;
+                _all.SetResult();
+                foreach (Socket client in clients[^Clients..])
+                    Assert.True(await client.ReceiveAsync(answer, Cancelled).AsTask().WaitAsync(s_guard, Cancelled) > 0);
+            }
+
+            Assert.Equal(Clients * held.Length, _server.ConnectionCount); // they are all waited for
+            Assert.True(held[^1] - held[0] < Clients * Sent, $"{string.Join(", ", held.Select(static h => $"{h:N0}"))} bytes"); // and not twice that
+        }
+        finally
+        {
+            foreach (Socket client in clients)
+                client.Dispose();
+        }
+
+        await IsQuietAsync();
     }
 
     private static byte[] Requests(int endpoint, Random random)
