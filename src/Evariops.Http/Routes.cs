@@ -128,12 +128,16 @@ public static class Routes
     /// <param name="path">What the paths of the files start with, <c>/files</c>: a slash may end it, and goes without saying.</param>
     /// <param name="directory">The directory: nothing outside of it is served, but what a link in it names.</param>
     /// <param name="cache">What keeps their contents, which may have those of other directories too. Without one, they get one of their own, of 64 MiB.</param>
+    /// <param name="cacheControl">
+    /// How long a client may go on with a file that it has, as <c>cache-control</c> says it. By default it asks each time whether the file has changed, and is not sent it again when it has not. Files whose names
+    /// change with their contents need not be asked for again: <c>public, max-age=31536000, immutable</c>. With null nothing is said, and a browser then asks for none that has not changed in a long time.
+    /// </param>
     /// <returns>What it was added to.</returns>
-    /// <exception cref="ArgumentException">It is no path.</exception>
-    public static T MapFiles<T>(this T routes, string path, string directory, FileCache? cache = null) where T : IRoutes
+    /// <exception cref="ArgumentException">It is no path, or no value of a field.</exception>
+    public static T MapFiles<T>(this T routes, string path, string directory, FileCache? cache = null, string? cacheControl = "no-cache") where T : IRoutes
     {
         ArgumentNullException.ThrowIfNull(path);
-        return routes.Map(Verb.Get, path.TrimEnd('/') + "/{*path}", StaticFiles.Of(directory, cache));
+        return routes.Map(Verb.Get, path.TrimEnd('/') + "/{*path}", StaticFiles.Of(directory, cache, cacheControl));
     }
 
     /// <summary>Gives routes that share the beginning of their paths: those of <c>MapGroup("/api")</c> are below <c>/api</c>, and <c>/</c> is that path itself.</summary>

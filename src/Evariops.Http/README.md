@@ -160,6 +160,21 @@ Messages come whole. What `AcceptWebSocket` may be told has the names of ASP.NET
 | `DangerousEnableCompression` | false | compresses messages, for a client that takes that. It is dangerous where somebody else has a say in a message that has a secret |
 | `MaxMessageSize` | 1 MB | a longer message ends the WebSocket. ASP.NET Core gives messages in pieces, and has no such limit |
 
+## Files
+
+```csharp
+app.MapFiles("/files", "/srv/www");
+app.MapFiles("/assets", "/srv/assets", cacheControl: "public, max-age=31536000, immutable"); // their names change with their contents
+```
+
+A browser keeps the files that it got, and asks each time whether they have changed: when they have not, it gets a `304` and no file. That is what `cache-control: no-cache` means, which is what is said by default. For files
+that never change under the same name, `cacheControl` says that there is no need to ask. With `null` nothing is said, and browsers decide.
+
+A client that has the beginning of a file may ask for the rest, and a player for the part that it is at (`Range`), one part at a time.
+
+A file `app.js.br` beside `app.js` is what clients that take Brotli get in its place. Small files are kept in memory (`FileCache`), and are never behind the disk. Replace a file by renaming another onto it: one that is
+written to while it is sent may arrive as a mix of both.
+
 ## Where it listens
 
 ```csharp

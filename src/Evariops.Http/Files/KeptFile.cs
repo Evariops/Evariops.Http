@@ -1,14 +1,17 @@
+using Evariops.Http.Protocol;
+
 namespace Evariops.Http.Files;
 
 /// <summary>A file that a <see cref="FileCache"/> keeps.</summary>
 internal sealed class KeptFile(byte[] path, int hash, FileIdentity identity, byte[] contents)
 {
-    /// <summary>What each takes beside its name and its bytes: this object, the heads of its arrays, its places where it is looked for. A directory of a million empty files has a cost too.</summary>
-    private const int Overhead = 256;
+    /// <summary>What each takes beside its name and its bytes: this object, the heads of its arrays, its tag and its date, its places where it is looked for. A directory of a million empty files has a cost too.</summary>
+    private const int Overhead = 384;
 
     public readonly byte[] Path = path;
     public readonly byte[] Contents = contents;
     public readonly FileIdentity Identity = identity;
+    private readonly byte[] _tag = Validators.TagOf(contents), _date = DateOf(identity);
 
     /// <summary>That of its path (<see cref="FileTable.HashOf"/>).</summary>
     public readonly int Hash = hash;
@@ -24,6 +27,15 @@ internal sealed class KeptFile(byte[] path, int hash, FileIdentity identity, byt
 
     /// <summary>Its place there.</summary>
     public int Place;
+
+    /// <summary>What tells it from another version, for the clients that have one.</summary>
+    public Validators Validators => new(_tag, _date, Identity.Modified);
+
+    private static byte[] DateOf(in FileIdentity identity)
+    {
+        Span<byte> date = stackalloc byte[HttpDate.Length];
+        return date[..HttpDate.Write(identity.Modified, date)].ToArray();
+    }
 
     public long Cost => CostOf(Path.Length, Contents.Length);
 

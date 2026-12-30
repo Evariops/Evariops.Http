@@ -725,10 +725,13 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private static void WriteField(PooledBuffer fields, ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
-        fields.Write(name);
-        fields.Write(": "u8);
-        fields.Write(value);
-        fields.Write("\r\n"u8);
+        int length = name.Length + value.Length + 4;
+        Span<byte> span = fields.GetSpan(length)[..length];
+        name.CopyTo(span);
+        ": "u8.CopyTo(span[name.Length..]);
+        value.CopyTo(span[(name.Length + 2)..]);
+        "\r\n"u8.CopyTo(span[^2..]);
+        fields.Advance(length);
     }
 
     public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)

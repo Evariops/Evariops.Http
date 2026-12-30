@@ -25,7 +25,8 @@ server slower than it was is not taken.
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method, with parameters | there: the most precise route serves, whatever their order and their number. No constraint on a parameter, nor two in a segment. A path is one however its client writes it (RFC 3986, 6.2.2): needless escapes and segments of dots are gone before a route is looked for, and an escaped slash ends no segment. Empty segments stay, and a proxy in front may see that otherwise |
-| Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them, or sent from the system's cache without being read; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
+| Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them, or sent from the system's cache without being read; no index of a directory, and few types |
+| Files that a client has already, wholly or in part: `ETag`, `Last-Modified`, the five conditions of RFC 9110 and `Range` | there (see below), one part at a time: who asks for several gets the whole file, as from ASP.NET Core |
 | A cache of these files (`FileCache`), bounded, that the application drives | there (see below). It keeps those asked for last, not yet those asked for most |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
 | Saying all this in few lines, in the manner of ASP.NET Core's minimal APIs: `MapGet`, `MapFiles`, `Text`, URLs to listen to, and lambdas that take what they need and return their response | there, by code that is generated as the application is built |
@@ -80,7 +81,7 @@ app.MapFiles("/files", "/srv/www", cache);
 app.MapFiles("/images", "/srv/images", cache); // the same room for both
 ```
 
-- **It is never larger than it was told to be.** What it counts is what it takes: the bytes of the files, their names, and 256 bytes for each. What is being read, or sent after it left, is not in it.
+- **It is never larger than it was told to be.** What it counts is what it takes: the bytes of the files, their names, and 384 bytes for each. What is being read, or sent after it left, is not in it.
 - **The file that nobody has asked for since the longest time leaves first**, and only as many as the next one needs. Who reads a file takes no lock and moves nothing: it writes on it when that was, by the
   second and by the files kept since. The order is made when a file has to leave, of 64 files at most each time: when more than those were asked for since the last one left, the oldest of these 64 leaves, which may not be the oldest
   of all.
@@ -101,6 +102,24 @@ What it does not do yet: weigh how often a file is asked for. A client that asks
 Where the thread pool serves (`HandlersMayBlock`, .NET's sockets, HTTP/3), a thread waits for the first piece of a file, and nobody else does.
 
 **A file is to be replaced by renaming another**, as deployments do. One that is written to while it is sent may arrive as a mix of both contents, and one that becomes shorter ends the connection.
+
+## The versions of a file
+
+A client that has a file asks whether it is still the same, and one that has the beginning of it asks for the rest. Both have to be told of any change, or they would go on with a file that is no more, or put two halves of
+different ones together. So what matters is what the tag of a file is made of:
+
+| | Its `ETag` |
+|:--|:--|
+| A file that the cache keeps | a hash of its bytes (XXH64), made once, when it is read. It is the same on each machine that serves the file, and its date has no part in it: an image of a container may give the same one to all its files |
+| A larger one, which nobody reads whole | when it was modified and its size, much as nginx and ASP.NET Core do. Two versions of the same size and the same date are taken for one: `mostPerFile` may be raised for files like that |
+
+- **Nothing is told that is not sure.** A file may be written twice within a second, and have the same date: until that second is over it has no `Last-Modified`, nor an `ETag` that is made of it.
+- **The variant in Brotli is another version**, with a tag of its own, and its parts are of its own bytes.
+- **A browser asks each time**, for `cache-control: no-cache` says so unless the application says otherwise. A response that has a date and nothing else is kept without asking for a tenth of its age, as browsers do (RFC 9111,
+  4.2.2): a page that nobody touched for a year would be a month behind its next version.
+- **Where ASP.NET Core differs from RFC 9110, this follows the RFC**: `If-None-Match` takes a weak tag, which some proxies make of ours; `If-Match` goes before `If-Unmodified-Since`; `If-Range` takes the very date
+  that was given and no later one; and a range in another unit than bytes is not one.
+- **Of a file without a byte there is no part**: who asks for one gets a 200, and nothing, rather than a 416.
 
 ## The TLS in C#
 

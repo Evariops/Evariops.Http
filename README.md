@@ -87,7 +87,7 @@ app.MapPost("/users", (User user) => users.TryAdd(user.Id, user)
 app.MapGet("/people", () => Reply.Redirect("/users"));
 ```
 
-**Files.** One line for a whole folder, and `{*path}` when you want everything that is left of a path for yourself. You can add routes in any order, the most precise one wins:
+**Files.** One line for a whole folder: browsers don't download again what hasn't changed, and downloads and videos can pick up from anywhere. And `{*path}` when you want everything that is left of a path for yourself. You can add routes in any order, the most precise one wins:
 
 ```csharp
 app.MapFiles("/files", "/srv/www");
@@ -165,7 +165,7 @@ don't pass, with the reasons.
   services where you run both ends, and no browser supports it yet. An endpoint can offer both.
 - **.NET's `HttpClient` can't reach it over HTTP/3**, because it offers no post-quantum key exchange there. Over HTTP/3, use a browser or a recent curl.
 - **Handlers shouldn't block.** Awaiting is fine; a `Task.Result` holds up other clients too. If you can't avoid it, there is an option: `HandlersMayBlock`.
-- **Static files are basic**: no `ETag`, no `Range`, no directory listing.
+- **Static files are basic**: no `index.html`, no directory listing, and few content types. `ETag`, `304` and `Range` are there, one range at a time.
 - **Authentication, sessions, templates and middleware are left out**, on purpose. If you need those, ASP.NET Core does them well.
 
 ## Where to go next

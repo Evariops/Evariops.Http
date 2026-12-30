@@ -11,7 +11,7 @@ public sealed class FileCacheTests : IDisposable
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
     private static string? Read(FileCache cache, string path) =>
-        cache.Find(Encoding.UTF8.GetBytes(path), mayWait: true, out ReadOnlyMemory<byte> contents) == FileCache.Found.Contents ? Encoding.UTF8.GetString(contents.Span) : null;
+        cache.Find(Encoding.UTF8.GetBytes(path), mayWait: true, out KeptFile? file) == FileCache.Found.Contents ? Encoding.UTF8.GetString(file!.Contents) : null;
 
     private string PathOf(string name) => Path.Combine(_directory, name);
 
@@ -69,7 +69,7 @@ public sealed class FileCacheTests : IDisposable
         string[] paths = await MakeAsync(1000, "a", "b");
         DateTime written = File.GetLastWriteTimeUtc(paths[0]);
         var cache = new FileCache();
-        cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out ReadOnlyMemory<byte> held);
+        cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out KeptFile? held);
         if (isReplaced)
         {
             File.SetLastWriteTimeUtc(paths[1], written);
@@ -82,7 +82,7 @@ public sealed class FileCacheTests : IDisposable
         }
 
         Assert.Equal(new string('b', 1000), Read(cache, paths[0]));
-        Assert.Equal(new string('a', 1000), Encoding.UTF8.GetString(held.Span)); // a response that is being sent goes on as it began
+        Assert.Equal(new string('a', 1000), Encoding.UTF8.GetString(held!.Contents)); // a response that is being sent goes on as it began
     }
 
     /// <summary>Written again and again within one step of the clock that files are dated with, a file looks the same.</summary>
@@ -247,7 +247,7 @@ public sealed class FileCacheTests : IDisposable
     {
         string[] paths = await MakeAsync(100, "a", "b", "c");
         var cache = new FileCache();
-        cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out ReadOnlyMemory<byte> given);
+        cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out KeptFile? given);
         Read(cache, paths[1]);
         Read(cache, paths[2]);
         Assert.True(cache.Remove(paths[0]));
@@ -255,7 +255,7 @@ public sealed class FileCacheTests : IDisposable
         Assert.Equal(2, cache.Count);
         cache.Clear();
         Assert.Equal((0, 0, 0), (cache.Count, cache.HeldBytes, cache.Evictions));
-        Assert.Equal(new string('a', 100), Encoding.UTF8.GetString(given.Span));
+        Assert.Equal(new string('a', 100), Encoding.UTF8.GetString(given!.Contents));
         Assert.False(Has(cache, paths[1]));
         Assert.True(Has(cache, paths[1]));
     }

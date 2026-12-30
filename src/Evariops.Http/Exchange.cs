@@ -209,6 +209,9 @@ public abstract class Exchange
     /// <summary>The first field of the request that has this name, whatever its case.</summary>
     public bool TryGetHeader(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => Head.TryGet(name, out value);
 
+    /// <summary>All of its fields, for who looks for several.</summary>
+    internal Head Fields => Head;
+
     /// <summary>How many fields the head of the request has.</summary>
     public int HeaderCount => Head.Count;
 
@@ -399,6 +402,9 @@ public abstract class Exchange
             throw new ArgumentException("This is no field that a response may have.");
         WriteField(name, value);
     }
+
+    /// <summary>One more field, of a part of the server that has made sure of it already (<see cref="AddHeader"/>).</summary>
+    internal void AddKnown(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(name, value);
 
     /// <summary>Before the head of each response: the first of a connection tells where HTTP/3 is, and a client remembers it for a day.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -141,6 +141,84 @@ public sealed class FilesOfDisksTests : IDisposable
         }
     }
 
+    public static MatrixTheoryData<By, int, bool> Parts => new([By.Rings, By.RingsAndThreadPool, By.Sockets], [65_537, 900_000, 3_012_345], [false, true]);
+
+    /// <summary>A part begins and ends anywhere, on each side of what is read or sent at once, and what follows it on the connection is in its place.</summary>
+    [Theory]
+    [MemberData(nameof(Parts))]
+    public async Task A_part_of_a_file_arrives_whole(By by, int size, bool isTls)
+    {
+        Assert.SkipUnless(!isTls || UnderTest.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
+        byte[] content = Bytes(size);
+        string path = Path.Combine(_onDisk, "a");
+        Make(path, content);
+        await Task.Delay(150, Cancelled);
+        using var identity = new TestIdentity(TlsProfile.Web);
+        var cache = new FileCache();
+        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk, cache)), by, isTls ? [identity.ToCertificate()] : []);
+        using var handler = new SocketsHttpHandler { MaxConnectionsPerServer = 1 };
+        handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
+        using var client = new HttpClient(handler);
+        foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
+        {
+            string address = isTls ? $"https://127.0.0.1:{server.Addresses[2].Port}" : $"http://127.0.0.1:{server.Addresses[version.Major == 2 ? 1 : 0].Port}";
+            cache.Clear();
+            Forget(path);
+            foreach ((int from, int to) in ((int, int)[])[(size / 2, size - 1), (0, 0), (0, size - 1), (1, size - 1), (65_535, 65_536), (size - 1, size - 1), (12_345, 65_536), (0, 65_535)])
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, address + "/files/a") { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
+                request.Headers.Range = new(from, to);
+                using HttpResponseMessage response = await client.SendAsync(request, Cancelled).WaitAsync(s_guard, Cancelled);
+                Assert.Equal((HttpStatusCode.PartialContent, $"bytes {from}-{to}/{size}", to - from + 1L),
+                    (response.StatusCode, response.Content.Headers.ContentRange?.ToString(), response.Content.Headers.ContentLength));
+                Same(content[from..(to + 1)], await response.Content.ReadAsByteArrayAsync(Cancelled));
+            }
+
+            using var past = new HttpRequestMessage(HttpMethod.Get, address + "/files/a") { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
+            past.Headers.Range = new(size, null);
+            using HttpResponseMessage none = await client.SendAsync(past, Cancelled).WaitAsync(s_guard, Cancelled);
+            Assert.Equal((HttpStatusCode.RequestedRangeNotSatisfiable, $"bytes */{size}"), (none.StatusCode, none.Content.Headers.ContentRange?.ToString()));
+        }
+    }
+
+    /// <summary>What a client has already does not come again, over any version, and the files that are opened to know it are closed.</summary>
+    [Theory]
+    [InlineData(By.Rings)]
+    [InlineData(By.Sockets)]
+    public async Task What_a_client_has_is_not_sent_again(By by)
+    {
+        Make(Path.Combine(_onDisk, "kept"), Bytes(5_000));
+        Make(Path.Combine(_onDisk, "large"), Bytes(3_012_345));
+        await Task.Delay(2_100, Cancelled); // a file has a date once the second in which it was written is over
+        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk)), by);
+        using var client = new HttpClient();
+        foreach (string name in (string[])["kept", "large"])
+        {
+            foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
+            {
+                string address = $"http://127.0.0.1:{server.Addresses[version.Major == 2 ? 1 : 0].Port}/files/{name}";
+                using var first = new HttpRequestMessage(HttpMethod.Head, address) { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
+                using HttpResponseMessage head = await client.SendAsync(first, Cancelled).WaitAsync(s_guard, Cancelled);
+                Assert.NotNull(head.Headers.ETag);
+                Assert.NotNull(head.Content.Headers.LastModified);
+                for (int time = 0; time < 20; time++)
+                {
+                    using var again = new HttpRequestMessage(HttpMethod.Get, address) { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
+                    if (time % 2 == 0)
+                        again.Headers.IfNoneMatch.Add(head.Headers.ETag);
+                    else
+                        again.Headers.IfModifiedSince = head.Content.Headers.LastModified;
+                    using HttpResponseMessage response = await client.SendAsync(again, Cancelled).WaitAsync(s_guard, Cancelled);
+                    Assert.Equal(HttpStatusCode.NotModified, response.StatusCode);
+                    Assert.Empty(await response.Content.ReadAsByteArrayAsync(Cancelled));
+                }
+            }
+        }
+
+        string large = Path.Combine(_onDisk, "large");
+        Assert.DoesNotContain(large, Directory.GetFiles("/proc/self/fd").Select(static fd => new FileInfo(fd).LinkTarget));
+    }
+
     /// <summary>Only where nothing is between the file and the client, and where its thread may not wait.</summary>
     [Theory]
     [InlineData(By.Rings, true)]
