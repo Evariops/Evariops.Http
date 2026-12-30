@@ -10,10 +10,10 @@ internal sealed class TlsOffer
 {
     /// <param name="certificates">Who the server is, in any order of profiles. The first of a profile is for clients whose host is of none.</param>
     /// <param name="protocols">The protocols above (RFC 7301).</param>
-    /// <param name="cryptography">By whose algorithms, or null: those of .NET.</param>
-    public TlsOffer(TlsCertificate[] certificates, byte[][] protocols, TlsCryptography? cryptography = null)
+    /// <param name="cryptography">By whose algorithms.</param>
+    public TlsOffer(TlsCertificate[] certificates, byte[][] protocols, TlsCryptography cryptography)
     {
-        Cryptography = cryptography ?? TlsCryptography.DotNet;
+        Cryptography = cryptography;
         Certificates = [.. certificates.OrderBy(static c => c.Profile.Rank)];
         Profiles = [.. Certificates.Select(static c => c.Profile).Distinct()];
         Protocols = protocols;

@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Pipelines;
-using System.Net;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Protocol;
@@ -1115,7 +1114,7 @@ internal sealed class Http2Connection
             _flushes++;
             _leaving = length + HeldShare.OfKernel;
             if (!Counts(0))
-                _watch.Cut("There is no memory left for what its client does not take.");
+                _watch.Cut(CutReasons.NoMemory);
             _ = Follow(flushing);
         }
         else if (flushing.Result.IsCompleted)
@@ -1131,9 +1130,14 @@ internal sealed class Http2Connection
         {
             isGone = (await flushing.ConfigureAwait(false)).IsCompleted;
         }
-        catch (Exception)
+        catch (Exception e)
         {
             isGone = true;
+            if (!HttpEngine.IsEnd(e))
+            {
+                _watch.Observer.Tell(e, null, _watch.Client);
+                _watch.Abort(CutReasons.NoWay); // a client that is still there would wait for what will not come
+            }
         }
 
         bool taken = Enter();

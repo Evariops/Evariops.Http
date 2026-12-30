@@ -1,3 +1,4 @@
+using System.IO.Pipelines;
 using System.Net;
 using System.Text;
 using Evariops.Http.Hosting;
@@ -20,7 +21,8 @@ internal sealed class EngineConnection : WireInMemory
 
     private readonly CancellationTokenSource _stopping = new();
 
-    public EngineConnection(Router router, bool isHttp2 = false, HttpServerLimits? limits = null)
+    public EngineConnection(Router router, bool isHttp2 = false, HttpServerLimits? limits = null, PipeWriter? output = null)
+        : base(output)
     {
         Clock = new Watch(this, _stopping.Token) { Limits = limits ?? HttpServerLimits.Default };
         Served = HttpEngine.ServeAsync(this, router, Clock, isHttp2);

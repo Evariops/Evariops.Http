@@ -230,13 +230,10 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
         _journal.OfClient(Journal.Of.Refusal, reason, client);
     }
 
-    /// <summary>Why the connections that are left are cut in the end. That is told once, and not of each.</summary>
-    public const string ServerStops = "The server stops.";
-
     public void Cut(string reason, IPEndPoint? client)
     {
         s_cut.Add(1, new KeyValuePair<string, object?>("reason", reason));
-        if (reason != ServerStops)
+        if (reason != CutReasons.ServerStops)
             _journal.OfClient(Journal.Of.Cut, reason, client);
     }
 

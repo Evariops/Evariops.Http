@@ -199,7 +199,7 @@ internal sealed class QuicEndpoint : ServerListener
     {
         Interlocked.Increment(ref _served);
         if (!_accepted.Writer.TryWrite(connection))
-            connection.Refuse(); // the server has begun to stop
+            connection.Refuse(_failed); // the server has begun to stop
     }
 
     /// <summary>
@@ -249,7 +249,7 @@ internal sealed class QuicEndpoint : ServerListener
     {
         await UnbindAsync().ConfigureAwait(false);
         while (_accepted.Reader.TryRead(out ServerConnection? connection))
-            connection.Refuse(); // nobody waits for it: the server did not start
+            connection.Refuse(_failed); // nobody waits for it: the server did not start
         if (Interlocked.Exchange(ref _isDisposed, 1) == 0)
             await ReleaseAsync().ConfigureAwait(false);
     }

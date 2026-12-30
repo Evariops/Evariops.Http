@@ -281,7 +281,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             _certificates = [.. _endpoints.SelectMany(static e => e.Tls?.Certificates ?? []).Distinct()];
             Addresses = [.. _listeners.Select(static l => l.Listener.Address)];
             _timer = new Timer(static s => ((HttpServer)s!).Look(), this, 1000, 1000);
-            _accepting = [.. _listeners.Select(l => Task.Run(() => AcceptAsync(l.Listener, l.Endpoint)))];
+            _accepting = [.. _listeners.Select(l => Task.Run(() => TellAsync(() => new(AcceptAsync(l.Listener, l.Endpoint)))))];
             TellStart();
         }
     }
@@ -315,7 +315,19 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     }
 
     /// <summary>Nobody waits for its connections: it refuses them, and its address is free again once this returns, for whoever tries once more.</summary>
-    private static void Forsake(ServerListener listener) => listener.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5));
+    private void Forsake(ServerListener listener)
+    {
+        const int Most = 5; // seconds
+        try
+        {
+            if (!listener.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(Most)))
+                Tell(new TimeoutException($"The server did not start, and still listens at {listener.Address} after {Most} seconds."));
+        }
+        catch (Exception e)
+        {
+            Tell((e as AggregateException)?.InnerException ?? e); // and not thrown: why the server does not start is for its caller to know, and the others are to be free too
+        }
+    }
 
     /// <summary>Listens to an endpoint, and to HTTP/3 beside it.</summary>
     private void ListenTo(Endpoint endpoint, ListenerContext context, List<(ServerListener, Endpoint)> listeners, List<(ServerListener, Endpoint)> http3)
@@ -379,7 +391,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             if (refusal is { } why)
             {
                 endpoint.Observer.Refused(why, connection.Client);
-                connection.Refuse();
+                connection.Refuse(Tell);
                 Release();
                 continue;
             }
@@ -465,6 +477,19 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     /// <summary>What is of no connection.</summary>
     private void Tell(Exception e) => _journal.Failed(e, null, null);
 
+    /// <summary>The same of what a task throws, which keeps nothing else from being done.</summary>
+    private async Task TellAsync(Func<ValueTask> task)
+    {
+        try
+        {
+            await task().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Tell(e);
+        }
+    }
+
     /// <summary>Once a second: one timer for all the connections.</summary>
     private void Look()
     {
@@ -533,10 +558,10 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     {
         _journal.Stopping(ConnectionCount);
         foreach ((ServerListener listener, _) in _listeners)
-            await listener.UnbindAsync().ConfigureAwait(false);
+            await TellAsync(listener.UnbindAsync).ConfigureAwait(false);
         await Task.WhenAll(_accepting).ConfigureAwait(false);
         foreach ((ServerListener listener, _) in _listeners)
-            await listener.DisposeAsync().ConfigureAwait(false);
+            await TellAsync(listener.DisposeAsync).ConfigureAwait(false);
         _stopping.Cancel();
         Look(); // those that wait for a request end now, and not at the next second
         Release();
@@ -550,7 +575,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         {
             _journal.CutToStop(ConnectionCount);
             foreach (KeyValuePair<ServerConnection, Endpoint> one in _connections)
-                one.Key.Cut(Observer.ServerStops);
+                one.Key.Cut(CutReasons.ServerStops);
             await Task.WhenAny(_over.Task, Task.Delay(1000, CancellationToken.None)).ConfigureAwait(false); // a handler that never ends is left behind
         }
 

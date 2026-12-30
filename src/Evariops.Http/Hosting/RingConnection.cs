@@ -31,7 +31,7 @@ internal sealed class RingConnection(IRingConnection connection, bool handlersMa
         return connection.DisposeAsync().AsTask();
     }
 
-    public override void Refuse() => _ = connection.DisposeAsync().AsTask();
+    protected override ValueTask DropAsync() => connection.DisposeAsync();
 
     protected internal override void Abort(string reason) => connection.Abort(reason);
 }

@@ -4,7 +4,8 @@ using System.IO.Pipelines;
 namespace Evariops.Http.Tests;
 
 /// <summary>The bytes of a connection without a network: what the client sends and gets are two pipes in memory.</summary>
-internal class WireInMemory : IDuplexPipe
+/// <param name="output">What the server writes to instead, for a test that has it fail there.</param>
+internal class WireInMemory(PipeWriter? output = null) : IDuplexPipe
 {
     // The server runs inside of what a test sends: when that returns, it has done all it could with it
     private static readonly PipeOptions s_inline = new(readerScheduler: PipeScheduler.Inline, writerScheduler: PipeScheduler.Inline, useSynchronizationContext: false);
@@ -13,7 +14,7 @@ internal class WireInMemory : IDuplexPipe
 
     public PipeReader Input => _sent.Reader;
 
-    public PipeWriter Output => _answered.Writer;
+    public PipeWriter Output => output ?? _answered.Writer;
 
     public async Task SendAsync(byte[] bytes) => await _sent.Writer.WriteAsync(bytes);
 

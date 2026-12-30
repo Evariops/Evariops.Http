@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.IO.Pipelines;
+using Evariops.Http.Hosting;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
 namespace Evariops.Http.Tests.Http2;
@@ -84,7 +87,51 @@ public sealed class ConnectionLifeTests
         connection.Wait(5);
         Assert.Null(connection.Aborted);
         connection.Wait(15);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
+    }
+
+    /// <summary>What is written to it is sent, and that fails a little later.</summary>
+    private sealed class FailingWriter(Task fails) : PipeWriter
+    {
+        private readonly ArrayBufferWriter<byte> _written = new();
+
+        public override Memory<byte> GetMemory(int sizeHint = 0) => _written.GetMemory(sizeHint);
+
+        public override Span<byte> GetSpan(int sizeHint = 0) => _written.GetSpan(sizeHint);
+
+        public override void Advance(int bytes) => _written.Advance(bytes);
+
+        public override async ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+        {
+            await fails;
+            return default;
+        }
+
+        public override void CancelPendingFlush()
+        {
+        }
+
+        public override void Complete(Exception? exception = null)
+        {
+        }
+    }
+
+    /// <summary>A client that leaves is nothing to tell of. What fails otherwise is the server itself: it is told of, and its client does not wait for what will not come.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task What_cannot_be_sent_is_told_of_unless_the_client_has_left(bool hasLeft)
+    {
+        Exception fault = hasLeft ? new IOException("It has left.") : new InvalidOperationException("on purpose");
+        var book = new Logbook();
+        var fails = new TaskCompletionSource();
+        var connection = new EngineConnection(new Router(), isHttp2: true, output: new FailingWriter(fails.Task));
+        connection.Clock.Observer = new Observer(new HttpServerOptions { Logger = book }, isTls: false);
+        fails.SetException(fault);
+        Assert.Equal(hasLeft ? null : CutReasons.NoWay, connection.Aborted);
+        Assert.Equal(hasLeft ? [] : [fault], book.Lines.Select(static l => l.Exception));
+        await connection.SendAsync(Preface); // nothing more is read of it either
+        await connection.Served.WaitAsync(s_guard, Cancelled);
     }
 
     /// <summary>A client that gives a request up now and then, for as long as its connection lasts, is no attack. One that does nothing else is.</summary>

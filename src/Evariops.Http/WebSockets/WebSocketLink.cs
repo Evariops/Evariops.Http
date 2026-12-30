@@ -439,7 +439,7 @@ public sealed class WebSocketLink : IDisposable
             {
                 _watch?.WaitsForRoom(unsent);
                 if (!_share.TryHold(Kept + left + unsent + HeldShare.OfKernel))
-                    _watch?.Cut("There is no memory left for what its client does not take.");
+                    _watch?.Cut(CutReasons.NoMemory);
             }
 
             FlushResult flushed;
@@ -501,7 +501,7 @@ public sealed class WebSocketLink : IDisposable
         if (_isAsked)
         {
             _isOver = true;
-            _watch!.Cut("The client does not answer.");
+            _watch!.Cut(CutReasons.NoAnswer);
             return false;
         }
 

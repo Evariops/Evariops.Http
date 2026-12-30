@@ -34,7 +34,7 @@ internal abstract class UdpPort
     public abstract ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to, Mark mark = Mark.None);
 }
 
-/// <summary>Where a client is, as whoever carries the datagrams names it.</summary>
+/// <inheritdoc/>
 internal sealed class UdpPeer(in RingDatagramPath path) : IPath
 {
     private const int PortAt = 2, PortSize = 2; // of a sockaddr_in and of a sockaddr_in6: behind the family, and before the rest

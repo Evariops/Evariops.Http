@@ -194,6 +194,6 @@ public abstract class ConnectionWatch
         else if (what == For.Request && seconds > Limits.KeepAliveSeconds)
             End(); // nothing is under way: it ends as it does when the server stops
         else if (what == For.Room && _patience.What == For.Room ? _taking.IsLate(seconds, Taken) : _patience.IsLate(what, seconds))
-            Cut("The client is too slow.");
+            Cut(CutReasons.TooSlow);
     }
 }

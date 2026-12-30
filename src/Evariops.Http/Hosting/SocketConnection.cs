@@ -182,7 +182,11 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
         await _receiving.ConfigureAwait(false);
     }
 
-    public override void Refuse() => _socket.Dispose();
+    protected override ValueTask DropAsync()
+    {
+        _socket.Dispose();
+        return default;
+    }
 
     /// <summary>What receives and what sends end by themselves, and the engine after them.</summary>
     protected internal override void Abort(string reason)

@@ -1,7 +1,5 @@
-using System.Net;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
-using Evariops.Http.Protocol;
 using static Evariops.Http.Hosting.ConnectionWatch;
 
 namespace Evariops.Http.Http3;
@@ -577,9 +575,7 @@ internal sealed class Http3Connection
         HashSet<long>? others = null; // that this does not know: few clients have more than one or two
         while (!payload.IsEmpty)
         {
-            long value = 0;
-            int second = 0;
-            if (!Varint.TryRead(payload, out long id, out int first) || !Varint.TryRead(payload[first..], out value, out second))
+            if (!Varint.TryRead(payload, out long id, out int first) || !Varint.TryRead(payload[first..], out long value, out int second))
                 throw new Http3Exception(Http3Error.Frame, "The settings are cut.");
             payload = payload[(first + second)..];
             // Those of HTTP/2 have no place here, and none is told twice. The rest is for the server to know, which sends little enough

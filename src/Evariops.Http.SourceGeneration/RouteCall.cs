@@ -60,7 +60,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
     /// <summary>Writes the handler of one call.</summary>
     private sealed class HandlerWriter(IInvocationOperation call, InvocationExpressionSyntax syntax, IArgumentOperation handler, SemanticModel model, CancellationToken cancel)
     {
-        private const string Exchange = "global::Evariops.Http.Exchange", Bytes = "global::System.ReadOnlySpan<byte>", Return = "\u0002"; // the last stands for what the method returns, once that is known
+        private const string Bytes = "global::System.ReadOnlySpan<byte>", Return = "\u0002"; // the last stands for what the method returns, once that is known
 
         private readonly List<Problem> _problems = [];
         private readonly StringBuilder _body = new(), _reads = new(); // the body first: nothing of a span goes over what is waited for

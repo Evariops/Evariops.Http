@@ -52,8 +52,24 @@ internal abstract class ServerConnection : ConnectionWatch
     /// <summary>The engine has done with it: what was written leaves, then it ends.</summary>
     public abstract Task EndAsync();
 
-    /// <summary>In the place of <see cref="ServeAsync"/>: there are too many already.</summary>
-    public abstract void Refuse();
+    /// <summary>In the place of <see cref="ServeAsync"/>: there are too many already. Nobody waits for its end.</summary>
+    /// <param name="failed">Told of what goes wrong with that.</param>
+    public void Refuse(Action<Exception> failed) => _ = RefuseAsync(failed);
+
+    private async Task RefuseAsync(Action<Exception> failed)
+    {
+        try
+        {
+            await DropAsync().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            failed(e);
+        }
+    }
+
+    /// <summary>Ends it, with nothing served.</summary>
+    protected abstract ValueTask DropAsync();
 
     protected void Enter(Phase phase) => _phase = phase;
 
@@ -74,7 +90,7 @@ internal abstract class ServerConnection : ConnectionWatch
         }
 
         if (phase == Phase.Ending ? Patience.IsStuck(++_seconds) : ++_seconds > ForItsEnd) // for a client to take the end of the last response, then to end its side
-            Cut("The client does not end its side.");
+            Cut(CutReasons.NoEnd);
     }
 }
 

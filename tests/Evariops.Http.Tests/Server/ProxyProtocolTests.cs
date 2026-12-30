@@ -287,7 +287,7 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
 
         public override Task EndAsync() => Task.CompletedTask;
 
-        public override void Refuse() => throw new NotSupportedException();
+        protected override ValueTask DropAsync() => throw new NotSupportedException();
 
         protected internal override void Abort(string reason)
         {

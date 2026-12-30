@@ -174,6 +174,8 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
                     ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false); // which goes on in the place of this
                     return;
                 }
+
+                SetTimer();
             }
             catch (Exception e)
             {
@@ -181,11 +183,10 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
                 if (_hasFailed)
                     Forget(); // it cannot even be ended
                 else
-                    _ = _link.CloseAsync((long)Http3Error.InternalError);
+                    _ = _link.CloseAsync((long)Http3Error.InternalError); // which has this go round once more, for that to leave
                 _hasFailed = true;
             }
 
-            SetTimer();
             Volatile.Write(ref _isBusy, 0);
             Interlocked.MemoryBarrier();
             if (Volatile.Read(ref _isWanted) == 0 || Interlocked.Exchange(ref _isBusy, 1) == 1)
@@ -316,7 +317,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         }
     }
 
-    public override void Refuse() => _ = EndAsync(Http3Error.ExcessiveLoad);
+    protected override ValueTask DropAsync() => new(EndAsync(Http3Error.ExcessiveLoad));
 
     protected internal override void Abort(string reason)
     {

@@ -906,9 +906,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             return default;
         if (!MayCopy(piece.Length))
         {
-            const string Reason = "There is no memory left for what its client does not take.";
-            watch.Cut(Reason);
-            throw new ClientGoneException(Reason);
+            watch.Cut(CutReasons.NoMemory);
+            throw new ClientGoneException(CutReasons.NoMemory);
         }
 
         if (_stage == Stage.StartedInChunks)
@@ -994,7 +993,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         watch.WaitsForRoom(copied);
         if (!_share.TryHold((_body?.Length ?? 0) + copied + HeldShare.OfKernel))
-            watch.Cut("There is no memory left for what its client does not take.");
+            watch.Cut(CutReasons.NoMemory);
         try
         {
             return !(await flushing.ConfigureAwait(false)).IsCompleted;
