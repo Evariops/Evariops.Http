@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Protocol;
+using Evariops.Http.WebSockets;
 using static Evariops.Http.Hosting.ConnectionWatch;
 
 namespace Evariops.Http.Http3;
@@ -89,6 +90,28 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         {
             Reset(Http3Error.RequestCancelled);
         }
+        else if (_reads.What == For.Message && _writes.What == For.Nothing)
+        {
+            // A WebSocket that is silent for long is asked whether it is there, as over HTTP/2
+            if (++_silent == ConnectionWatch.ForPing)
+                Ping();
+            else if (_silent >= 2 * ConnectionWatch.ForPing)
+                Reset(Http3Error.RequestCancelled);
+        }
+    }
+
+    private int _silent; // seconds
+
+    private void Ping()
+    {
+        lock (_hold)
+        {
+            if (_isAborted || _ended || !_started)
+                return;
+            Write([(byte)Http3Frame.Data, (byte)WebSocketLink.PingFrame.Length, .. WebSocketLink.PingFrame]);
+        }
+
+        Leave();
     }
 
     // ---- Frames ---------------------------------------------------------------------------------------------
@@ -302,6 +325,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         if (_isAborted)
             throw Aborted();
         TellToSend();
+        _silent = 0;
         _reads.Waits(what);
         try
         {

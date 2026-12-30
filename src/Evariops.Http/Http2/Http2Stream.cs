@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Protocol;
+using Evariops.Http.WebSockets;
 
 namespace Evariops.Http.Http2;
 
@@ -56,11 +57,30 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     /// </summary>
     public bool IsLate()
     {
-        if (_readable.IsAwaited && (IsSocket ? IsInsideMessage : _wantsWhole || Length >= 0) && Patience.IsBodyLate(++_waited, _bodyReceived - _before))
+        if (_readable.IsAwaited && (IsSocket ? IsInsideMessage : _wantsWhole || Length >= 0) && (Patience.IsBodyLate(++_waited, _bodyReceived - _before) || Patience.IsStuck(++_silent)))
             return true;
         _stuck = Waiting > 0 && SendWindow <= 0 ? _stuck + 1 : 0;
         return HeldBytes.IsShort && Patience.IsStuck(_stuck);
     }
+
+    /// <summary>
+    /// Asked once a second too: whether a WebSocket has lost its client. One that is silent for long, and has all that it was sent, is asked whether it is there by a ping that nobody else knows of: whoever
+    /// serves it waits for a message meanwhile, and writes nothing.
+    /// </summary>
+    public bool HasVanished()
+    {
+        if (!IsSocket || !_readable.IsAwaited || IsInsideMessage || Waiting > 0)
+            return false;
+        if (++_silent == ConnectionWatch.ForPing && connection.TryHold(WebSocketLink.PingFrame.Length))
+        {
+            _rest.Write(WebSocketLink.PingFrame);
+            connection.Queue(this);
+        }
+
+        return _silent >= 2 * ConnectionWatch.ForPing;
+    }
+
+    private int _silent; // seconds without a byte of its client, while it is waited for
 
     /// <summary>The message counts from here on, and not what came before it.</summary>
     public override void WaitsForRestOfMessage(bool isWaited)
@@ -86,7 +106,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         IsAborted = IsQueued = IsKept = IsServed = false;
         BeginHead(isEnded);
         _wantsWhole = _hasTold = false;
-        Lingered = _waited = _stuck = 0;
+        Lingered = _waited = _stuck = _silent = 0;
         _bodyReceived = _before = 0;
         _started = _ended = false;
         _toWrite = -1;
@@ -110,6 +130,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     public bool Receive(ReadOnlySpan<byte> data, bool isLast)
     {
         _bodyReceived += data.Length;
+        _silent = 0;
         if (Length >= 0 && (_bodyReceived > Length || (isLast && _bodyReceived != Length)))
             return false;
         if (IsServed)

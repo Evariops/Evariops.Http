@@ -128,7 +128,7 @@ internal sealed class Http2Connection
 
     /// <summary>
     /// Ends the streams whose clients are late, and no other: those that do not end their side once their response has left, all of it (RFC 9113, 8.1); those whose body does not come, or byte after byte;
-    /// and those that leave their response to a server that has little room left. Gives what the others wait for of their client.
+    /// those that leave their response to a server that has little room left; and WebSockets that do not answer. Gives what the others wait for of their client.
     /// </summary>
     private ConnectionWatch.For LookAtStreams()
     {
@@ -136,7 +136,7 @@ internal sealed class Http2Connection
         List<Http2Stream>? late = null;
         foreach (Http2Stream stream in _streams.Values)
         {
-            if (stream.IsServed && stream.IsSent ? ++stream.Lingered > MostLinger : stream.IsLate())
+            if (stream.IsServed && stream.IsSent ? ++stream.Lingered > MostLinger : stream.IsLate() || stream.HasVanished())
                 (late ??= []).Add(stream);
             else if (stream.Waiting > 0)
                 waited = ConnectionWatch.For.Room;

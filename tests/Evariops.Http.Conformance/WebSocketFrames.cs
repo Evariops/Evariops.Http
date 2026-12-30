@@ -182,7 +182,7 @@ public abstract class WebSocketFrames(int overHttp)
         var connection = new EngineConnection(s_router, isHttp2: true);
         await connection.SendAsync([.. FrameClient.Preface, .. Connect(), .. FrameClient.Get(3, "/page")]);
         Assert.Contains(FrameClient.Read(connection.TakeAnswer()), static f => f is { Type: FrameClient.Data, Stream: 3 } && f.Payload.AsSpan().SequenceEqual("a page"u8));
-        connection.Wait(1000);
+        connection.Wait(20);
         Assert.False(connection.Served.IsCompleted);
         connection.Stop();
         connection.Wait(1);

@@ -31,7 +31,7 @@ public abstract class ConnectionWatch
         /// <summary>The end of a body that nobody reads.</summary>
         Rest,
 
-        /// <summary>A message, which may never come: only the server that stops ends that.</summary>
+        /// <summary>A message, which may never come: whoever waits for it is woken now and then, to ask whether the client is still there (<see cref="ForPing"/>).</summary>
         Message,
 
         /// <summary>The rest of a message that is large already, which has to come at some speed.</summary>
@@ -42,6 +42,9 @@ public abstract class ConnectionWatch
     }
 
     private const int ForRequest = 130;
+
+    /// <summary>The silence of a WebSocket after which its client is asked whether it is there, and then the one after which it is not. Many proxies cut one of a minute.</summary>
+    internal const int ForPing = 30;
 
     private readonly PipeReader? _received;
     private readonly CancellationToken _stopping;
@@ -122,7 +125,9 @@ public abstract class ConnectionWatch
             return;
         }
 
-        if (what == For.Request && seconds > ForRequest)
+        if (what == For.Message && seconds % ForPing == 0)
+            End(); // whoever reads asks the client, and waits again
+        else if (what == For.Request && seconds > ForRequest)
             End(); // nothing is under way: it ends as it does when the server stops
         else if (_patience.IsLate(what, seconds))
             Abort("The client is too slow.");

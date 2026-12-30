@@ -342,18 +342,48 @@ public sealed class ConnectionLifeTests
             Assert.Equal([0x81, 5, .. "hello"u8], BodyOf(Read(await stream.TakeAsync())));
         }
 
-        for (int i = 0; i < 6; i++) // it may say nothing for as long as it likes
+        for (int i = 0; i < 6; i++) // it may say nothing for as long as it likes, but has to be there
         {
-            await Task.Delay(20, TestContext.Current.CancellationToken);
-            _connection.Wait(50);
+            await stream.TakenAsync();
+            _connection.Wait(30);
+            Assert.Equal([0x89, 0], BodyOf(Read(await stream.TakeAsync())));
+            await stream.SendAsync(Frame(Data, 0x8A, 0x80, 0, 0, 0, 0));
         }
 
+        await stream.TakenAsync();
         _connection.Stop();
         _connection.Wait(1);
         Assert.Equal([0x88, 2, 0x03, 0xE9], BodyOf(await stream.AnswerAsync()));
         await stream.SendAsync([], ends: true);
         await WaitUntilAsync(() => _connection.IsClosed);
         Assert.Equal(None, await _connection.Closed);
+    }
+
+    /// <summary>One that has vanished is not waited for, and what was going on when it was asked goes on otherwise.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_WebSocket_that_does_not_answer_ends(bool hasVanished)
+    {
+        QuicInMemoryStream stream = _connection.Open();
+        await stream.SendAsync(Connect());
+        await stream.TakeAsync();
+        byte[] message = Frame(Data, s_hello);
+        if (!hasVanished)
+            await stream.SendAsync(message[..5]);
+        await stream.TakenAsync();
+        _connection.Wait(30);
+        Assert.Equal([0x89, 0], BodyOf(Read(await stream.TakeAsync())));
+        if (hasVanished)
+        {
+            await Task.Delay(50, TestContext.Current.CancellationToken); // the ping has left
+            _connection.Wait(30);
+            Assert.Equal(0x10C, await stream.AnswerCut); // the request is cancelled
+            return;
+        }
+
+        await stream.SendAsync(message[5..]);
+        Assert.Equal([0x81, 5, .. "hello"u8], BodyOf(Read(await stream.TakeAsync())));
     }
 
     [Fact]

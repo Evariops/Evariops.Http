@@ -15,7 +15,8 @@ namespace Evariops.Http.WebSockets;
 
 /// <summary>
 /// The server's side of a connection of WebSockets (RFC 6455): messages come whole, however they were cut into frames, and each is written as one
-/// frame. Pings and the end are answered here. What was written leaves when the connection has no more messages to give.
+/// frame. Pings and the end are answered here, and a client that is silent for long is asked whether it is there: one that has vanished is not waited for. What was written leaves when the connection has no
+/// more messages to give.
 /// </summary>
 public sealed class WebSocketLink : IDisposable
 {
@@ -24,6 +25,9 @@ public sealed class WebSocketLink : IDisposable
     private const int MostUnflushed = 256 * 1024; // of what is written: past that it leaves before another message is given
     private const int MostHeader = 14;
     private const int Close = 8, Ping = 9, Pong = 10;
+
+    /// <summary>A ping that says nothing more.</summary>
+    internal static ReadOnlySpan<byte> PingFrame => [0x80 | Ping, 0];
 
     /// <summary>A small message, until the next is read: nobody keeps its bytes across an await, which a span does not outlive.</summary>
     [ThreadStatic]
@@ -34,6 +38,7 @@ public sealed class WebSocketLink : IDisposable
     private readonly ConnectionWatch? _watch; // null: the connection carries other things too, and is not this one's to watch
     private readonly StreamExchange? _stream; // then, what it is of that connection
     private bool _isToldToStop;
+    private bool _isAsked;          // the client, whether it is there: nothing came since
     private ReadOnlySequence<byte> _buffer;
     private int _at;                // of its first segment, used already
     private PooledBuffer? _message; // one in several frames, or a large one
@@ -180,8 +185,7 @@ public sealed class WebSocketLink : IDisposable
         {
             if (isWaited && !_waitsForRest)
                 _watch.BodyBegins();
-            if (isWaited || _waitsForRest)
-                _watch.Waits(isWaited ? ConnectionWatch.For.RestOfMessage : ConnectionWatch.For.Message);
+            _watch.Waits(isWaited ? ConnectionWatch.For.RestOfMessage : ConnectionWatch.For.Message); // its silence begins here
         }
         else if (isWaited != _waitsForRest)
         {
@@ -456,6 +460,29 @@ public sealed class WebSocketLink : IDisposable
             _watch?.Received(_buffer.Length - left);
         _at = 0;
         _isToldToStop = _watch is null && read.IsCanceled;
-        return !read.IsCompleted || _buffer.Length > left; // one that is cancelled, for the server stops, comes back here
+        if (_buffer.Length > left)
+        {
+            _isAsked = false;
+            return true;
+        }
+
+        if (read.IsCompleted)
+            return false;
+        return !read.IsCanceled || _watch is null or { IsStopping: true } || Asks(); // one that is cancelled comes back here, with nothing to read
+    }
+
+    /// <summary>The client has said nothing for long: it is asked to, once. False: it was already.</summary>
+    private bool Asks()
+    {
+        if (_isAsked)
+        {
+            _isOver = true;
+            _watch!.Abort("The client does not answer.");
+            return false;
+        }
+
+        _isAsked = true;
+        Write(Ping, default);
+        return true;
     }
 }

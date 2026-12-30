@@ -166,9 +166,31 @@ public sealed class SlowClientTests
 
     private static byte[] Upgrade => Encoding.ASCII.GetBytes("GET /ws HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
 
+    /// <summary>Nor does it over HTTP/2: what came at once does not buy an hour of silence, whatever the client does on other streams meanwhile.</summary>
+    [Theory]
+    [InlineData("/whole")]
+    [InlineData("/pieces")]
+    public async Task A_body_of_HTTP2_that_stops_on_its_way_ends_its_stream(string path)
+    {
+        var connection = new EngineConnection(s_router, isHttp2: true);
+        await connection.SendAsync([.. Preface, .. Post(1, path, Literal("content-length", "1000000"))]);
+        for (int i = 0; i < 20; i++)
+            await connection.SendAsync(Frame(Data, 0, 1, new byte[16_000]));
+        for (int second = 1; second <= 60; second++)
+        {
+            await connection.SendAsync(Get(2 * second + 1, "/"));
+            connection.Wait(1);
+            Assert.DoesNotContain(Read(connection.TakeAnswer()), static f => f is { Type: RstStream, Stream: 1 });
+        }
+
+        connection.Wait(1);
+        Assert.Contains(Read(connection.TakeAnswer()), static f => f is { Type: RstStream, Stream: 1 });
+        Assert.Null(connection.Aborted);
+    }
+
     private static byte[] Connect => [.. Preface, .. Frame(Headers, EndHeaders, 1, [.. Literal(":method", "CONNECT"), .. Literal(":protocol", "websocket"), 0x86, .. Literal(":path", "/ws"), .. Literal(":authority", "a")])];
 
-    /// <summary>The beginning of a message of 100 KB, in a frame or in several, and nothing behind it. A small one may wait: it costs nothing.</summary>
+    /// <summary>The beginning of a message of 100 KB, in a frame or in several, and nothing behind it. A small one may wait for as long as a client that says nothing: it costs nothing.</summary>
     [Theory]
     [InlineData(false, 60_000, true, true)]
     [InlineData(false, 60_000, false, true)]
@@ -192,13 +214,14 @@ public sealed class SlowClientTests
 
         connection.Wait(5);
         Assert.False(IsEnded());
-        for (int i = 0; i < 200 && !IsEnded(); i++)
+        for (int i = 0; i < (isEnded ? 12 : 10) && !IsEnded(); i++)
             connection.Wait(5);
         Assert.Equal(isEnded, IsEnded());
         if (isEnded)
             return;
 
         // The rest of it comes at last, and the message goes back
+        connection.TakeAnswer();
         await connection.SendAsync(isHttp2 ? Frame(Data, 0, 1, isCut ? new byte[16_000] : [0x80, 0x80, 0, 0, 0, 0]) : isCut ? new byte[99_000] : [0x80, 0x80, 0, 0, 0, 0]);
         Assert.False(IsEnded());
 

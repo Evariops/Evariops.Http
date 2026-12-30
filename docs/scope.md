@@ -47,7 +47,7 @@ server slower than it was is not taken.
 - **The end of a request**: a handler is not told that its client has left.
 - **Paths**: percent signs and dot segments are not normalized before routing.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
-- **WebSockets**: no subprotocol, no ping of the server's own: a peer that vanished without a word is never noticed.
+- **WebSockets**: no subprotocol.
 - **HTTP/3**: a browser comes to it once a response has told it where it is (`alt-svc`), and handlers have to add that field themselves.
 - **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate.
 
@@ -122,7 +122,8 @@ below them could still fill the memory, so there is a bound for all of them toge
 - **Past it, who asks for more is refused, and the others are served.** Over HTTP/1.1 that is a 503, and the connection ends; over HTTP/2 a 503, `REFUSED_STREAM` or
   `ENHANCE_YOUR_CALM`; over HTTP/3 a 503 or `H3_EXCESSIVE_LOAD`; on a WebSocket the code 1013; in a handshake `internal_error`. A response that has begun is cut. The first 16 KB of a connection are not counted: whoever asks for little does not feel it.
 - **Once three quarters of it are taken, patience is short**: a client that takes nothing of its response, or sends nothing of its body, has 5 seconds in the place of 60.
-- **A body has to come at 240 bytes a second**, over each version of HTTP, after its first 5 seconds.
+- **A body has to come at 240 bytes a second**, over each version of HTTP, after its first 5 seconds, and is not waited for after 60 of silence.
+- **A WebSocket may be silent for as long as it likes, and has to be there**: it is asked by a ping after 30 seconds, and ends after 30 more without a word.
 - **The kernel holds little for who does not read**: 128 KB of a connection that are not on their way yet (`TCP_NOTSENT_LOWAT`), where it would take megabytes. A container pays for that memory too, so a
   connection whose client does not read counts for 128 KB more than its response.
 - **What comes and is not looked at stops at 64 KB** for each connection, and the kernel makes its client wait. What a client sent is forgotten as soon as its last response is written.
