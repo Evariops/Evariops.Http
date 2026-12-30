@@ -251,9 +251,11 @@ internal sealed class Http3Connection
             }
             catch (Exception e)
             {
-                error = e;
-                _watch.Observer.Failed(e, stream, stream.Client);
+                error = stream.CauseOf(e);
+                _watch.Observer.Failed(error, stream, stream.Client);
             }
+
+            stream.ForgetClient();
         }
         else
         {

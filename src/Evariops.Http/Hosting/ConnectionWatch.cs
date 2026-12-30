@@ -70,6 +70,12 @@ public abstract class ConnectionWatch
     /// <summary>Where the client is, or null: it has left already, or the host does not say.</summary>
     public virtual IPEndPoint? Client => null;
 
+    /// <summary>
+    /// Cancelled once nothing more is received, though nobody reads: the client has ended its side or left, or the connection was cut. A host that cannot tell leaves it as it is, and handlers over HTTP/1.1 do not
+    /// hear of clients that leave (<see cref="Exchange.ClientLeft"/>). Over the other versions, that is seen without it.
+    /// </summary>
+    public virtual CancellationToken ClientLeft => default;
+
     /// <summary>When its client is one of these: it says whom each request is of.</summary>
     internal TrustedProxies? Proxies { get; set; }
 

@@ -37,6 +37,9 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     private IOException? _writeError;
 
     private bool _isDisposed;
+    private Departure _departure;
+
+    public CancellationToken ClientLeft => _departure.Token;
 
     public long Id => id;
 
@@ -221,7 +224,11 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     {
         See(finalSize, isLast: true);
         if (!_isReadOver && _in.Ready < finalSize)
+        {
             EndRead(GivenUp("client"));
+            _departure.Tell(); // its request will never be whole
+        }
+
         link.Settle(this);
     }
 
@@ -244,6 +251,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         if (_isReset || !_sends || (_hasEndArrived && _out.Acknowledged == _out.Written))
             return;
         (_isReset, _tellsReset, _resetError, _writeError) = (true, true, error, reason);
+        _departure.Tell();
         ReleaseOut();
         link.Queue(this);
     }
@@ -270,6 +278,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         _readError ??= reason;
         _writeError ??= reason;
         _isReadOver = _isReset = true;
+        _departure.Tell();
         _in.Release();
         ReleaseOut();
         _readable.Set();

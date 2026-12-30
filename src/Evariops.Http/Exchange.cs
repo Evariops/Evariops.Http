@@ -42,6 +42,45 @@ public abstract class Exchange
         }
     }
 
+    private Departure _departure;
+    private CancellationTokenRegistration _transport; // which tells of it, over some versions
+
+    /// <summary>
+    /// Cancelled once nobody waits for the response any more, while a handler still makes it: the client has given the request up or left, or it was cut for being too slow. A handler gives it to what it waits for, and
+    /// one that ends by an <see cref="OperationCanceledException"/> because of it has not failed. One that goes on does no harm.
+    /// </summary>
+    /// <remarks>
+    /// Over HTTP/1.1, a client that ends its side is taken to have left, for that is all that is seen of one that does: a response is sent all the same, since it may have said only that it has no other request. One that
+    /// leaves with more than 64 KB of its body behind it that nobody has read is not seen until they are. What is registered here is to be disposed with the handler.
+    /// </remarks>
+    public CancellationToken ClientLeft
+    {
+        get
+        {
+            CancellationTokenSource source = _departure.Take(out bool isNew);
+            if (isNew)
+                _transport = Leaving.UnsafeRegister(static s => _ = ((CancellationTokenSource)s!).CancelAsync(), source);
+            return source.Token;
+        }
+    }
+
+    /// <summary>What is cancelled when the transport of the request finds that the client has left, unless the request is told of it by <see cref="TellLeft"/>.</summary>
+    private protected virtual CancellationToken Leaving => default;
+
+    private protected void TellLeft() => _departure.Tell();
+
+    /// <summary>The handler is done.</summary>
+    internal void ForgetClient()
+    {
+        _transport.Unregister();
+        _transport = default;
+        _departure.Forget();
+    }
+
+    /// <summary>Why a handler has ended: one that stops since its client has left has not failed.</summary>
+    internal Exception CauseOf(Exception error) =>
+        error is OperationCanceledException && ClientLeft.IsCancellationRequested ? new ClientGoneException("The handler stopped, for its client has left.", error) : error;
+
     /// <summary>The version of HTTP that it speaks (<see cref="HttpVersion"/>).</summary>
     public abstract Version Version { get; }
 

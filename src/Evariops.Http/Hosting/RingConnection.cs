@@ -12,6 +12,8 @@ internal sealed class RingConnection(IRingConnection connection, CancellationTok
 
     public override IPEndPoint? Client => connection.RemoteAddress;
 
+    public override CancellationToken ClientLeft => connection.Closed;
+
     public override Task EndAsync()
     {
         Enter(Phase.Ending);

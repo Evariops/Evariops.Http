@@ -11,6 +11,8 @@ internal sealed class EngineConnection : WireInMemory
     {
         public override IPEndPoint? Client => connection.Client;
 
+        public override CancellationToken ClientLeft => connection.Left;
+
         protected internal override void Abort(string reason) => connection.Aborted = reason;
     }
 

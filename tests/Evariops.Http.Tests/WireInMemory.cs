@@ -34,8 +34,17 @@ internal class WireInMemory : IDuplexPipe
         _answered.Writer.Complete();
     }
 
+    private readonly CancellationTokenSource _left = new();
+
+    /// <summary>Cancelled once the client has left, as a host tells it.</summary>
+    protected CancellationToken Left => _left.Token;
+
     /// <summary>Nothing more is sent.</summary>
-    public ValueTask LeaveAsync() => _sent.Writer.CompleteAsync();
+    public ValueTask LeaveAsync()
+    {
+        _left.Cancel();
+        return _sent.Writer.CompleteAsync();
+    }
 
     /// <summary>What the server has answered and flushed up to now, which is read no more.</summary>
     public byte[] TakeAnswer()

@@ -3,6 +3,7 @@ Evariops.Http.Exchange
 Evariops.Http.Exchange.AddHeader(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.AddTrailer(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.Authority.get -> System.ReadOnlySpan<byte>
+Evariops.Http.Exchange.ClientLeft.get -> System.Threading.CancellationToken
 Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 Evariops.Http.Exchange.GetHeader(int index, out System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.HeaderCount.get -> int
@@ -119,5 +120,6 @@ static Evariops.Http.Tls.TlsProfile.Web.get -> Evariops.Http.Tls.TlsProfile!
 virtual Evariops.Http.Exchange.AcceptWebSocket(bool compresses = false) -> Evariops.Http.WebSockets.WebSocketLink?
 virtual Evariops.Http.Exchange.RespondWith(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
 virtual Evariops.Http.Handler.Invoke(Evariops.Http.Exchange! exchange) -> System.Threading.Tasks.ValueTask
+virtual Evariops.Http.Hosting.ConnectionWatch.ClientLeft.get -> System.Threading.CancellationToken
 virtual Evariops.Http.Hosting.ConnectionWatch.Client.get -> System.Net.IPEndPoint?
 virtual Evariops.Http.ServedHandler.Invoke(Evariops.Http.Exchange! exchange, System.TimeSpan elapsed) -> void

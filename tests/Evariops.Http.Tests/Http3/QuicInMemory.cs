@@ -164,10 +164,22 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
     }
 
     /// <summary>What it was sending is given up.</summary>
-    public void Reset() => _sent.Writer.Complete(new IOException("The client reset the stream."));
+    public void Reset()
+    {
+        _sent.Writer.Complete(new IOException("The client reset the stream."));
+        _left.CancelAsync();
+    }
 
     /// <summary>It reads no more.</summary>
-    public void StopReading() => _answered.Reader.Complete();
+    public void StopReading()
+    {
+        _answered.Reader.Complete();
+        _left.CancelAsync();
+    }
+
+    private readonly CancellationTokenSource _left = new();
+
+    CancellationToken IQuicStream.ClientLeft => _left.Token;
 
     /// <summary>All that the server sends, until it ends its side.</summary>
     public async Task<byte[]> ReadAllAsync()
@@ -233,6 +245,7 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
 
     void IQuicStream.AbortWrite(long error)
     {
+        _left.CancelAsync();
         if (_answerCut.TrySetResult(error))
             Cut(_answered, new IOException($"The server cut its response: {error:x}."));
     }
@@ -246,6 +259,7 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
     /// <summary>The connection is over, and the stream with it.</summary>
     public void Cut(IOException reason)
     {
+        _left.CancelAsync();
         _readRefused.TrySetResult(-1);
         _answerCut.TrySetResult(-1);
         _sent.Reader.CancelPendingRead();

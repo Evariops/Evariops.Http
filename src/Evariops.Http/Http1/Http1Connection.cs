@@ -91,11 +91,11 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         }
                         catch (Exception e) when (e is not RequestException)
                         {
-                            _failure = e;
+                            _failure = CauseOf(e);
                             if (_stage == Stage.Upgraded)
-                                watch.Observer.Failed(e, null, watch.Client); // the request that began the WebSocket is forgotten
+                                watch.Observer.Failed(_failure, null, watch.Client); // the request that began the WebSocket is forgotten
                             else
-                                watch.Observer.Failed(e, this, Client);
+                                watch.Observer.Failed(_failure, this, Client);
                             watch.Told = e;
                             if (_stage != Stage.Nothing)
                                 throw; // the client sees that its response is not whole
@@ -105,6 +105,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         }
                     }
 
+                    ForgetClient();
                     if (_stage == Stage.Upgraded)
                         return;
                     if (_stage == Stage.Whole && !_isChunked && _bodyLeft == _held)
@@ -144,6 +145,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         finally
         {
             _link?.Dispose(); // if its handler did not
+            ForgetClient();
             _share.TryHold(0);
             watch.Waits(ConnectionWatch.For.Nothing);
             if (_stage != Stage.Upgraded)
@@ -208,6 +210,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     }
 
     internal override ConnectionWatch Watch => watch;
+
+    private protected override CancellationToken Leaving => watch.ClientLeft;
 
     public override Version Version => _isOld ? HttpVersion.Version10 : HttpVersion.Version11;
 

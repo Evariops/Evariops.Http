@@ -450,6 +450,51 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         Assert.Equal((long)QuicError.FlowControl, Assert.Single(client.Ends).Error);
     }
 
+    /// <summary>3.5: whoever serves a stream learns that its client wants no more of it, though it neither reads nor writes. One whose client has only said all that it had to does not.</summary>
+    [Theory]
+    [InlineData("stops", true)]
+    [InlineData("resets before all came", true)]
+    [InlineData("resets after all came", false)]
+    [InlineData("ends its side", false)]
+    [InlineData("stops another", false)]
+    [InlineData("closes the connection", true)]
+    [InlineData("is given up", true)]
+    public async Task Who_serves_a_stream_is_told_that_the_client_has_left(string how, bool isTold)
+    {
+        QuicClient client = Client().Connect();
+        client.Say([.. Stream(0, 0, [1, 2, 3]), .. Stream(4, 0, [1])]);
+        IQuicStream stream = await AcceptAsync(client);
+        CancellationToken left = stream.ClientLeft;
+        Assert.False(left.IsCancellationRequested);
+        switch (how)
+        {
+            case "stops":
+                client.Say(Frame(FrameType.StopSending, 0, 9));
+                break;
+            case "resets before all came":
+                client.Say(Frame(FrameType.ResetStream, 0, 9, 4));
+                break;
+            case "resets after all came":
+                client.Say(Frame(FrameType.ResetStream, 0, 9, 3));
+                break;
+            case "ends its side":
+                client.Say(Stream(0, 3, [], isLast: true));
+                break;
+            case "stops another":
+                client.Say(Frame(FrameType.StopSending, 4, 9));
+                break;
+            case "closes the connection":
+                client.Say(Frame(FrameType.CloseByApplication, 0, 0));
+                break;
+            default:
+                stream.AbortWrite(9);
+                break;
+        }
+
+        Assert.Equal(isTold, left.IsCancellationRequested);
+        Assert.Equal(isTold, stream.ClientLeft.IsCancellationRequested);
+    }
+
     /// <summary>3.2: a stream that the client gives up fails for who reads it, but when all of it came before.</summary>
     [Theory]
     [InlineData(false)]

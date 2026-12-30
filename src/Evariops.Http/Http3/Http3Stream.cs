@@ -78,6 +78,8 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
     internal override ConnectionWatch Watch => connection.Watch;
 
+    private protected override CancellationToken Leaving => _quic.ClientLeft;
+
     public override Version Version => HttpVersion.Version30;
 
     internal override bool HasBegun => _started;

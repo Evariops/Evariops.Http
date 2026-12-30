@@ -111,6 +111,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         ReceiveWindow = receiveWindow;
         Credit = Uncredited = 0;
         IsAborted = IsQueued = IsKept = IsServed = false;
+        ForgetClient();
         BeginHead(isEnded);
         _wantsWhole = _hasTold = false;
         Lingered = _waited = _stuck = _silent = 0;
@@ -248,6 +249,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     public void Abort()
     {
         IsAborted = true;
+        TellLeft();
         _lent = default;
         GiveUpRest();
         _readable.Set(Aborted());

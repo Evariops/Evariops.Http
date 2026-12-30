@@ -719,7 +719,8 @@ internal sealed class Http2Connection
     {
         stream.IsServed = true;
         if (error is not null)
-            _watch.Observer.Failed(error, stream, stream.Client);
+            _watch.Observer.Failed(error = stream.CauseOf(error), stream, stream.Client);
+        stream.ForgetClient();
         stream.End(error);
         if (stream.IsWatched)
             _watch.Observer.End(stream, error);

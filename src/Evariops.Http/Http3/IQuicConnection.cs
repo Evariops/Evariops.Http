@@ -27,6 +27,9 @@ internal interface IQuicStream : IAsyncDisposable
     /// <summary>Whether all that the client sent was read, and it has ended its side. Known at the latest once a read gives 0.</summary>
     bool IsEnded { get; }
 
+    /// <summary>Cancelled once the client reads no more of it or gives up what it was sending, or the stream or its connection is given up here: nobody waits for a response any more.</summary>
+    CancellationToken ClientLeft { get; }
+
     /// <summary>Bytes that came, or 0: the client has ended its side.</summary>
     ValueTask<int> ReadAsync(Memory<byte> into);
 

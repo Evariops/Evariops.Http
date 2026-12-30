@@ -1,6 +1,7 @@
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
+using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Hosting;
 
@@ -51,6 +52,10 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
     protected override IDuplexPipe Transport => this;
 
     public override IPEndPoint? Client { get; }
+
+    private Departure _departure;
+
+    public override CancellationToken ClientLeft => _departure.Token;
 
     PipeReader IDuplexPipe.Input => _received.Reader;
 
@@ -107,6 +112,7 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
         }
         finally
         {
+            _departure.Tell();
             await writer.CompleteAsync().ConfigureAwait(false); // however it ended: to the engine, its client has left
         }
     }
@@ -160,5 +166,9 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
     public override void Refuse() => _socket.Dispose();
 
     /// <summary>What receives and what sends end by themselves, and the engine after them.</summary>
-    protected internal override void Abort(string reason) => _socket.Close(0); // resets it: what was not sent is not
+    protected internal override void Abort(string reason)
+    {
+        _socket.Close(0); // resets it: what was not sent is not
+        _departure.Tell(); // what receives may be waiting for the engine
+    }
 }
