@@ -25,9 +25,10 @@ server slower than it was is not taken.
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method | there, minimal |
-| Static files, with precompressed Brotli variants | there; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
+| Static files, with precompressed Brotli variants | there, those above 1 MB read piece by piece as their client takes them; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
+| A bound to what all clients together make the server hold | there (see below) |
 | Connections on io_uring, by Evariops.IO.Rings.Transport | there, and used wherever the system has it |
 | Connections on .NET's sockets, where io_uring is refused, as in a container by default | there, taken without being asked |
 
@@ -47,11 +48,9 @@ server slower than it was is not taken.
 - **Paths**: percent signs and dot segments are not normalized before routing.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
 - **WebSockets**: no subprotocol, no ping of the server's own: a peer that vanished without a word is never noticed.
-- **Slow bodies over HTTP/2**: a client that sends nothing at all is cut after 60 seconds, one that sends a byte now and then is not, as it is over
-  HTTP/1.1 and HTTP/3.
 - **HTTP/3**: a browser comes to it once a response has told it where it is (`alt-svc`), and handlers have to add that field themselves.
-- **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate. A session is
-  known to the process that gave it: behind a balancer, or once the server has started again, a client makes a whole handshake.
+- **TLS**: one certificate for each endpoint, read once: no renewal without a restart, no choice by name (SNI), no client certificate.
+- **Many connections from one client**: nothing is counted by address. Who opens as many as the server takes leaves no place for the others, though the server lives through it.
 
 ## What a release waits for
 
@@ -108,10 +107,29 @@ What follows, in December 2026:
 
 - There is a new exchange of keys each time, by the group of the profile, so who learns the secret of a session later reads nothing of its connections.
 - Nothing is taken before the handshake (0-RTT): who hears it could say it again, and the profile of the NSA forbids it.
-- The server keeps no session. Each client has its own, sealed by a key that never leaves the memory of the process, and that changes every two hours.
+- The server keeps no session. Each client has its own, sealed by a key that never leaves the memory of the process, and that changes every two hours. By choice, nothing shares
+  that key: behind a balancer, or once the server has started again, a client makes a whole handshake.
 - A session lasts two hours, as those of OpenSSL do. One may follow the other for a day: then the server proves who it is again.
 
 HTTP/3 has the same, by the same two profiles.
+
+## What clients can make the server hold
+
+Each connection has bounds of its own: how large a head, a body or a message may be, how many requests run at once, how much of their responses waits. A thousand clients that each stay
+below them could still fill the memory, so there is a bound for all of them together.
+
+- **What is not whole, and what is not taken, counts for all**: bodies and messages on their way, responses that their client does not read, requests of HTTP/2 and HTTP/3 that run.
+  Together they have a quarter of the memory that the process may use, and 16 MB at the least. In a container, .NET takes that memory to be three quarters of the limit.
+- **Past it, who asks for more is refused, and the others are served.** Over HTTP/1.1 that is a 503, and the connection ends; over HTTP/2 a 503, `REFUSED_STREAM` or
+  `ENHANCE_YOUR_CALM`; over HTTP/3 a 503 or `H3_EXCESSIVE_LOAD`; on a WebSocket the code 1013. A response that has begun is cut. The first 16 KB of a connection are not counted: whoever asks for little does not feel it.
+- **Once three quarters of it are taken, patience is short**: a client that takes nothing of its response, or sends nothing of its body, has 5 seconds in the place of 60.
+- **A body has to come at 240 bytes a second**, over each version of HTTP, after its first 5 seconds.
+- **The kernel holds little for who does not read**: 128 KB of a connection that are not on their way yet (`TCP_NOTSENT_LOWAT`), where it would take megabytes. A container pays for that memory too.
+- **Who abuses the protocol is cut at once.** Who only got something wrong has the time to read why.
+
+`HttpServerOptions.MaxConnections` is one for each 256 KB of that same memory, and 1024 at the least, unless it is told otherwise. Many more are fine where clients say little, as on WebSockets.
+A large `Backlog` is not: what a connection sends before it is accepted stays in the kernel, where nothing here can count it. In a box of 1 GB, 4096 of them were too many, and the 512 of the
+default are not.
 
 ## The QUIC in C#
 
