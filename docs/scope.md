@@ -25,7 +25,7 @@ server slower than it was is not taken.
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method | there, minimal |
-| Static files, with precompressed Brotli variants | there; no `ETag`, `Last-Modified`, `Range` nor conditional requests |
+| Static files, with precompressed Brotli variants | there; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
 | Connections on io_uring, by Evariops.IO.Rings.Transport | there, and used wherever the system has it |
@@ -45,6 +45,7 @@ server slower than it was is not taken.
 - **Settings**: the transport, the connections, the backlog and the time to stop can be set; every other limit and delay is a constant.
 - **The end of a request**: a handler is not told that its client has left.
 - **Paths**: percent signs and dot segments are not normalized before routing.
+- **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
 - **WebSockets**: no subprotocol, no ping of the server's own: a peer that vanished without a word is never noticed.
 - **Slow bodies over HTTP/2**: a client that sends nothing at all is cut after 60 seconds, one that sends a byte now and then is not, as it is over
   HTTP/1.1 and HTTP/3.
@@ -121,6 +122,7 @@ library beside the server, which it knows and which does not know it: who has no
 | Packets: their headers, several in a datagram, their numbers; how they are protected, and the keys that change under way; Retry, other versions, connections that were forgotten | there and tested, also with the QUIC of OpenSSL as a client |
 | A connection: its frames, the handshake over them, with both profiles and sessions, its streams and what each end may send, what came and what is told of it, the names of the client, its end | there and tested, without a network nor a clock: datagrams go in and out by calls. HTTP/3 is served over it so |
 | Losses (RFC 9002), how much is on its way at a time (CUBIC, RFC 9438, with the beginning of RFC 9406) and at what pace, and what else takes time: a client that has gone, a handshake that does not end, keys and names that are forgotten | there and tested, over paths that lose, delay and mix up what they carry, in a time that is made up; and with curl and OpenSSL, with datagrams that are lost for good |
+| Another address of the client, and somebody else who says that he is the client (RFC 9000, 9); what routers say (13.4) | there and tested, with clients that move at any moment over the same paths; and over the loopback, with the QUIC of OpenSSL behind a relay |
 | UDP, by io_uring where the system has it and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says: several ports at an address, that the kernel shares the clients among, and up to 54 datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, both ways, with the QUIC of OpenSSL, curl and Firefox as clients |
 | Handlers run by the ring that received their request, as for HTTP/1.1 and HTTP/2 | to be measured first: the thread pool runs them |
 
@@ -129,16 +131,46 @@ library beside the server, which it knows and which does not know it: who has no
 - **Until a client has shown that it is where it says, it is sent three times what came at the most**, and nothing of the application comes or goes before the handshake is over: what
   comes too early is dropped, and the client sends it again.
 - **What is written is copied, up to 512 KB of a connection**, for its writer to go on at once. Past that it is lent, and who wrote it waits until the client has it.
-- **There is no way for a client to move to another address** yet, and it is told so. One whose router gives it another port loses its connection, and makes another. It may change its name.
+- **A connection follows its client to another address**, as when a router has given it another port: the client has to show that it is there, is sent little until it has, and what
+  went to where it was is told again. One that goes elsewhere during its handshake gets another connection. It is told all the same not to move of its own will, from one network to
+  another: it has no other name to use there, and who watches both would know it again.
+- **Routers that fill up are heard before they drop anything** (ECN), on io_uring: a mark of theirs slows a connection down as a loss does, and nothing has to be sent again. .NET's
+  sockets neither tell what datagrams are marked with nor mark them. Where marks are lost on the way, or changed, none is made any more.
 - **On a host that has several addresses, a client is answered from the one that it speaks to**, on io_uring. .NET's sockets do not let that be said, and the system chooses: an endpoint
   is to listen there to each address that clients use, and not to "any".
 - **The thread that receives answers what is short, and leaves the rest to the thread pool**: one client that is sent much does not keep the others of its port waiting, nor on io_uring
   the connections of its ring.
 - **A client does not hear that the server has restarted**: what would end its connection at once is made by a key of the process that had it. It finds out once nothing answers.
-- **A datagram has 1200 bytes**, which every path takes. Most take more, and to find how much (RFC 8899) is to come; so is to hear from routers that they fill up (ECN).
+- **A datagram has 1200 bytes**, which every path takes. Most take more, and to find how much (RFC 8899) is to come.
 - **How much of a path is used is a test**, not a measure: over the simulated ones that lose nothing by themselves, from 1 Mb/s to 1 Gb/s, one response has about nine tenths of it, or more, once
   it is under way. Where one packet in a thousand is lost for no reason, CUBIC gets much less, as it does for TCP.
 - **A packet that was made up costs an exception**: the AES-GCM of .NET has no other way to say that one does not open. A packet for a connection that there is not costs nothing.
+
+## What the suites of others say of it
+
+The tests of this repository are its own, in C#. In December 2026 the suites that others have for servers were run against this one, once, by hand and from outside of the repository, on
+io_uring and on .NET's sockets. What they found wrong is mended, and has a test here.
+
+| Over | Suite | Result |
+|:--|:--|:--|
+| HTTP/3 | h3spec 0.1.15: what a server has to refuse, in QUIC, TLS, HTTP/3 and QPACK | the 85 cases that apply, with both profiles; the other one is of 0-RTT. It was given post-quantum groups: as published, it offers none |
+| | quic-interop-runner, on io_uring, with the clients of AWS (s2n-quic), Cloudflare (quiche), Google (Chrome), Mozilla (neqo), of ngtcp2 and of quic-go | 86 of 87 scenarios. In the other one, quiche's demonstration client loses the end of a request that it could send a part of only |
+| | http3_test, of quiche | 37 of 53. Of the others, 13 want a response of status 400 to a request that is malformed, where its stream is reset, as RFC 9114 has it (4.1.2); one wants `$GET` to be malformed, which RFC 9110 lets a method be; one wants fields without a limit; and one is of who comes first, and has no steady result |
+| | qifs: blocks of QPACK by four encoders, without a table | 25,088 of 25,088 |
+| HTTP/2 | h2spec, strict, in clear and over TLS | 146 of 147; it skips the other one |
+| | http2-conformance-tests | 134 cases, written after the server of Node.js: 117 as they are, and the others are right too by RFC 9113, looked at one by one |
+| | hpack-test-case: blocks of HPACK by six encoders, in 13 ways | 43,875 of 43,875; 31 stories want a larger table than this server has |
+| | The interop client of gRPC, in clear and over TLS | 28 of 28 |
+| | MadeYouReset (CVE-2025-8671) | none of its six ways in |
+| HTTP/1.1 | Http11Probe | 206 of 206, and 55 that are not scored |
+| | h1spec, that of Dropseed and that of uWebSockets | 33 of 33, twice |
+| | http-conformance, of CISPA: 106 rules on responses | no requirement is broken; most rules are on fields that are the application's |
+| | The requests of AWS (http-desync-guardian), Node.js (llhttp), and the attacks that the HTTP Garden found in other servers | nothing is taken for another request than it is. Codings of the body other than chunks are refused, as RFC 9112 lets a server do |
+| | HTTPWookiee, Smuggler | nothing but what this server refuses and might take, as two spaces in the first line |
+| WebSockets | Autobahn | 493 of 517. The 24 others send messages of more than 1 MB, which is the most here; with more room, they go through |
+
+Two things are not covered. The suites for caches and proxies (cache-tests, Co-Advisor, VTest) have nothing to ask of an origin server. And the clients of QUIC that offer no post-quantum
+exchange of keys are refused, as any that has none: those of Meta, Alibaba and LiteSpeed, kwik, quinn and that of Go.
 
 ## Layout of the repository
 
