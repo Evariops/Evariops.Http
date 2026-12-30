@@ -1,7 +1,7 @@
 using System.IO.Enumeration;
 using System.Text;
 using Evariops.Http.Protocol;
-using Microsoft.Win32.SafeHandles;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Files;
 
@@ -26,6 +26,9 @@ public sealed class FileCache
 
         /// <summary>A file that is not for here: too large, or one that cannot be opened. Whoever opens it sees why.</summary>
         File,
+
+        /// <summary>One that a disk has to bring, for who may not wait for it. Once it is in the system's cache, it can be asked for again.</summary>
+        OnDisk,
     }
 
     /// <summary>
@@ -35,6 +38,10 @@ public sealed class FileCache
     private const long Unsettled = 100 * TimeSpan.TicksPerMillisecond;
 
     private readonly Lock _gate = new(); // of what is added and removed. Who reads a file that is there never waits for it
+
+    /// <summary>One of these is held while a file is read, by the hash of its path: of many that ask for the same one, all but the first find it in memory. They wait for no longer than it takes to read it.</summary>
+    private readonly Lock[] _loading = [.. Enumerable.Range(0, 64).Select(static _ => new Lock())];
+
     private readonly FileTable _files = new();
     private readonly RecencyOrder _order = new();
     private long _capacity, _held, _misses, _evictions, _turn;
@@ -132,7 +139,7 @@ public sealed class FileCache
             return true;
         if (!MayKeep(path, now) || HeldBytes + KeptFile.CostOf(path.Length, (long)now.Size) > Capacity)
             return false; // not even read
-        Load(path, hash, out KeptFile? file, out _);
+        Load(path, hash, mayWait: true, out KeptFile? file, out _);
         return file is not null && Keep(file, mayEvict: false);
     }
 
@@ -162,67 +169,91 @@ public sealed class FileCache
     }
 
     /// <summary>A file as it is on the disk now. It is read on the caller's thread, the first time and after each change.</summary>
+    /// <param name="mayWait">Whether that thread may wait for the disk: a ring's may not.</param>
     /// <param name="path">Its path, in UTF-8, without a 0: the kernel would read no further.</param>
     /// <param name="contents">Its bytes, which nobody changes any more: a response may be sent from them while the file is replaced, or leaves.</param>
-    internal Found Find(ReadOnlySpan<byte> path, out ReadOnlyMemory<byte> contents)
+    internal Found Find(ReadOnlySpan<byte> path, bool mayWait, out ReadOnlyMemory<byte> contents)
     {
         contents = default;
         if (!FileIdentity.TryRead(path, out FileIdentity now))
             return Found.Nothing;
         int hash = FileTable.HashOf(path);
-        KeptFile? file = _files.Find(hash, now);
-        if (file is not null)
-        {
-            file.Use(Now);
-            _hits.Add();
-            contents = file.Contents;
+        if (TryGive(hash, now, out contents))
             return Found.Contents;
-        }
-
         if (!MayKeep(path, now))
             return Found.File;
-        Interlocked.Increment(ref _misses);
-        Found found = Load(path, hash, out file, out byte[]? bytes);
-        contents = bytes;
-        if (file is not null)
-            Keep(file, mayEvict: true);
-        return found;
+        lock (_loading[hash & (_loading.Length - 1)])
+        {
+            if (TryGive(hash, now, out contents))
+                return Found.Contents; // somebody else has read it meanwhile
+            Found found = Load(path, hash, mayWait, out KeptFile? file, out byte[]? bytes);
+            if (found == Found.Contents)
+                Interlocked.Increment(ref _misses);
+            contents = bytes;
+            if (file is not null)
+                Keep(file, mayEvict: true);
+            return found;
+        }
+    }
+
+    private bool TryGive(int hash, in FileIdentity now, out ReadOnlyMemory<byte> contents)
+    {
+        contents = default;
+        if (_files.Find(hash, now) is not { } file)
+            return false;
+        file.Use(Now);
+        _hits.Add();
+        contents = file.Contents;
+        return true;
     }
 
     private bool MayKeep(ReadOnlySpan<byte> path, in FileIdentity file) => file.Size <= (ulong)MostPerFile && KeptFile.CostOf(path.Length, (long)file.Size) <= Capacity;
 
     /// <summary>Reads a file. Its contents may be there without a <paramref name="file"/> to keep: somebody is writing to it.</summary>
-    private Found Load(ReadOnlySpan<byte> path, int hash, out KeptFile? file, out byte[]? contents)
+    private Found Load(ReadOnlySpan<byte> path, int hash, bool mayWait, out KeptFile? file, out byte[]? contents)
     {
         file = null;
         contents = null;
+        using RingFileSource? source = RingFileSource.TryOpen(Encoding.UTF8.GetString(path));
+        if (source is null || !FileIdentity.TryRead(source.Handle, out FileIdentity before) || !MayKeep(path, before))
+            return Found.File; // it cannot be opened, or was removed or replaced meanwhile
+        int size = (int)before.Size;
+        byte last = 0;
+        if (!mayWait && size > 64 * 1024 && source.TryRead(size - 1, new Span<byte>(ref last)) < 0)
+            return Found.OnDisk; // before there is memory for a large one, that would be for nothing
+        byte[] bytes = new byte[size];
+        int read = 0;
         try
         {
-            using SafeFileHandle handle = File.OpenHandle(Encoding.UTF8.GetString(path));
-            if (!FileIdentity.TryRead(handle, out FileIdentity before) || !MayKeep(path, before))
-                return Found.File; // it was replaced meanwhile
-            byte[] bytes = new byte[before.Size];
-            int read = 0;
-            while (read < bytes.Length && RandomAccess.Read(handle, bytes.AsSpan(read), read) is > 0 and var more)
+            while (read < size)
+            {
+                int more = source.TryRead(read, bytes.AsSpan(read));
+                if (more < 0)
+                {
+                    if (!mayWait)
+                        return Found.OnDisk;
+                    more = RandomAccess.Read(source.Handle, bytes.AsSpan(read), read);
+                }
+
+                if (more == 0)
+                    break; // it was cut meanwhile
                 read += more;
-            if (read < bytes.Length)
-                bytes = bytes[..read]; // it was cut meanwhile
-            if (!FileIdentity.TryRead(handle, out FileIdentity after))
-                return Found.File;
-            contents = bytes;
-            DateTime changed = DateTime.UnixEpoch.AddSeconds(Math.Max(after.Changed, after.Modified)).AddTicks(Math.Max(after.ChangedNanoseconds, after.ModifiedNanoseconds) / 100);
-            if (before == after && DateTime.UtcNow.Ticks - changed.Ticks > Unsettled) // otherwise someone is writing to it
-                file = new KeptFile(path.ToArray(), hash, after, bytes);
-            return Found.Contents;
-        }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return Found.Nothing; // it has just been removed
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return Found.File;
         }
+
+        if (read < size)
+            bytes = bytes[..read];
+        if (!FileIdentity.TryRead(source.Handle, out FileIdentity after))
+            return Found.File;
+        contents = bytes;
+        DateTime changed = DateTime.UnixEpoch.AddSeconds(Math.Max(after.Changed, after.Modified)).AddTicks(Math.Max(after.ChangedNanoseconds, after.ModifiedNanoseconds) / 100);
+        if (before == after && DateTime.UtcNow.Ticks - changed.Ticks > Unsettled) // otherwise someone is writing to it
+            file = new KeptFile(path.ToArray(), hash, after, bytes);
+        return Found.Contents;
     }
 
     /// <summary>Whether it is kept: it may be larger than all there is, or find no room if no other may leave.</summary>

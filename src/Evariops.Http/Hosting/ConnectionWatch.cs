@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Net;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Hosting;
 
@@ -75,6 +76,9 @@ public abstract class ConnectionWatch
     /// hear of clients that leave (<see cref="Exchange.ClientLeft"/>). Over the other versions, that is seen without it.
     /// </summary>
     public virtual CancellationToken ClientLeft => default;
+
+    /// <summary>The connection, when a ring serves its requests: one that waits for a disk keeps every other of that ring waiting. Null when a thread of the pool does, which may.</summary>
+    internal virtual IRingConnection? ServingRing => null;
 
     /// <summary>When its client is one of these: it says whom each request is of.</summary>
     internal TrustedProxies? Proxies { get; set; }

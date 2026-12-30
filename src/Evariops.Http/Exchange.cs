@@ -4,6 +4,7 @@ using System.Net;
 using Evariops.Http.Compression;
 using Evariops.Http.Protocol;
 using Evariops.Http.WebSockets;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http;
 
@@ -291,6 +292,15 @@ public abstract class Exchange
 
     /// <summary>A piece of the body. Over once the connection has room for the next.</summary>
     public abstract ValueTask WriteAsync(ReadOnlySequence<byte> piece);
+
+    /// <summary>Whether a file goes to the client as it is on the disk, so that nobody has to read it (<see cref="WriteFileAsync"/>): nothing encrypts it, nor cuts it in frames.</summary>
+    internal virtual bool TakesFiles => false;
+
+    /// <summary>
+    /// The next piece of a file, for a response that was started with the length of all that is sent of it. Over once the connection has room for the next. Tells the length of the piece: 0 when the file is
+    /// shorter than it was.
+    /// </summary>
+    internal virtual ValueTask<int> WriteFileAsync(RingFileSource file, long offset, long count) => throw new NotSupportedException();
 
     /// <summary>
     /// Has what was written leave now, the head of the response included. Without it, small pieces over HTTP/1.1 leave together, when there are enough of

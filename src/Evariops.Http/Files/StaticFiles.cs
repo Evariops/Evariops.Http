@@ -1,8 +1,9 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Evariops.Http.Buffers;
 using Evariops.Http.Protocol;
-using Microsoft.Win32.SafeHandles;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Files;
 
@@ -27,7 +28,7 @@ public static class StaticFiles
 
     private static ValueTask Serve(Exchange exchange, byte[] root, FileCache cache)
     {
-        Span<byte> path = stackalloc byte[root.Length + MostName + 3];
+        Span<byte> path = stackalloc byte[root.Length + MostName + Brotli.Length];
         root.CopyTo(path);
         if (!TryName(exchange.Rest, path[root.Length..], out int length))
         {
@@ -35,48 +36,71 @@ public static class StaticFiles
             return default;
         }
 
-        length += root.Length;
-        ReadOnlySpan<byte> type = TypeOf(path[..length]);
         exchange.AddHeader("vary"u8, "accept-encoding"u8);
-        if (exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) && Grammar.Accepts(accepted, "br"u8))
+        bool takesBrotli = exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) && Grammar.Accepts(accepted, "br"u8);
+        return Respond(exchange, cache, path[..(root.Length + length + Brotli.Length)], takesBrotli, mayWait: exchange.Watch.ServingRing is null);
+    }
+
+    private static ReadOnlySpan<byte> Brotli => ".br"u8;
+
+    /// <summary>Sends a file, or its variant. Its path has room behind it for what the name of the variant has more. A thread that may not wait for the disk has a ring do it.</summary>
+    private static ValueTask Respond(Exchange exchange, FileCache cache, Span<byte> path, bool takesBrotli, bool mayWait)
+    {
+        ReadOnlySpan<byte> name = path[..^Brotli.Length];
+        if (takesBrotli)
         {
-            ".br"u8.CopyTo(path[length..]);
-            if (TryRespond(exchange, cache, path[..(length + 3)], type, "br"u8, out ValueTask compressed))
+            Brotli.CopyTo(path[name.Length..]);
+            if (TryRespond(exchange, cache, path, TypeOf(name), isVariant: true, mayWait, out ValueTask compressed))
                 return compressed;
         }
 
-        if (!TryRespond(exchange, cache, path[..length], type, default, out ValueTask sent))
+        if (!TryRespond(exchange, cache, name, TypeOf(name), isVariant: false, mayWait, out ValueTask sent))
             exchange.Respond(404);
         return sent;
     }
 
     /// <summary>False when there is no such file.</summary>
-    private static bool TryRespond(Exchange exchange, FileCache cache, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, ReadOnlySpan<byte> coding, out ValueTask sent)
+    private static bool TryRespond(Exchange exchange, FileCache cache, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, bool isVariant, bool mayWait, out ValueTask sent)
     {
         sent = default;
-        SafeFileHandle? file = null;
-        switch (cache.Find(path, out ReadOnlyMemory<byte> contents))
+        RingFileSource? file = null;
+        switch (cache.Find(path, mayWait, out ReadOnlyMemory<byte> contents))
         {
             case FileCache.Found.Nothing:
-            case FileCache.Found.File when (file = Open(path, isVariant: !coding.IsEmpty)) is null:
+            case FileCache.Found.File when (file = Open(path, isVariant)) is null:
                 return false;
+            case FileCache.Found.OnDisk:
+                sent = Fetch(exchange, cache, [.. path, .. isVariant ? default : Brotli], isVariant);
+                return true;
         }
 
-        if (!coding.IsEmpty)
-            exchange.AddHeader("content-encoding"u8, coding);
+        bool isCounted = file is not null && exchange.Watch.ServingRing is not null && !exchange.TakesFiles;
+        if (isCounted && !HeldBytes.TryTake(Piece))
+        {
+            file!.Dispose();
+            exchange.Respond(503);
+            return true;
+        }
+
+        if (isVariant)
+            exchange.AddHeader("content-encoding"u8, "br"u8);
         if (file is null)
             exchange.RespondWith(type, contents);
         else
-            sent = Read(exchange, type, file);
+            sent = Read(exchange, type, file, isCounted);
         return true;
     }
 
     /// <summary>Null when it was removed since it was found. A variant that cannot be opened is done without: the file itself is there.</summary>
-    private static SafeFileHandle? Open(ReadOnlySpan<byte> path, bool isVariant)
+    private static RingFileSource? Open(ReadOnlySpan<byte> path, bool isVariant)
     {
+        string name = Encoding.UTF8.GetString(path);
+        if (RingFileSource.TryOpen(name) is { } file)
+            return file;
         try
         {
-            return File.OpenHandle(Encoding.UTF8.GetString(path), options: FileOptions.SequentialScan);
+            File.OpenHandle(name).Dispose(); // which says why
+            return RingFileSource.TryOpen(name);
         }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException || (isVariant && e is (IOException or UnauthorizedAccessException)))
         {
@@ -84,39 +108,95 @@ public static class StaticFiles
         }
     }
 
-    /// <summary>One that is not kept.</summary>
-    private static ValueTask Read(Exchange exchange, ReadOnlySpan<byte> type, SafeFileHandle file)
+    /// <summary>
+    /// One that would be kept, and that a disk has to bring first: a ring waits for it, and the thread serves the others meanwhile. It is read piece after piece, and nothing of it stays here but in the system's
+    /// cache, from where it is then read at once: of many clients that ask for it at the same time, one alone has it brought into memory.
+    /// </summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private static async ValueTask Fetch(Exchange exchange, FileCache cache, byte[] path, bool isVariant)
     {
-        long length;
+        if (!HeldBytes.TryTake(Piece))
+        {
+            exchange.Respond(503); // there is no memory left for it to come in
+            return;
+        }
+
+        byte[] piece = ArrayPool<byte>.Shared.Rent(Piece);
         try
         {
-            length = RandomAccess.GetLength(file);
-            exchange.Start(type, length);
+            using RingFileSource? file = Open(path.AsSpan(0, isVariant ? path.Length : path.Length - Brotli.Length), isVariant);
+            long length = file?.Length ?? 0;
+            for (long at = 0; at < length;)
+            {
+                Memory<byte> room = piece.AsMemory(0, (int)Math.Min(Piece, length - at));
+                int count = await file!.ReadAsync(at, room, next: length - at - room.Length).ConfigureAwait(false);
+                if (count == 0)
+                    break;
+                at += count;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(piece);
+            HeldBytes.Give(Piece);
+        }
+
+        await Respond(exchange, cache, path, takesBrotli: isVariant, mayWait: true).ConfigureAwait(false);
+    }
+
+    /// <summary>One that is not kept.</summary>
+    private static ValueTask Read(Exchange exchange, ReadOnlySpan<byte> type, RingFileSource file, bool isCounted)
+    {
+        try
+        {
+            exchange.Start(type, file.Length);
         }
         catch
         {
-            file.Dispose();
+            End(file, isCounted);
             throw;
         }
 
-        return Send(exchange, file, length);
+        return Send(exchange, file, isCounted);
     }
 
+    private static void End(RingFileSource file, bool isCounted)
+    {
+        file.Dispose();
+        if (isCounted)
+            HeldBytes.Give(Piece);
+    }
+
+    private const int Piece = 64 * 1024;
+
     /// <summary>
-    /// A file of any size, of which no more is in memory than what the client is about to take. Its beginning is read at once: a connection that is asked for many files counts what it holds of the first
-    /// before it is asked for the next.
+    /// A file of any size, of which no more is in memory than what the client is about to take, and nothing at all when it can be sent as it is on the disk. Its beginning is read at once if no disk is to be
+    /// waited for: a connection that is asked for many files counts what it holds of the first before it is asked for the next.
     /// </summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private static async ValueTask Send(Exchange exchange, SafeFileHandle file, long length)
+    private static async ValueTask Send(Exchange exchange, RingFileSource file, bool isCounted)
     {
-        const int Piece = 64 * 1024;
-        byte[] piece = ArrayPool<byte>.Shared.Rent(Piece);
+        long length = file.Length;
+        byte[]? piece = null;
         try
         {
             for (long at = 0; at < length && exchange.Verb != Verb.Head;)
             {
+                int count;
+                if (exchange.TakesFiles)
+                {
+                    count = await exchange.WriteFileAsync(file, at, length - at).ConfigureAwait(false);
+                    if (count == 0)
+                        return;
+                    at += count;
+                    continue;
+                }
+
+                piece ??= ArrayPool<byte>.Shared.Rent(Piece);
                 Memory<byte> room = piece.AsMemory(0, (int)Math.Min(Piece, length - at)); // of what was told, whatever is added to it meanwhile
-                int count = at == 0 ? RandomAccess.Read(file, room.Span, at) : await RandomAccess.ReadAsync(file, room, at).ConfigureAwait(false);
+                count = exchange.Watch.ServingRing is not null ? await file.ReadAsync(at, room, next: length - at - room.Length).ConfigureAwait(false)
+                    : at == 0 ? RandomAccess.Read(file.Handle, room.Span, at)
+                    : await RandomAccess.ReadAsync(file.Handle, room, at).ConfigureAwait(false);
                 if (count == 0)
                     return; // it is shorter now: the client sees that
                 await exchange.WriteAsync(new ReadOnlySequence<byte>(room[..count])).ConfigureAwait(false);
@@ -125,8 +205,9 @@ public static class StaticFiles
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(piece); // a piece is copied, or has left, once it is written
-            file.Dispose();
+            if (piece is not null)
+                ArrayPool<byte>.Shared.Return(piece); // a piece is copied, or has left, once it is written
+            End(file, isCounted);
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Text;
+using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -8,6 +9,7 @@ using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Protocol;
 using Evariops.Http.WebSockets;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Http1;
 
@@ -902,6 +904,30 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             output.Write("\r\n"u8);
         _unflushed = true;
         return output.UnflushedBytes < 32 * 1024 ? default : FlushOrThrow();
+    }
+
+    internal override bool TakesFiles => watch.ServingRing is { } ring && ReferenceEquals(ring.Output, output); // otherwise there is TLS between them
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    internal override async ValueTask<int> WriteFileAsync(RingFileSource file, long offset, long count)
+    {
+        // Nothing of it is in our memory, or 64 KB at the most, once a disk has brought them: that is not counted. But a client that takes nothing is given a minute, for each piece
+        const int Longest = 128 * 1024;
+        Debug.Assert(_stage == Stage.Started && count <= _toWrite && Verb != Verb.Head);
+        int length;
+        try
+        {
+            length = await file.WriteAsync(watch.ServingRing!, offset, count, Longest).ConfigureAwait(false);
+        }
+        catch (EndOfStreamException)
+        {
+            return 0;
+        }
+
+        _toWrite -= length;
+        _unflushed = true;
+        await FlushOrThrow().ConfigureAwait(false);
+        return length;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]

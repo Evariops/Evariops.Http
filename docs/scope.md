@@ -25,7 +25,7 @@ server slower than it was is not taken.
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method | there, minimal. A path is one however its client writes it (RFC 3986, 6.2.2): needless escapes and segments of dots are gone before a route is looked for, and an escaped slash ends no segment. Empty segments stay, and a proxy in front may see that otherwise |
-| Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
+| Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them, or sent from the system's cache without being read; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
 | A cache of these files (`FileCache`), bounded, that the application drives | there (see below). It keeps those asked for last, not yet those asked for most |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
@@ -83,8 +83,19 @@ Router router = new Router()
 - **It says how it does**: `HeldBytes`, `Count`, `Hits`, `Misses` and `Evictions`. When as many leave as are read, what is asked for does not fit.
 - **It is never behind the disk.** Each request asks the kernel whether the file is still the one that was read. Nothing has to be removed because it changed.
 
-What it does not do yet: weigh how often a file is asked for. A client that asks for every file once makes those leave that all the others want. Which file leaves is decided in one place (`RecencyOrder`), for that. And a file
-is still read on the thread that asks for it, that of a ring: the connections beside it wait for the disk.
+What it does not do yet: weigh how often a file is asked for. A client that asks for every file once makes those leave that all the others want. Which file leaves is decided in one place (`RecencyOrder`), for that.
+
+**On io_uring, nobody waits for the disk of another.** A ring serves many connections by one thread, and what a disk has to bring is read by the kernel while that thread serves the others:
+
+- A file that is to be kept comes into the system's cache first, 64 KB after 64 KB, and is read from there. Of many clients that ask for it at once, one has it brought into memory, and the others find it there.
+- A larger one leaves from the system's cache without being read, over HTTP/1.1 in clear (`sendfile`, 128 KB at a time): a client that takes its time holds nothing of ours. Over TLS and the other versions its bytes have to be
+  seen: they are read by the ring, a piece ahead of the client.
+- What the disk is asked for comes into memory that is counted with all that clients make the server hold: without room for it, the answer is a 503.
+- To look a name up may still wait for the disk, where the system has forgotten the directory, and so may opening the file.
+
+Where the thread pool serves (`HandlersMayBlock`, .NET's sockets, HTTP/3), a thread waits for the first piece of a file, and nobody else does.
+
+**A file is to be replaced by renaming another**, as deployments do. One that is written to while it is sent may arrive as a mix of both contents, and one that becomes shorter ends the connection.
 
 ## The TLS in C#
 

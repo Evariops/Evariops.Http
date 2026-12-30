@@ -5,14 +5,16 @@ using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Hosting;
 
-/// <summary>A connection on io_uring: its requests are served by the ring that received them, which sends their responses.</summary>
-internal sealed class RingConnection(IRingConnection connection, CancellationToken stopping) : ByteConnection(connection.Input, stopping)
+/// <summary>A connection on io_uring: its requests are served by the ring that received them, which sends their responses, or by the thread pool when handlers may block.</summary>
+internal sealed class RingConnection(IRingConnection connection, bool handlersMayBlock, CancellationToken stopping) : ByteConnection(connection.Input, stopping)
 {
     protected override IDuplexPipe Transport => connection;
 
     public override IPEndPoint? Client => connection.RemoteAddress;
 
     public override CancellationToken ClientLeft => connection.Closed;
+
+    internal override IRingConnection? ServingRing => handlersMayBlock ? null : connection;
 
     public override Task EndAsync()
     {
@@ -32,13 +34,13 @@ internal sealed class RingConnection(IRingConnection connection, CancellationTok
 }
 
 /// <summary>An address listened to by io_uring.</summary>
-internal sealed class RingListener(IRingListener listener, CancellationToken stopping) : ServerListener
+internal sealed class RingListener(IRingListener listener, bool handlersMayBlock, CancellationToken stopping) : ServerListener
 {
     public override IPEndPoint Address { get; } = listener.Address;
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public override async ValueTask<ServerConnection?> AcceptAsync() =>
-        await listener.AcceptAsync().ConfigureAwait(false) is { } connection ? new RingConnection(connection, stopping) : null;
+        await listener.AcceptAsync().ConfigureAwait(false) is { } connection ? new RingConnection(connection, handlersMayBlock, stopping) : null;
 
     public override ValueTask UnbindAsync() => listener.UnbindAsync();
 

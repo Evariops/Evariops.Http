@@ -1,9 +1,12 @@
 using System.Buffers;
+using System.Net;
 using System.Text;
 using Evariops.Http.Buffers;
+using Evariops.Http.Files;
 using Evariops.Http.Tests.Http2;
 using Evariops.Http.Tests.Http3;
 using Evariops.Http.WebSockets;
+using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
 namespace Evariops.Http.Resilience;
@@ -389,5 +392,42 @@ public sealed class SharedMemory : IDisposable
         byte[] length = BitConverter.GetBytes((long)into.Length);
         Array.Reverse(length);
         return [0xC2, 0xFF, .. length, 0, 0, 0, 0, .. into.Written];
+    }
+
+    /// <summary>What a ring reads of a disk comes into memory that is counted: many files that nobody has asked for lately, asked for at once, are refused once there is no more. Nothing is counted afterwards.</summary>
+    [Theory]
+    [InlineData("small")]
+    [InlineData("large")]
+    public async Task Files_that_disks_have_to_bring(string file)
+    {
+        Assert.SkipUnless(RingTransport.IsAvailable(), "io_uring is not available here.");
+        DirectoryInfo directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, file);
+            await File.WriteAllBytesAsync(path, new byte[file == "small" ? 100_000 : 3 * Megabyte], TestContext.Current.CancellationToken);
+            await using HttpServer server = new HttpServer(new Router().Map(Verb.Get, "/files/", StaticFiles.Of(directory.FullName)), new HttpServerOptions { Transport = HttpTransport.Rings })
+                .ListenHttp2(new IPEndPoint(IPAddress.Loopback, 0));
+            server.Start();
+            using var client = new HttpClient();
+            HeldBytes.Most = HeldBytes.Now + 50_000; // less than a piece
+            bool isInMemory = file == "small" && new DriveInfo(path).DriveFormat != "tmpfs"; // a disk's file system says that it has it: it is read at once
+            Assert.Equal(isInMemory ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, await StatusAsync());
+            HeldBytes.Most = _before + Most;
+            for (int i = 0; i < 20; i++)
+                Assert.Equal(HttpStatusCode.OK, await StatusAsync());
+            Assert.InRange(Held, 0, 0);
+
+            async Task<HttpStatusCode> StatusAsync()
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{server.Addresses[0].Port}/files/{file}") { Version = HttpVersion.Version20, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
+                using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+                return response.StatusCode;
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 }

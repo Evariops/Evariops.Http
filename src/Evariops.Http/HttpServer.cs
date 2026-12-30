@@ -134,7 +134,7 @@ public sealed class HttpServer : IAsyncDisposable
                     listeners.Add(endpoint.Listens is not null
                         ? endpoint.Listens(context)
                         : rings is not null
-                        ? new RingListener(rings.Listen(endpoint.Address), _stopping.Token)
+                        ? new RingListener(rings.Listen(endpoint.Address), _options.HandlersMayBlock, _stopping.Token)
                         : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell));
                 }
             }

@@ -11,7 +11,7 @@ public sealed class FileCacheTests : IDisposable
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
     private static string? Read(FileCache cache, string path) =>
-        cache.Find(Encoding.UTF8.GetBytes(path), out ReadOnlyMemory<byte> contents) == FileCache.Found.Contents ? Encoding.UTF8.GetString(contents.Span) : null;
+        cache.Find(Encoding.UTF8.GetBytes(path), mayWait: true, out ReadOnlyMemory<byte> contents) == FileCache.Found.Contents ? Encoding.UTF8.GetString(contents.Span) : null;
 
     private string PathOf(string name) => Path.Combine(_directory, name);
 
@@ -119,7 +119,7 @@ public sealed class FileCacheTests : IDisposable
         string[] paths = await MakeAsync(1001, "a");
         foreach (FileCache cache in (FileCache[])[new(mostPerFile: 1000), new(capacity: 1001), new(capacity: 0)])
         {
-            Assert.Equal(FileCache.Found.File, cache.Find(Encoding.UTF8.GetBytes(paths[0]), out _));
+            Assert.Equal(FileCache.Found.File, cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out _));
             Assert.Equal((0, 0, 0), (cache.Count, cache.HeldBytes, cache.Misses));
         }
 
@@ -178,7 +178,7 @@ public sealed class FileCacheTests : IDisposable
     {
         string[] paths = await MakeAsync(100, "a", "b", "c");
         var cache = new FileCache();
-        cache.Find(Encoding.UTF8.GetBytes(paths[0]), out ReadOnlyMemory<byte> given);
+        cache.Find(Encoding.UTF8.GetBytes(paths[0]), mayWait: true, out ReadOnlyMemory<byte> given);
         Read(cache, paths[1]);
         Read(cache, paths[2]);
         Assert.True(cache.Remove(paths[0]));
@@ -228,5 +228,20 @@ public sealed class FileCacheTests : IDisposable
         cache.Clear();
         Assert.Equal((0, 0), (cache.Count, cache.HeldBytes)); // what came in is what went out
         Assert.InRange(cache.Hits + cache.Misses, 79_000, 80_000); // two threads may count as one now and then
+    }
+
+    /// <summary>A thread that serves others asks without waiting, and nothing of the file is in memory for it.</summary>
+    [Fact]
+    public async Task What_a_disk_has_to_bring_is_said_to_who_may_not_wait()
+    {
+        string[] paths = await MakeAsync(900_000, "a"); // of a file system in memory: it does not say what it has, and is taken as a disk is
+        byte[] name = Encoding.UTF8.GetBytes(paths[0]);
+        Assert.SkipUnless(new DriveInfo(paths[0]).DriveFormat == "tmpfs", "Here it is on a disk, which may have it in memory.");
+        var cache = new FileCache();
+        Assert.Equal(FileCache.Found.OnDisk, cache.Find(name, mayWait: false, out _));
+        Assert.Equal((0, 0), (cache.Count, cache.Misses));
+        Assert.Equal(FileCache.Found.Contents, cache.Find(name, mayWait: true, out _));
+        Assert.Equal(FileCache.Found.Contents, cache.Find(name, mayWait: false, out _));
+        Assert.Equal((1, 1, 1), (cache.Count, cache.Misses, cache.Hits));
     }
 }
