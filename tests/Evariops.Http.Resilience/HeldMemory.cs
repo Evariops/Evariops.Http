@@ -85,8 +85,19 @@ public sealed class HeldMemory
                         : "GET /files/large HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray());
                 }
 
-                await Task.Delay(300, TestContext.Current.CancellationToken); // files are read elsewhere
-                Assert.All(all, static c => Assert.InRange(c.TakeAnswer().Length, 64, 8 * Megabyte));
+                await Task.Delay(300, TestContext.Current.CancellationToken); // files are read elsewhere, as far as they are to be
+                foreach (EngineConnection connection in all)
+                {
+                    int length = connection.TakeAnswer().Length;
+                    for (int i = 0; i < 2000 && length < 64; i++)
+                    {
+                        await Task.Delay(5, TestContext.Current.CancellationToken);
+                        length += connection.TakeAnswer().Length;
+                    }
+
+                    Assert.InRange(length, 64, 8 * Megabyte);
+                }
+
                 return all;
             });
             Assert.True(held < 16 * Megabyte, $"{held:N0} bytes");

@@ -374,7 +374,9 @@ public abstract class QuicEndpointTests : IAsyncDisposable
         // There is an end to it, whoever they are
         for (int i = 0; i < 2 * 16 * Backlog; i++)
             await _stranger.SendToAsync(Hello((byte)i, token: token, length: 1200 + i / 256), _endpoint.Address, Cancelled);
-        await Task.Delay(100, Cancelled);
+        for (int i = 0; i < 2000 && _endpoint.Known < 16 * Backlog; i++)
+            await Task.Delay(5, Cancelled);
+        await Task.Delay(100, Cancelled); // for more of them to come, which begin nothing
         Assert.InRange(_endpoint.Known, 16 * Backlog, 16 * Backlog + 1);
     }
 

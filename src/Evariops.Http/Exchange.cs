@@ -71,9 +71,9 @@ public abstract class Exchange
     {
         get
         {
-            CancellationTokenSource source = _departure.Take(out bool isNew);
+            Departure.Source source = _departure.Take(Watch, out bool isNew);
             if (isNew)
-                _transport = Leaving.UnsafeRegister(static s => _ = ((CancellationTokenSource)s!).CancelAsync(), source);
+                _transport = Leaving.UnsafeRegister(static s => ((Departure.Source)s!).Tell(), source);
             return source.Token;
         }
     }

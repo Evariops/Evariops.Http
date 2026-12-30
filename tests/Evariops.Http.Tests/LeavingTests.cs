@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Text;
 using Evariops.Http.Hosting;
 using Evariops.Http.Tests.Http3;
@@ -43,6 +44,13 @@ public sealed class LeavingTests
             .Map(Verb.Post, "/waits/{*rest}", async exchange =>
             {
                 Begun("post").SetResult(exchange.ClientLeft);
+                await Task.Delay(Timeout.Infinite, exchange.ClientLeft);
+            })
+            // Has something done once its client has left, which fails
+            .Map(Verb.Get, "/fails-then/{*rest}", async exchange =>
+            {
+                await using CancellationTokenRegistration then = exchange.ClientLeft.Register(static () => throw new InvalidOperationException("on purpose"));
+                Begun("a").SetResult(exchange.ClientLeft);
                 await Task.Delay(Timeout.Infinite, exchange.ClientLeft);
             })
             // Asks once it has something to tell, and tells it
@@ -129,6 +137,37 @@ public sealed class LeavingTests
         Assert.Equal("a", Assert.Single(_stopped));
         Assert.Empty(_failed.Failures); // it did what it was asked to
         Assert.Single(_served);
+    }
+
+    /// <summary>What an application does then is its own, and so is what it throws: nobody waits for that, and it is told of all the same.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task What_fails_once_a_client_has_left_is_told_of(int version)
+    {
+        var client = new IPEndPoint(IPAddress.Loopback, 5);
+        if (version == 3)
+        {
+            var quic = new QuicInMemory(_router, _observer);
+            await quic.AskAsync(Http3Client.Block(Http3Client.Request("GET", "/fails-then/a")));
+            await BegunAsync("a");
+            quic.Leave();
+        }
+        else
+        {
+            EngineConnection connection = Connect(isHttp2: version == 2);
+            connection.Client = client;
+            await connection.SendAsync(version == 1 ? Encoding.ASCII.GetBytes(Get("/fails-then/a")) : [.. Preface, .. Ask(1, "/fails-then/a")]);
+            await BegunAsync("a");
+            await connection.LeaveAsync();
+        }
+
+        await UntilAsync(() => !_served.IsEmpty && _failed.Failures.Length > 0);
+        Logbook.Line told = Assert.Single(_failed.Failures);
+        Assert.Equal("on purpose", Assert.IsType<InvalidOperationException>(told.Exception).Message);
+        if (version != 3) // nobody says where that one is
+            Assert.Equal(client.ToString(), told.Of["Client"]);
     }
 
     /// <summary>What is left is one request, and not those beside it.</summary>

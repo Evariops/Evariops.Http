@@ -403,7 +403,7 @@ public sealed class ConnectionLifeTests
         Assert.Equal([0x89, 0], BodyOf(Read(await stream.TakeAsync())));
         if (hasVanished)
         {
-            await Task.Delay(50, TestContext.Current.CancellationToken); // the ping has left
+            await stream.TakenAsync();
             _connection.Wait(30);
             Assert.Equal(0x10C, await stream.AnswerCut); // the request is cancelled
             return;
