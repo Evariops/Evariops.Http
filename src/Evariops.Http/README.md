@@ -69,10 +69,43 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 | a `byte[]`, a `ReadOnlyMemory<byte>` | bytes |
 | null | a 404, when its code says that it may: its type is `User?`, or a value that it returns may be null. If it says that it never is, that is a mistake: a 500, that is logged |
 | nothing | what the exchange was told, or a 204 |
+| a `Reply`, a `Reply<T>` | another status, and a value of any of these types if it has one (see below) |
 | a `Task`, a `ValueTask` | the same, once it is over |
 
 The code that does this is generated as the application is built, and nothing is looked up as it runs: it is what one would write, and it goes through trimming and native compilation. What it cannot do is an error of
 the build (`EVHTTP001` and those that follow), and so is `exchange => SaveAsync(exchange)`, that nobody would wait for.
+
+### Another status than 200
+
+A value is a 200, unless the exchange was told another status. A `Reply` says it with the value:
+
+```csharp
+app.MapPost("/users", (User user) => Reply.Created($"/users/{user.Id}", user)); // 201, and where it is
+app.MapGet("/old", () => Reply.Redirect("/new", 308));
+app.MapPut("/users/{id}", Reply<User> (int id, User user) =>
+    id == user.Id ? Save(user) : Reply.Problem(422, "The id is not that of the path."));
+```
+
+There are `Ok`, `Created`, `NoContent`, `NotFound`, `Redirect` and `Problem`, and `Of` for any other status. A handler that returns a value or a `Reply`, as the last one, says so before its parameters: `Reply<User>`.
+C# does not make a reply of an interface by itself: an `IEnumerable<User>` goes by `Reply.Ok(users)`. For other header fields, take the `Exchange` too. A test may call the handler alone, and look at what it returns.
+
+### What is wrong
+
+A problem is told in JSON, `application/problem+json`, as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) has it. `exchange.Problem(422, "...")` gives the same without a `Reply`:
+
+```json
+{"title":"Unprocessable Content","status":422,"detail":"The id is not that of the path."}
+```
+
+The server tells so what a client can put right itself, by the names that the client knows and never by those of your code:
+
+| | |
+|:--|:--|
+| 400 | a parameter that is missing or is not what it has to be: `'id', in the path, has to be a whole number from -2147483648 to 2147483647.` An `enum` of up to 20 names has them listed |
+| 400 | a body that does not read: `The body has a value of another kind than it should, at $.id` |
+| 413, 415 | a body that is too long, or that does not say that it is JSON |
+
+Any other error is its status alone. Why a handler failed is for the log, and a `RequestException` that you throw has a reason that nobody else reads.
 
 ## JSON
 

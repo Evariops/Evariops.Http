@@ -27,6 +27,12 @@ internal static class JsonBodies
         Respond(exchange, serializer, serializer.Serialize(value));
     }
 
+    public static void Respond(Exchange exchange, in ProblemDetails problem)
+    {
+        SimdJsonSerializer serializer = Take();
+        Respond(exchange, serializer, serializer.Serialize(problem), ProblemDetails.ContentType);
+    }
+
     public static void Respond<T>(Exchange exchange, ReadOnlySpan<T> values) where T : ISimdJsonSerializable<T>
     {
         SimdJsonSerializer serializer = Take();
@@ -47,9 +53,11 @@ internal static class JsonBodies
         return serializer;
     }
 
-    private static void Respond(Exchange exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json)
+    private static void Respond(Exchange exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json) => Respond(exchange, serializer, json, ContentType);
+
+    private static void Respond(Exchange exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json, ReadOnlySpan<byte> contentType)
     {
-        exchange.Respond(ContentType, json);
+        exchange.Respond(contentType, json);
         if (json.Length <= MostKept)
             t_serializer = serializer;
     }
@@ -79,7 +87,7 @@ internal static class JsonBodies
     {
         bool isJson = false;
         if (exchange.TryGetHeader("content-type"u8, out ReadOnlySpan<byte> type) && !(isJson = IsJson(type)))
-            RequestException.Throw(415, $"The body is not JSON in UTF-8: '{Encoding.Latin1.GetString(type)}'.");
+            throw NotJson($"The body is not JSON in UTF-8: '{Encoding.Latin1.GetString(type)}'.");
         ValueTask<ReadOnlySequence<byte>> body = exchange.ReadWholeAsync(most);
         return body.IsCompletedSuccessfully ? new(Read(body.Result, isJson, reader)) : WaitAsync(body, isJson, reader);
     }
@@ -92,7 +100,7 @@ internal static class JsonBodies
         if (body.IsEmpty && default(T) is null)
             return default; // there is none, which a handler may allow
         if (!isJson)
-            RequestException.Throw(415, "The body does not say that it is JSON.");
+            throw NotJson("The body does not say that it is JSON.");
         SimdJsonException? wrong;
         T? value;
         if (body.IsSingleSegment)
@@ -108,8 +116,22 @@ internal static class JsonBodies
             ArrayPool<byte>.Shared.Return(whole);
         }
 
-        return wrong is null ? value : throw new RequestException(400, "The body does not read as what is expected: " + wrong.Message);
+        return wrong is null ? value : throw new RequestException(400, "The body does not read as what is expected: " + wrong.Message) { Detail = Explain(wrong) };
     }
+
+    private static RequestException NotJson(string reason) => new(415, reason) { Detail = "The body has to be JSON in UTF-8, and to say so by its Content-Type: application/json." };
+
+    /// <summary>What the client is told of a body that does not read: what is wrong and where, by the names that JSON has. The message of the exception has those of our types, too.</summary>
+    private static string Explain(SimdJsonException wrong) => wrong.Error switch
+    {
+        SimdJsonError.UnexpectedType => $"The body has a value of another kind than it should, at {wrong.Path}",
+        SimdJsonError.NumberOutOfRange => $"The body has a number that is too large or too precise, at {wrong.Path}",
+        SimdJsonError.InvalidValue => $"The body has a value that is not valid, at {wrong.Path}",
+        SimdJsonError.UnknownProperty => $"The body has a property that it should not, at {wrong.Path}",
+        SimdJsonError.MissingRequiredProperty => wrong.Message, // which has the name that JSON has
+        SimdJsonError.DepthExceeded => "The body has too many values within one another.",
+        _ => $"The body is no valid JSON: {wrong.Message}", // of its text alone, which has no type
+    };
 
     /// <summary>
     /// Whether a type is that of JSON, <c>application/json</c> or one that is made of it, <c>application/problem+json</c>, in UTF-8. Any page of another site may have a browser send a body of text here: only one

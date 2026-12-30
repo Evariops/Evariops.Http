@@ -11,6 +11,7 @@ Evariops.Http.Exchange.Json<T>(System.Collections.Generic.IEnumerable<T>? values
 Evariops.Http.Exchange.Json<T>(System.ReadOnlySpan<T> values) -> void
 Evariops.Http.Exchange.Json<T>(T? value) -> void
 Evariops.Http.Exchange.Path.get -> System.ReadOnlySpan<byte>
+Evariops.Http.Exchange.Problem(int status, string! detail) -> void
 Evariops.Http.Exchange.Query.get -> System.ReadOnlySpan<byte>
 Evariops.Http.Exchange.ReadJsonArrayAsync<T>(int most = 1048576) -> System.Threading.Tasks.ValueTask<T?[]?>
 Evariops.Http.Exchange.ReadJsonAsync<T>(int most = 1048576) -> System.Threading.Tasks.ValueTask<T?>
@@ -93,6 +94,21 @@ Evariops.Http.HttpTransport.Rings = 1 -> Evariops.Http.HttpTransport
 Evariops.Http.HttpTransport.Sockets = 2 -> Evariops.Http.HttpTransport
 Evariops.Http.IRoutes
 Evariops.Http.IRoutes.Add(Evariops.Http.Verb verb, string! path, Evariops.Http.Handler! handler) -> void
+Evariops.Http.Reply
+Evariops.Http.Reply.Detail.get -> string?
+Evariops.Http.Reply.Equals(Evariops.Http.Reply other) -> bool
+Evariops.Http.Reply.Location.get -> string?
+Evariops.Http.Reply.Reply() -> void
+Evariops.Http.Reply.Send(Evariops.Http.Exchange! exchange) -> void
+Evariops.Http.Reply.Status.get -> int
+Evariops.Http.Reply<T>
+Evariops.Http.Reply<T>.Detail.get -> string?
+Evariops.Http.Reply<T>.Equals(Evariops.Http.Reply<T> other) -> bool
+Evariops.Http.Reply<T>.Location.get -> string?
+Evariops.Http.Reply<T>.Reply() -> void
+Evariops.Http.Reply<T>.Status.get -> int
+Evariops.Http.Reply<T>.TryBegin(Evariops.Http.Exchange! exchange, out T value) -> bool
+Evariops.Http.Reply<T>.Value.get -> T?
 Evariops.Http.RequestException
 Evariops.Http.RequestException.RequestException(int status, string! reason) -> void
 Evariops.Http.RequestException.Status.get -> int
@@ -139,6 +155,21 @@ abstract Evariops.Http.Hosting.ConnectionWatch.Abort(string! reason) -> void
 static Evariops.Http.Files.StaticFiles.Of(string! directory, Evariops.Http.Files.FileCache? cache = null) -> Evariops.Http.Handler!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, System.Collections.Generic.IReadOnlyList<Evariops.Http.Tls.TlsCertificate!>! tls, Evariops.Http.Tls.TlsCryptography? cryptography = null) -> System.Threading.Tasks.Task!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
+static Evariops.Http.Reply.Created(string! location) -> Evariops.Http.Reply
+static Evariops.Http.Reply.Created<T>(string! location, T value) -> Evariops.Http.Reply<T>
+static Evariops.Http.Reply.NoContent() -> Evariops.Http.Reply
+static Evariops.Http.Reply.NotFound() -> Evariops.Http.Reply
+static Evariops.Http.Reply.Of(int status) -> Evariops.Http.Reply
+static Evariops.Http.Reply.Of<T>(int status, T value) -> Evariops.Http.Reply<T>
+static Evariops.Http.Reply.Ok<T>(T value) -> Evariops.Http.Reply<T>
+static Evariops.Http.Reply.Problem(int status, string! detail) -> Evariops.Http.Reply
+static Evariops.Http.Reply.Redirect(string! location, int status = 302) -> Evariops.Http.Reply
+static Evariops.Http.Reply.operator !=(Evariops.Http.Reply left, Evariops.Http.Reply right) -> bool
+static Evariops.Http.Reply.operator ==(Evariops.Http.Reply left, Evariops.Http.Reply right) -> bool
+static Evariops.Http.Reply<T>.implicit operator Evariops.Http.Reply<T>(Evariops.Http.Reply reply) -> Evariops.Http.Reply<T>
+static Evariops.Http.Reply<T>.implicit operator Evariops.Http.Reply<T>(T value) -> Evariops.Http.Reply<T>
+static Evariops.Http.Reply<T>.operator !=(Evariops.Http.Reply<T> left, Evariops.Http.Reply<T> right) -> bool
+static Evariops.Http.Reply<T>.operator ==(Evariops.Http.Reply<T> left, Evariops.Http.Reply<T> right) -> bool
 static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
 static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, System.Delegate! handler) -> T
@@ -172,3 +203,9 @@ Evariops.Http.HttpServerOptions.Cryptography.get -> Evariops.Http.Tls.TlsCryptog
 Evariops.Http.HttpServerOptions.Cryptography.init -> void
 Evariops.Http.Tls.TlsCryptography
 static Evariops.Http.Tls.TlsCryptography.DotNet.get -> Evariops.Http.Tls.TlsCryptography!
+~override Evariops.Http.Reply.Equals(object obj) -> bool
+override Evariops.Http.Reply.GetHashCode() -> int
+~override Evariops.Http.Reply.ToString() -> string
+~override Evariops.Http.Reply<T>.Equals(object obj) -> bool
+override Evariops.Http.Reply<T>.GetHashCode() -> int
+~override Evariops.Http.Reply<T>.ToString() -> string

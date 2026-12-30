@@ -320,7 +320,8 @@ public abstract class Exchange
     /// <param name="most">The longest that it may be, 1 MiB unless it is told otherwise.</param>
     /// <returns>The value, which is not of this exchange: it may be kept. Null when the body is <c>null</c>, or there is none.</returns>
     /// <exception cref="RequestException">
-    /// The client gets it, unless it is caught: a 400 for what does not read as such a value, a 413 for more than may be, and a 415 for a body that does not say that it is JSON in UTF-8 (<c>application/json</c>).
+    /// The client gets it, unless it is caught, and is told why: a 400 for what does not read as such a value, a 413 for more than may be, and a 415 for a body that does not say that it is JSON in UTF-8
+    /// (<c>application/json</c>).
     /// </exception>
     public ValueTask<T?> ReadJsonAsync<T>(int most = MostJson) where T : ISimdJsonSerializable<T> => JsonBodies.ReadAsync<T>(this, most);
 
@@ -509,6 +510,58 @@ public abstract class Exchange
     /// <typeparam name="T">What they are: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
     /// <param name="values">The values, or null, which is <c>null</c> in JSON too.</param>
     public void Json<T>(IEnumerable<T>? values) where T : ISimdJsonSerializable<T> => JsonBodies.Respond(this, values);
+
+    /// <summary>The whole response: a problem that the client is told of, in JSON (<c>application/problem+json</c>, RFC 9457).</summary>
+    /// <param name="status">The status, that of an error: 400 to 599.</param>
+    /// <param name="detail">What is wrong with this request, for whoever sent it. What went wrong in the application is for its log.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The status is that of no error.</exception>
+    [MethodImpl(MethodImplOptions.NoInlining)] // a handler that refuses what it is given has this in its way: it is not to be slower for those that it serves
+    public void Problem(int status, string detail)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+        Reply.CheckError(status);
+        CheckNotStarted();
+        Status = status;
+        JsonBodies.Respond(this, ProblemDetails.Of(status, detail));
+    }
+
+    /// <summary>The response of a handler that has ended without one: what it said, or why it did not. The client is told what it can do something about.</summary>
+    private protected void RespondTo(Exception? error)
+    {
+        if (error is RequestException { Detail: { } detail } refused)
+        {
+            if (refused.Status == 415)
+                WriteField("accept"u8, JsonBodies.ContentType); // the one type that we ask for ourselves (RFC 9110, 15.5.16)
+            Problem(refused.Status, detail);
+            return;
+        }
+
+        Status = error switch
+        {
+            null => StatusOfNothing,
+            RequestException e => e.Status,
+            _ => 500,
+        };
+        Respond(default, default(ReadOnlySpan<byte>));
+    }
+
+    internal void CheckNotStarted()
+    {
+        if (HasStarted)
+            throw new InvalidOperationException("The request has its response already.");
+    }
+
+    /// <summary>Where what was made is, or where to go (RFC 9110, 10.2.2).</summary>
+    [SkipLocalsInit]
+    internal void AddLocation(string location)
+    {
+        const int OnStack = 512;
+        byte[]? rented = null;
+        Span<byte> into = location.Length <= OnStack / UriText.MostPerChar ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(location.Length * UriText.MostPerChar);
+        WriteField("location"u8, into[..UriText.WriteReference(location, into)]);
+        if (rented is not null)
+            ArrayPool<byte>.Shared.Return(rented);
+    }
 
     /// <summary>A number as text.</summary>
     public void RespondNumber(long value)

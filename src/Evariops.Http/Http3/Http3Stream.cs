@@ -289,7 +289,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     public override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
     {
         if (Length > most)
-            RequestException.Throw(413, "The body is too large.");
+            RequestException.ThrowTooLarge(most);
         return RemoteEnded ? default : ReadWhole(most);
     }
 
@@ -301,7 +301,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         while (await ReadAsync(For.Body).ConfigureAwait(false) is { IsEmpty: false } piece)
         {
             if (whole.Length + piece.Length > most)
-                RequestException.Throw(413, "The body is too large.");
+                RequestException.ThrowTooLarge(most);
             if (!connection.TryHold(piece.Length))
                 RequestException.Throw(503, "There is no memory left for a body that does not come whole.");
             whole.Write(piece);
@@ -573,15 +573,9 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         {
             if (!_started)
             {
-                Status = error switch
-                {
-                    null => StatusOfNothing,
-                    RequestException e => e.Status,
-                    _ => 500,
-                };
                 if (error is not null)
                     _fields?.Release();
-                Respond(default, default(ReadOnlySpan<byte>));
+                RespondTo(error);
             }
             else if (!_ended)
             {

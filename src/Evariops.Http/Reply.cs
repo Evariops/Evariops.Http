@@ -1,0 +1,188 @@
+using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
+
+namespace Evariops.Http;
+
+/// <summary>
+/// A response that a handler returns, when its value alone does not say it all: <c>Reply.Created($"/users/{user.Id}", user)</c>. This one has no value of its own; one that has is a <see cref="Reply{T}"/>, which either
+/// may be returned as.
+/// </summary>
+/// <remarks>It is for the handlers whose code is generated (<see cref="Routes"/>). One that takes the <see cref="Exchange"/> alone responds by it.</remarks>
+public readonly record struct Reply
+{
+    private readonly string? _text; // where, or what is wrong: no status has both
+
+    private Reply(int status, string? text = null)
+    {
+        Status = status;
+        _text = text;
+    }
+
+    /// <summary>The status of the response, or 0 when it does not say: it is that of the exchange then.</summary>
+    public int Status { get; }
+
+    /// <summary>Where what was made is, or where to go.</summary>
+    public string? Location => Status < 400 ? _text : null;
+
+    /// <summary>What is wrong with the request.</summary>
+    public string? Detail => Status >= 400 ? _text : null;
+
+    /// <summary>A 200, and a value.</summary>
+    /// <typeparam name="T">What it is: whatever a handler may return.</typeparam>
+    /// <param name="value">The value. One that is an interface, as an <see cref="IEnumerable{T}"/>, has to come by here: C# makes no reply of it by itself.</param>
+    public static Reply<T> Ok<T>(T value) => new(new Reply(200), value);
+
+    /// <summary>A 201: something was made.</summary>
+    /// <param name="location">Where it is, as for <see cref="Redirect"/>.</param>
+    public static Reply Created(string location) => new(201, Checked(location));
+
+    /// <summary>A 201: something was made, and this is it.</summary>
+    /// <typeparam name="T">What it is: whatever a handler may return.</typeparam>
+    /// <param name="location">Where it is, as for <see cref="Redirect"/>.</param>
+    /// <param name="value">What was made.</param>
+    public static Reply<T> Created<T>(string location, T value) => new(Created(location), value);
+
+    /// <summary>A 204: it is done, and there is nothing to say.</summary>
+    public static Reply NoContent() => new(204);
+
+    /// <summary>A 404: there is nothing there.</summary>
+    public static Reply NotFound() => new(404);
+
+    /// <summary>Has the client go elsewhere.</summary>
+    /// <param name="location">
+    /// Where: a URI, or a part of one, as <c>/users/1</c>. What none can have, as a space or a letter with an accent, is escaped. If a client has a say in it, look at it first: it could send others to a site of its own.
+    /// </param>
+    /// <param name="status">302, or 301 for good. After these, a browser forgets the body of a POST, and asks by GET: 303 says so, and 307 and 308 that it is not to.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The status is none of those.</exception>
+    public static Reply Redirect(string location, int status = 302) => status is 301 or 302 or 303 or 307 or 308 ? new(status, Checked(location))
+        : throw new ArgumentOutOfRangeException(nameof(status), status, "A client goes elsewhere by 301, 302, 303, 307 or 308.");
+
+    /// <summary>A problem that the client is told of, in JSON (<see cref="Exchange.Problem"/>).</summary>
+    /// <param name="status">The status, that of an error: 400 to 599.</param>
+    /// <param name="detail">What is wrong with this request.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The status is that of no error.</exception>
+    public static Reply Problem(int status, string detail)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+        CheckError(status);
+        return new(status, detail);
+    }
+
+    /// <summary>Any status, and nothing else.</summary>
+    /// <param name="status">The status, from 200 to 599.</param>
+    /// <exception cref="ArgumentOutOfRangeException">No response ends with that.</exception>
+    public static Reply Of(int status)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(status, 200);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(status, 599);
+        return new(status);
+    }
+
+    /// <summary>Any status, and a value.</summary>
+    /// <typeparam name="T">What it is: whatever a handler may return.</typeparam>
+    /// <param name="status">The status, from 200 to 599, but for 204, 205 and 304, which have no body.</param>
+    /// <param name="value">The value.</param>
+    /// <exception cref="ArgumentOutOfRangeException">No response ends with that, or has a body with it.</exception>
+    public static Reply<T> Of<T>(int status, T value) => status is not (204 or 205 or 304) ? new(Of(status), value)
+        : throw new ArgumentOutOfRangeException(nameof(status), status, "A response of this status has no body.");
+
+    internal static void CheckError(int status)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(status, 400);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(status, 599);
+    }
+
+    private static string Checked(string location)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(location);
+        return location;
+    }
+
+    /// <summary>Gives the response. For generated code.</summary>
+    /// <param name="exchange">What it is the response of.</param>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void Send(Exchange exchange)
+    {
+        ArgumentNullException.ThrowIfNull(exchange);
+        if (Status == 0)
+            return; // it says nothing, as a handler that returns nothing
+        if (Detail is { } detail)
+        {
+            exchange.Problem(Status, detail);
+            return;
+        }
+
+        Begin(exchange);
+        exchange.Respond(Status);
+    }
+
+    /// <summary>All but the value.</summary>
+    internal void Begin(Exchange exchange)
+    {
+        if (Status == 0)
+            return;
+        exchange.CheckNotStarted();
+        exchange.Status = Status;
+        if (Location is { } location)
+            exchange.AddLocation(location);
+    }
+}
+
+/// <summary>
+/// A response that a handler returns, and its value if it has one. A value is one by itself, and so is a <see cref="Reply"/>, once the handler says what it returns:
+/// <c>Reply&lt;User> (int id) => users.TryGetValue(id, out var user) ? user : Reply.Problem(404, "This user has left.")</c>.
+/// </summary>
+/// <typeparam name="T">What the value is: whatever a handler may return. A null is what it is there: a 404 for a <c>Reply&lt;User?></c>, and a failure for a <c>Reply&lt;User></c>.</typeparam>
+public readonly record struct Reply<T>
+{
+    private readonly Reply _reply;
+    private readonly bool _hasNoValue;
+
+    internal Reply(Reply reply, T value)
+    {
+        _reply = reply;
+        Value = value;
+    }
+
+    private Reply(Reply reply)
+    {
+        _reply = reply;
+        _hasNoValue = true;
+    }
+
+    /// <inheritdoc cref="Reply.Status"/>
+    public int Status => _reply.Status;
+
+    /// <inheritdoc cref="Reply.Location"/>
+    public string? Location => _reply.Location;
+
+    /// <inheritdoc cref="Reply.Detail"/>
+    public string? Detail => _reply.Detail;
+
+    /// <summary>The value, if it has one.</summary>
+    public T? Value { get; }
+
+    /// <summary>A value, with the status of the exchange: 200, unless its handler has set another.</summary>
+    /// <param name="value">The value.</param>
+    public static implicit operator Reply<T>(T value) => new(default, value);
+
+    /// <summary>A response that has no value.</summary>
+    /// <param name="reply">The response.</param>
+    public static implicit operator Reply<T>(Reply reply) => new(reply);
+
+    /// <summary>Gives the response, but for its value. For generated code.</summary>
+    /// <param name="exchange">What it is the response of.</param>
+    /// <param name="value">The value, which is still to be sent.</param>
+    /// <returns>False when it has none, and the response was given.</returns>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public bool TryBegin(Exchange exchange, [MaybeNullWhen(false)] out T value)
+    {
+        ArgumentNullException.ThrowIfNull(exchange);
+        value = Value!;
+        if (_hasNoValue)
+            _reply.Send(exchange);
+        else if (value is not null) // that there is nothing there is another response
+            _reply.Begin(exchange);
+        return !_hasNoValue;
+    }
+}

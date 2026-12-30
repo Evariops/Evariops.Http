@@ -139,7 +139,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
         catch (RequestException e)
         {
-            await Refuse(e.Status).ConfigureAwait(false);
+            await Refuse(e).ConfigureAwait(false);
         }
         catch (Exception e) when (HttpEngine.IsEnd(e))
         {
@@ -550,7 +550,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         if (_isChunked)
             return ReadWholeChunked(most);
         if (_bodyLeft > most)
-            RequestException.Throw(413, "The body is too large.");
+            RequestException.ThrowTooLarge(most);
         if (_buffer.Length < _bodyLeft)
             return ReadWholeSlowly();
         _held = _bodyLeft;
@@ -573,7 +573,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         if (!_chunks.IsOver)
             return ReadWholeChunkedSlowly(most);
         if (_body.Length > most)
-            RequestException.Throw(413, "The body is too large.");
+            RequestException.ThrowTooLarge(most);
         return new ValueTask<ReadOnlySequence<byte>>(new ReadOnlySequence<byte>(_body.WrittenMemory));
     }
 
@@ -583,7 +583,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         while (true)
         {
             if (_body!.Length > most)
-                RequestException.Throw(413, "The body is too large.");
+                RequestException.ThrowTooLarge(most);
             if (_chunks.IsOver)
                 return new ReadOnlySequence<byte>(_body.WrittenMemory);
             await ReadMore().ConfigureAwait(false);
@@ -980,7 +980,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     /// <summary>What is no request, or cannot be served: the client is told, and the connection ends.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private async ValueTask Refuse(int status)
+    private async ValueTask Refuse(RequestException refused)
     {
         _keepsAlive = false;
         watch.ClientStillSends = true;
@@ -989,10 +989,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _stage = Stage.Nothing; // that was of the request before
         Head ??= Head.Rent();
         _fields?.Release();
-        if (Verb == Verb.Head)
+        if (Verb == Verb.Head && refused.Detail is null)
             Verb = Verb.Get;
-        Status = status;
-        Respond(default, default(ReadOnlySpan<byte>));
+        RespondTo(refused);
         await Flush().ConfigureAwait(false);
     }
 

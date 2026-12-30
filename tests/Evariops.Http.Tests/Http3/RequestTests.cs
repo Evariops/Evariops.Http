@@ -199,8 +199,12 @@ public sealed class RequestTests
     public async Task A_body_too_large_is_refused()
     {
         var connection = new QuicInMemory(s_router);
-        Assert.Equal(413, StatusOf((await (await connection.AskAsync(Block([.. Request("POST"), Literal("content-length", "1000001")]), Frame(Data, new byte[1_000_001]))).AnswerAsync())[0].Payload));
-        Assert.Equal(413, StatusOf((await (await connection.AskAsync(Block(Request("POST")), Frame(Data, new byte[1_000_001]))).AnswerAsync())[0].Payload));
+        foreach (string[][] length in (string[][][])[[["content-length", "1000001"]], []])
+        {
+            List<(long Type, byte[] Payload)> frames = await (await connection.AskAsync(Block([.. Request("POST"), .. length.Select(static l => Literal(l[0], l[1]))]), Frame(Data, new byte[1_000_001]))).AnswerAsync();
+            Assert.Equal(413, StatusOf(frames[0].Payload));
+            Assert.Equal("""{"title":"Content Too Large","status":413,"detail":"The body may have 1000000 bytes at the most."}""", Text(frames));
+        }
     }
 
     /// <summary>H3_NO_ERROR: the response counts, and what is left of the body is not wanted.</summary>

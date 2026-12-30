@@ -49,6 +49,8 @@ public sealed class RouteGeneratorTests
             private static string? Perhaps(int id) => null;
             private static Task<string> SureLater(int id) => Task.FromResult("");
             private static ValueTask<string?> PerhapsLater(int id) => default;
+            private static Task<Reply<string>> ReplyLater(int id) => Task.FromResult(Reply.Ok(""));
+            private static Task<Reply<string?>> PerhapsReplyLater(int id) => Task.FromResult(Reply.Ok(Perhaps(id)));
         #nullable disable
             private static string Unknown(int id) => null;
             private static Task<string> UnknownLater(int id) => null;
@@ -98,6 +100,8 @@ public sealed class RouteGeneratorTests
     [InlineData("""app.MapGet("/", () => 1.5);""", "EVHTTP002 () => 1.5")]
     [InlineData("""app.MapGet("/", () => 'c');""", "EVHTTP002 () => 'c'")]
     [InlineData("""app.MapGet("/", async () => { await Task.Yield(); return new Version(); });""", "EVHTTP002 async () => { await Task.Yield(); return new Version(); }")]
+    [InlineData("""app.MapGet("/", () => Reply.Ok(1.5));""", "EVHTTP002 () => Reply.Ok(1.5)")]
+    [InlineData("""app.MapGet("/", () => (Reply<int>?)null);""", "EVHTTP002 () => (Reply<int>?)null")]
     // What nobody knows
     [InlineData("""app.MapGet("/", any);""", "EVHTTP005 any")]
     [InlineData("""app.MapGet("/", named);""", "EVHTTP001 named")]
@@ -110,6 +114,7 @@ public sealed class RouteGeneratorTests
     [InlineData("""app.Map(Verb.Get, "/", x => Slowly(x).ConfigureAwait(false));""", "EVHTTP003 Slowly(x).ConfigureAwait(false)")]
     [InlineData("""app.MapGet("/", x => Tries(x));""", "EVHTTP004 Tries(x)")]
     [InlineData("""app.MapGet("/", x => x.ToString());""", "EVHTTP004 x.ToString()")]
+    [InlineData("""app.MapGet("/", x => Reply.NotFound());""", "EVHTTP004 Reply.NotFound()")]
     [InlineData("""app.MapGet("/", x => x.Text("a"));""")]
     [InlineData("""app.MapGet("/", x => x.Status = 404);""")]
     [InlineData("""app.MapGet("/", x => { Tries(x); });""")]
@@ -165,6 +170,25 @@ public sealed class RouteGeneratorTests
     [InlineData("(int id) => PerhapsLater(id)", true)]
     [InlineData("(Delegate)new Func<string>(() => \"\")", false)]
     [InlineData("(Delegate)new Func<string?>(() => null)", true)]
+    [InlineData("(int id) => Reply.Ok(Sure(id))", false)]
+    [InlineData("(int id) => Reply.Ok(Perhaps(id))", true)]
+    [InlineData("(int id) => Reply.Ok(Perhaps(id)!)", false)]
+    [InlineData("(int id) => Reply.Created(\"/\", Perhaps(id) ?? \"\")", false)]
+    [InlineData("(int id) => id == 1 ? Reply.Ok(Sure(id)) : Reply.NotFound()", false)]
+    [InlineData("(int id) => { if (id == 1) return Reply.Of(202, Sure(id)); return Sure(id); }", false)]
+    [InlineData("(int id) => { if (id == 1) return Reply.Of(202, Perhaps(id)); return Sure(id); }", true)]
+    [InlineData("Reply<string> (int id) => id == 1 ? Sure(id) : Reply.NotFound()", false)]
+    [InlineData("Reply<string?> (int id) => id == 1 ? Perhaps(id) : Reply.NotFound()", true)]
+    [InlineData("async (int id) => Reply.Ok(await PerhapsLater(id))", true)]
+    [InlineData("async (int id) => { await Task.Yield(); return Reply.Ok(Sure(id)); }", false)]
+    [InlineData("async Task<Reply<string>> (int id) => { await Task.Yield(); return Reply.NotFound(); }", false)]
+    [InlineData("(int id) => Reply.Ok(Unknown(id))", true)]
+    [InlineData("(int id) => Reply.Created(value: UnknownField, location: \"/\")", true)]
+    [InlineData("async (int id) => Reply.Ok(await UnknownLater(id))", true)]
+    [InlineData("(int id) => ReplyLater(id)", false)]
+    [InlineData("(int id) => PerhapsReplyLater(id)", true)]
+    [InlineData("ReplyLater", false)]
+    [InlineData("PerhapsReplyLater", true)]
     public void It_knows_whether_a_handler_may_return_null(string handler, bool mayBeNull)
     {
         CSharpCompilation app = Compile($"""app.MapGet("/", {handler});""");

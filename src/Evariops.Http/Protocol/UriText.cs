@@ -144,6 +144,35 @@ internal static class UriText
         return length;
     }
 
+    private static readonly SearchValues<char> s_ofReferences = SearchValues.Create("!#$%&'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~");
+
+    /// <summary>How many bytes of a reference a character takes at the most: three in UTF-8, each of which is escaped.</summary>
+    public const int MostPerChar = 9;
+
+    /// <summary>
+    /// A reference to a URI as a program writes it: what none can have is escaped, a backslash among it, which browsers take for a slash. What is escaped already stays as it is. Gives the length.
+    /// </summary>
+    public static int WriteReference(ReadOnlySpan<char> text, Span<byte> into)
+    {
+        int fine = text.IndexOfAnyExcept(s_ofReferences);
+        int length = Encoding.ASCII.GetBytes(fine < 0 ? text : text[..fine], into);
+        if (fine < 0)
+            return length; // as most are
+        Span<byte> utf8 = stackalloc byte[4];
+        foreach (Rune rune in text[fine..].EnumerateRunes())
+        {
+            foreach (byte c in utf8[..rune.EncodeToUtf8(utf8)])
+            {
+                if (s_ofReferences.Contains((char)c))
+                    into[length++] = c;
+                else
+                    length += WriteEscape(c, into[length..]);
+            }
+        }
+
+        return length;
+    }
+
     /// <summary>The normal form of a path as a program writes it: what a URI cannot have, as a space or a letter with an accent, is escaped.</summary>
     /// <returns>Null when it is no path.</returns>
     public static byte[]? PathOf(string text)

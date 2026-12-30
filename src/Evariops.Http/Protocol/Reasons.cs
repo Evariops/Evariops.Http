@@ -3,6 +3,8 @@ namespace Evariops.Http.Protocol;
 /// <summary>The names of the statuses, as IANA registers them.</summary>
 internal static class Reasons
 {
+    public static bool IsKnown(int status) => !Of(status).SequenceEqual(Of(0));
+
     public static ReadOnlySpan<byte> Of(int status) => status switch
     {
         200 => "OK"u8,

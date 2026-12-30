@@ -60,7 +60,7 @@ whatever you tell it. The [whole sample](samples/WebServer/Program.cs) is about 
 
 ## A few more things it does
 
-**JSON.** Mark your types, then take them and return them. Nothing found? Return `null`, and that's a 404. A body that doesn't read is a 400:
+**JSON.** Mark your types, then take them and return them. Nothing found? Return `null`, and that's a 404. A body that doesn't read is a 400, and the client is told where it went wrong:
 
 ```csharp
 using Evariops.Formats.SimdJson;
@@ -77,6 +77,15 @@ partial record User(int Id, string Name);
 
 That is [Evariops.Formats.SimdJson](https://github.com/Evariops/Evariops.Formats), which comes with the server. If you'd rather use another serializer, give its bytes to
 `exchange.Respond("application/json"u8, bytes)`.
+
+**Other answers than 200.** Return a `Reply`. Problems go out as `application/problem+json`, the standard way to say what is wrong:
+
+```csharp
+app.MapPost("/users", (User user) => users.TryAdd(user.Id, user)
+    ? Reply.Created($"/users/{user.Id}", user)
+    : Reply.Problem(409, "Somebody has this id already."));
+app.MapGet("/people", () => Reply.Redirect("/users"));
+```
 
 **Files.** One line for a whole folder, and `{*path}` when you want everything that is left of a path for yourself. You can add routes in any order, the most precise one wins:
 

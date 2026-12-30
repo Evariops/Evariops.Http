@@ -44,11 +44,15 @@ public sealed class TypedHandlersTests
         return (int.Parse(answer.AsSpan(9, 3), CultureInfo.InvariantCulture), type < 0 ? "" : answer[(type + 14)..answer.IndexOf('\r', type)], answer[(end + 4)..]);
     }
 
-    private static async Task AssertAsync(Router router, string target, string? body, int status = 200, string verb = "GET")
+    private static async Task AssertAsync(Router router, string target, string body, int status = 200, string verb = "GET")
     {
         (int Status, string Type, string Body) answer = await AskAsync(router, target, verb);
-        Assert.Equal((target, body is null ? 400 : status, body ?? ""), (target, answer.Status, answer.Body));
+        Assert.Equal((target, status, body), (target, answer.Status, answer.Body));
     }
+
+    /// <summary>The client is told what it has to send.</summary>
+    private static async Task AssertRefusedAsync(Router router, string target, string why) =>
+        Assert.Equal((target, 400, "application/problem+json", $$"""{"title":"Bad Request","status":400,"detail":"{{why}}"}"""), await AskAsync(router, target) is var (status, type, body) ? (target, status, type, body) : default);
 
     // ---- What a handler takes ---------------------------------------------------------------------------------
 
@@ -67,15 +71,15 @@ public sealed class TypedHandlersTests
         await AssertAsync(router, "/hello/caf%C3%A9%2F1", "Hello, café/1!");
         await AssertAsync(router, "/users/42", "User 42");
         await AssertAsync(router, "/users/-42", "User -42");
-        await AssertAsync(router, "/users/x", null);
-        await AssertAsync(router, "/users/4294967296", null);
+        await AssertRefusedAsync(router, "/users/x", "'id', in the path, has to be a whole number from -2147483648 to 2147483647.");
+        await AssertRefusedAsync(router, "/users/4294967296", "'id', in the path, has to be a whole number from -2147483648 to 2147483647.");
         await AssertAsync(router, "/users/7/posts/01234567-89ab-cdef-0123-456789abcdef", "7 0123456789abcdef0123456789abcdef");
-        await AssertAsync(router, "/users/7/posts/8", null);
+        await AssertRefusedAsync(router, "/users/7/posts/8", "'post', in the path, has to be a UUID.");
         await AssertAsync(router, "/files/a/b", "[a/b]");
         await AssertAsync(router, "/files/", "[]");
         await AssertAsync(router, "/bytes/%C3%A9", "2");
         await AssertAsync(router, "/case/255", "255");
-        await AssertAsync(router, "/case/256", null);
+        await AssertRefusedAsync(router, "/case/256", "'Id', in the path, has to be a whole number from 0 to 255.");
     }
 
     [Fact]
@@ -94,17 +98,42 @@ public sealed class TypedHandlersTests
         await AssertAsync(router, "/search?q=a&q=b&page=x&page=3", "b|3|none|none");
         await AssertAsync(router, "/search?%71=a&p%61ge=2", "a|2|none|none");
         await AssertAsync(router, "/search?q=100%&page=1", "100%|1|none|none");
-        await AssertAsync(router, "/search", null);           // it is missing
-        await AssertAsync(router, "/search?Q=a", null);       // that is another
-        await AssertAsync(router, "/search?qq=a&xq=b", null);
-        await AssertAsync(router, "/search?q=a&page=", null); // it may be missing, and not be wrong
-        await AssertAsync(router, "/search?q=a&size=x", null);
+        await AssertRefusedAsync(router, "/search", "The query needs 'q'."); // it is missing
+        await AssertRefusedAsync(router, "/search?Q=a", "The query needs 'q'."); // that is another
+        await AssertRefusedAsync(router, "/search?qq=a&xq=b", "The query needs 'q'.");
+        await AssertRefusedAsync(router, "/search?q=a&page=", "'page', in the query, has to be a whole number from -2147483648 to 2147483647."); // it may be missing, and not be wrong
+        await AssertRefusedAsync(router, "/search?q=a&size=x", "'size', in the query, has to be a whole number from -2147483648 to 2147483647.");
         await AssertAsync(router, "/all?a=true&b=2026-12-31&c=-1.5e3&d=red&e=3,4&f=0.10&g=%C3%A9", "True 2026-12-31 -1500 Red 3/4 0.10 é DarkBlue a\"\\b 1.5 -9223372036854775808");
         await AssertAsync(router, "/all?a=true&b=2026-12-31&c=1&d=1&e=3,4&f=1&g=x&h=RED&i=&j=2&k=3", "True 2026-12-31 1 DarkBlue 3/4 1 x Red  2 3");
-        await AssertAsync(router, "/all?a=true&b=2026-12-31&c=1&d=7&e=3,4&f=1&g=x", null); // no such colour
-        await AssertAsync(router, "/all?a=true&b=2026-12-31&c=1&d=1&e=3&f=1&g=x", null);
+        await AssertRefusedAsync(router, "/all?a=true&b=2026-12-31&c=1&d=7&e=3,4&f=1&g=x", "The query needs 'd': one of Red, DarkBlue."); // no such colour
+        await AssertRefusedAsync(router, "/all?a=true&b=2026-12-31&c=1&d=1&e=3&f=1&g=x", "The query needs a valid 'e'.");
         await AssertAsync(router, "/days?on=monday,Tuesday", "3");
+        await AssertRefusedAsync(router, "/days", "The query needs 'on': one of None, Monday, Tuesday, or several with commas between them.");
         await AssertAsync(router, "/bytes?q=%C3%A9", "2");
+    }
+
+    /// <summary>Each kind of value has words for whoever writes a client, which are not those of .NET. What was sent is not among them.</summary>
+    [Fact]
+    public async Task A_client_is_told_what_it_has_to_send()
+    {
+        Router router = new Router()
+            .MapGet("/bool", (bool a) => "").MapGet("/char", (char a) => "").MapGet("/double", (double? a) => "").MapGet("/decimal", (decimal a = 1) => "").MapGet("/ulong", (ulong a) => "")
+            .MapGet("/date", (DateOnly a) => "").MapGet("/time", (TimeOnly? a) => "").MapGet("/moment", (DateTimeOffset a) => "").MapGet("/colour", (Colour? a) => "")
+            .MapGet("/point", (Point? a) => "").MapGet("/status", (System.Net.HttpStatusCode a) => "").MapGet("/RETURN/{RETURN}", (int RETURN) => "");
+        await AssertRefusedAsync(router, "/bool?a=x", "The query needs 'a': true or false.");
+        await AssertRefusedAsync(router, "/char?a=xy", "The query needs 'a': one character.");
+        await AssertRefusedAsync(router, "/double?a=x", "'a', in the query, has to be a number.");
+        await AssertRefusedAsync(router, "/decimal?a=x", "'a', in the query, has to be a number.");
+        await AssertRefusedAsync(router, "/ulong?a=-1", "The query needs 'a': a whole number from 0 to 18446744073709551615.");
+        await AssertRefusedAsync(router, "/date?a=x", "The query needs 'a': a date, as 2026-12-31.");
+        await AssertRefusedAsync(router, "/time?a=x", "'a', in the query, has to be a time, as 23:59:59.");
+        await AssertRefusedAsync(router, "/moment?a=x", "The query needs 'a': a date and its time, as 2026-12-31T23:59:59Z.");
+        await AssertRefusedAsync(router, "/colour?a=x", "'a', in the query, has to be one of Red, DarkBlue.");
+        await AssertRefusedAsync(router, "/point?a=x", "'a', in the query, is not valid.");
+        await AssertRefusedAsync(router, "/status?a=x", "The query needs a valid 'a'."); // it has too many names
+        await AssertRefusedAsync(router, "/RETURN/x", "'RETURN', in the path, has to be a whole number from -2147483648 to 2147483647.");
+        foreach (string whole in (string[])["/date?a=2026-12-31", "/time?a=23:59:59", "/moment?a=2026-12-31T23:59:59Z"]) // they are what they are told to be
+            await AssertAsync(router, whole, "");
     }
 
     /// <summary>The culture of the machine is not that of a request.</summary>
@@ -160,7 +189,7 @@ public sealed class TypedHandlersTests
         router.MapGet(path, (string name) => name);
         await AssertAsync(router, "/users/7", "user 7");
         await AssertAsync(router, "/users/7?id=8", "user 7");
-        await AssertAsync(router, "/users/x?id=8", null);
+        await AssertRefusedAsync(router, "/users/x?id=8", "The request needs 'id': a whole number from -2147483648 to 2147483647.");
         await AssertAsync(router, "/users/7/posts/8?page=2", "7 8 2");
         await AssertAsync(router, "/some/x?name=other", "some");
     }
@@ -270,7 +299,7 @@ public sealed class TypedHandlersTests
                 throw new InvalidOperationException("on purpose");
             });
         await AssertAsync(router, "/task/7", "task 7");
-        await AssertAsync(router, "/task/x", null);
+        await AssertRefusedAsync(router, "/task/x", "'id', in the path, has to be a whole number from -2147483648 to 2147483647.");
         await AssertAsync(router, "/value/7", "7");
         await AssertAsync(router, "/value/0", "", 404);
         await AssertAsync(router, "/nothing", "", 202);

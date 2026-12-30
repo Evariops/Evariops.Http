@@ -60,7 +60,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
     /// <summary>Writes the handler of one call.</summary>
     private sealed class HandlerWriter(IInvocationOperation call, InvocationExpressionSyntax syntax, IArgumentOperation handler, SemanticModel model, CancellationToken cancel)
     {
-        private const string Exchange = "global::Evariops.Http.Exchange", Bytes = "global::System.ReadOnlySpan<byte>", Refuse = "{ exchange.Respond(400); return RETURN; }";
+        private const string Exchange = "global::Evariops.Http.Exchange", Bytes = "global::System.ReadOnlySpan<byte>", Return = "\u0002"; // the last stands for what the method returns, once that is known
 
         private readonly List<Problem> _problems = [];
         private readonly StringBuilder _body = new(), _reads = new(); // the body first: nothing of a span goes over what is waited for
@@ -88,7 +88,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             // The lambda's own type may have no name: that of another lambda of the same form is the same
             string itself = type is { CanBeReferencedByName: true } ? $"({type.ToDisplayString(s_full)})handler" : $"Reading.As(handler, static {TypeOf(method.ReturnType)} ({string.Join(", ", method.Parameters.Select(Form))}) => throw null!)";
             string verb = call.TargetMethod.Name == "Map" ? "global::Evariops.Http.Verb verb, " : "", name = call.TargetMethod.Name;
-            string body = _body.Append(_reads).Replace("RETURN", isAsync ? "" : "default").Replace("return ;", "return;").ToString();
+            string body = _body.Append(_reads).Replace(Return, isAsync ? "return;" : "return default;").ToString();
             return Done($$"""
                         /// <summary>{{Comment($"{name}(\"{_path ?? "..."}\"), {place.GetDisplayLocation()}")}}</summary>
                         {{place.GetInterceptsLocationAttributeSyntax()}}
@@ -178,7 +178,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 string read = $"await exchange.{(isList ? "ReadJsonArrayAsync" : "ReadJsonAsync")}<{item.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full)}>().ConfigureAwait(false)";
                 Line($"var {argument} = {read};", _body);
                 if (!isOptional && type.IsReferenceType)
-                    Line($"if ({argument} is null) {Refuse}", _body);
+                    Line($"if ({argument} is null) {Refuse("The body is missing, or null.")}", _body);
                 return isList ? argument + "!" : argument; // an element that is null is the handler's to see
             }
 
@@ -194,17 +194,14 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             string find = get is null ? $"Reading.TryFind(exchange, {name}, out {Bytes} {text})" : $"{get}({name}, out {Bytes} {text})";
 
             // The exchange reads what .NET reads from UTF-8, and has a faster way for whole numbers
+            string where = ofPath is not null ? "path" : get is not null ? "query" : "request";
+            string? what = WhatIs(type);
+            string has = $"'{ofPath ?? parameter.Name}', in the {where}, {(what is null ? "is not valid" : "has to be " + what)}.";
+            string needs = $"The {where} needs {(what is null && parsed is not null ? "a valid " : "")}'{parameter.Name}'{(what is null ? "" : ": " + what)}.";
             string? whole = get is not null && !IsText(type) && type.TypeKind != TypeKind.Enum && Is(type, "IUtf8SpanParsable") ? $"{get}({name}, out {full} v{index})" : null;
-            if (ofPath is not null)
+            if (ofPath is not null || !isOptional)
             {
-                Line($"if (!{whole ?? find + (parsed is null ? "" : " || !" + parsed)}) {Refuse}");
-                Line($"{TypeOf(parameter.Type)} {argument} = {value};");
-                return argument;
-            }
-
-            if (!isOptional)
-            {
-                Line($"if (!{whole ?? find + (parsed is null ? "" : " || !" + parsed)}) {Refuse}");
+                Line($"if (!{whole ?? find + (parsed is null ? "" : " || !" + parsed)}) {Refuse(ofPath is not null ? has : needs)}");
                 Line($"{TypeOf(parameter.Type)} {argument} = {value};");
                 return argument;
             }
@@ -213,17 +210,53 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             if (whole is not null)
             {
                 Line($"if ({whole}) {argument} = {value};");
-                Line($"else if ({find}) {Refuse}");
+                Line($"else if ({find}) {Refuse(has)}");
                 return argument;
             }
 
             Line($"if ({find})");
             Line("{");
             if (parsed is not null)
-                Line($"    if (!{parsed}) {Refuse}");
+                Line($"    if (!{parsed}) {Refuse(has)}");
             Line($"    {argument} = {value};");
             Line("}");
             return argument;
+        }
+
+        /// <summary>Tells the client what it has to send, by the names that it knows. What it sent is not told: it has that.</summary>
+        private static string Refuse(string why) => $"{{ exchange.Problem(400, {SymbolDisplay.FormatLiteral(why, quote: true)}); {Return} }}";
+
+        /// <summary>What a text has to be, for whoever writes a client. Null when that is not known here.</summary>
+        private static string? WhatIs(ITypeSymbol type)
+        {
+            const int MostNames = 20;
+            if (type.TypeKind == TypeKind.Enum)
+            {
+                string[] names = [.. type.GetMembers().OfType<IFieldSymbol>().Where(static f => f.HasConstantValue).Select(static f => f.Name)];
+                return names.Length is 0 or > MostNames ? null : $"one of {string.Join(", ", names)}{(type.GetAttributes().Any(static a => IsOf(a.AttributeClass, "FlagsAttribute", "System")) ? ", or several with commas between them" : "")}";
+            }
+
+            return type.SpecialType switch
+            {
+                SpecialType.System_Boolean => "true or false",
+                SpecialType.System_Char => "one character",
+                SpecialType.System_SByte => Whole(sbyte.MinValue, sbyte.MaxValue),
+                SpecialType.System_Byte => Whole(byte.MinValue, byte.MaxValue),
+                SpecialType.System_Int16 => Whole(short.MinValue, short.MaxValue),
+                SpecialType.System_UInt16 => Whole(ushort.MinValue, ushort.MaxValue),
+                SpecialType.System_Int32 => Whole(int.MinValue, int.MaxValue),
+                SpecialType.System_UInt32 => Whole(uint.MinValue, uint.MaxValue),
+                SpecialType.System_Int64 => Whole(long.MinValue, long.MaxValue),
+                SpecialType.System_UInt64 => Whole(ulong.MinValue, ulong.MaxValue),
+                SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal => "a number",
+                _ when IsOf(type, "Guid", "System") => "a UUID",
+                _ when IsOf(type, "DateOnly", "System") => "a date, as 2026-12-31",
+                _ when IsOf(type, "TimeOnly", "System") => "a time, as 23:59:59",
+                _ when IsOf(type, "DateTime", "System") || IsOf(type, "DateTimeOffset", "System") => "a date and its time, as 2026-12-31T23:59:59Z",
+                _ => null,
+            };
+
+            static string Whole(object least, object most) => string.Format(System.Globalization.CultureInfo.InvariantCulture, "a whole number from {0} to {1}", least, most);
         }
 
         private void Line(string text) => Line(text, _reads);
@@ -325,23 +358,36 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
         /// </summary>
         private bool MayBeNull(IMethodSymbol method, ITypeSymbol type)
         {
-            if (type.IsValueType)
+            ITypeSymbol whole = ValueOf(type) ?? type;
+            if (whole.IsValueType)
                 return true; // it has no null, or is there to have one
             IOperation value = handler.Value;
             while (value is IConversionOperation conversion)
                 value = conversion.Operand;
             if (value is not IDelegateCreationOperation { Target: IAnonymousFunctionOperation { Syntax: AnonymousFunctionExpressionSyntax lambda } } || lambda is ParenthesizedLambdaExpressionSyntax { ReturnType: not null })
-                return type.NullableAnnotation != NullableAnnotation.NotAnnotated;
+                return whole.NullableAnnotation != NullableAnnotation.NotAnnotated;
             IEnumerable<ExpressionSyntax> returned = lambda.ExpressionBody is { } body ? [body]
                 : lambda.Block!.DescendantNodes(static n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)).OfType<ReturnStatementSyntax>().Select(static r => r.Expression).OfType<ExpressionSyntax>();
             return returned.Any(e =>
             {
                 TypeInfo its = model.GetTypeInfo(e, cancel);
                 bool isTask = method.IsAsync ? false : !SymbolEqualityComparer.Default.Equals(method.ReturnType, type); // a lambda that hands on the task of another method: it is for that one to say
-                return isTask ? (its.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault()?.NullableAnnotation != NullableAnnotation.NotAnnotated
+                ITypeSymbol? given = isTask ? (its.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault() : its.Type;
+                if (IsReply(given))
+                    return ValueOf(given) is { IsValueType: false } value && (value.NullableAnnotation != NullableAnnotation.NotAnnotated || IsMadeOfUnknown(e));
+                return isTask ? given?.NullableAnnotation != NullableAnnotation.NotAnnotated
                     : its.Nullability.FlowState != NullableFlowState.NotNull || IsOfUnknown(e);
             });
         }
+
+        /// <summary>The same, of what a reply is made of: <c>Reply.Ok(value)</c>.</summary>
+        private bool IsMadeOfUnknown(ExpressionSyntax reply) => model.GetOperation(reply, cancel) is IInvocationOperation made && IsReply(made.TargetMethod.ContainingType)
+            && made.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "value")?.Value.Syntax is ExpressionSyntax value && IsOfUnknown(value);
+
+        private static bool IsReply(ITypeSymbol? type) => IsOurs(type, "Reply");
+
+        /// <summary>What the value of a <c>Reply&lt;T></c> is. Null, for any other type.</summary>
+        private static ITypeSymbol? ValueOf(ITypeSymbol? type) => IsReply(type) && type is INamedTypeSymbol { TypeArguments: { Length: 1 } values } ? values[0] : null;
 
         /// <summary>Whether a value comes from a member whose code does not say if it may be null. C# takes such a one for never null, and warns of nothing.</summary>
         private bool IsOfUnknown(ExpressionSyntax value)
@@ -376,8 +422,19 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 return called + ";"; // the server does the rest
             if (isAsync)
                 type = ((INamedTypeSymbol)type).TypeArguments[0];
+            string mayBeNull = MayBeNull(method, type) ? "true" : "false", begin = "";
+            if (IsReply(type))
+            {
+                if (isAsync)
+                    called = $"({called})";
+                if (ValueOf(type) is not { } its)
+                    return $"{called}.Send(exchange);";
+                begin = $"if ({called}.TryBegin(exchange, out var value)) ";
+                called = "value";
+                type = its;
+            }
+
             ITypeSymbol bare = Underlying(type) ?? type;
-            string mayBeNull = MayBeNull(method, type) ? "true" : "false";
             if (IsBytes(bare))
                 return $"exchange.Text({called});";
             string? sending = bare switch
@@ -390,15 +447,15 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 _ => null,
             };
             if (sending is not null)
-                return $"Sending.{sending}{(sending == "Number" ? $"<{bare.ToDisplayString(s_full)}>" : "")}(exchange, {called}, {mayBeNull});";
+                return $"{begin}Sending.{sending}{(sending == "Number" ? $"<{bare.ToDisplayString(s_full)}>" : "")}(exchange, {called}, {mayBeNull});";
             if (JsonOf(bare, out bool isList) is { } item && IsNameable(item))
             {
                 string name = item.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full);
-                return $"Sending.{(isList ? "List" : bare.IsValueType ? "Value" : "Object")}<{name}>(exchange, {called}, {mayBeNull});";
+                return $"{begin}Sending.{(isList ? "List" : bare.IsValueType ? "Value" : "Object")}<{name}>(exchange, {called}, {mayBeNull});";
             }
 
             _problems.Add(Problem.At(Problem.Result, handler.Syntax, type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
-                "a result is a text, bytes, a whole number, a bool, or a type of JSON, marked [SimdJsonSerializable] and seen from the whole project, or many of them. Take the Exchange, and respond by it"));
+                "a result is a text, bytes, a whole number, a bool, or a type of JSON, marked [SimdJsonSerializable] and seen from the whole project, or many of them; or a Reply of one of those. Take the Exchange, and respond by it"));
             return null;
         }
     }

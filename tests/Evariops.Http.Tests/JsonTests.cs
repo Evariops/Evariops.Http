@@ -16,6 +16,18 @@ public sealed partial record User(int Id, string Name)
 [SimdJsonSerializable]
 public readonly partial record struct Spot(int X, int Y);
 
+[SimdJsonSerializable]
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed partial class Strict
+{
+    [JsonPropertyName("the_id")]
+    public required byte Id { get; init; }
+
+    public DateOnly Day { get; init; }
+
+    public Strict? Inner { get; init; }
+}
+
 /// <summary>Bodies of JSON, both ways: by the exchange, and by handlers that take and return the types of an application.</summary>
 public sealed class JsonTests
 {
@@ -30,6 +42,10 @@ public sealed class JsonTests
         int end = answer.IndexOf("\r\n\r\n", StringComparison.Ordinal), at = answer.IndexOf("Content-Type: ", StringComparison.Ordinal);
         return (int.Parse(answer.AsSpan(9, 3), CultureInfo.InvariantCulture), at < 0 ? "" : answer[(at + 14)..answer.IndexOf('\r', at)], answer[(end + 4)..]);
     }
+
+    private static (int, string, string) Refused(int status, string why) => (status, "application/problem+json", $$"""{"title":"{{status switch { 400 => "Bad Request", 413 => "Content Too Large", _ => "Unsupported Media Type" }}}","status":{{status}},"detail":"{{why}}"}""");
+
+    private const string NotJson = "The body has to be JSON in UTF-8, and to say so by its Content-Type: application/json.", NoBody = "The body is missing, or null.";
 
     private const string Json = "application/json", Ada = """{"id":1,"name":"Ada","friend":null}""";
 
@@ -83,13 +99,13 @@ public sealed class JsonTests
         Assert.Equal((200, "none"), Told(await AskAsync(router, "POST", "/array", "null", pieces: pieces)));
         Assert.Equal((200, "none"), Told(await AskAsync(router, "POST", "/one", "", type: null)));
         Assert.Equal((200, "none"), Told(await AskAsync(router, "POST", "/one")));
-        Assert.Equal((400, ""), Told(await AskAsync(router, "POST", "/value", "")));
-        Assert.Equal((400, ""), Told(await AskAsync(router, "POST", "/one", """{"id":"x"}""", pieces: pieces)));
-        Assert.Equal((400, ""), Told(await AskAsync(router, "POST", "/one", """{"id":1,"name":"a\u00""", pieces: pieces)));
-        Assert.Equal((400, ""), Told(await AskAsync(router, "POST", "/one", "[]", pieces: pieces)));
-        Assert.Equal((400, ""), Told(await AskAsync(router, "POST", "/array", "{}", pieces: pieces)));
+        Assert.Equal(Refused(400, "The body is no valid JSON: The input contains no JSON value."), await AskAsync(router, "POST", "/value", ""));
+        Assert.Equal(Refused(400, "The body has a value of another kind than it should, at $.id"), await AskAsync(router, "POST", "/one", """{"id":"x"}""", pieces: pieces));
+        Assert.Equal(Refused(400, "The body is no valid JSON: A string is not closed."), await AskAsync(router, "POST", "/one", """{"id":1,"name":"a\u00""", pieces: pieces));
+        Assert.Equal(Refused(400, "The body has a value of another kind than it should, at $"), await AskAsync(router, "POST", "/one", "[]", pieces: pieces));
+        Assert.Equal(Refused(400, "The body has a value of another kind than it should, at $"), await AskAsync(router, "POST", "/array", "{}", pieces: pieces));
         Assert.Equal((200, "Spot { X = 1, Y = 2 }"), Told(await AskAsync(router, "POST", "/little", """{"X":1,"Y":2}""".PadRight(20), pieces: pieces)));
-        Assert.Equal((413, ""), Told(await AskAsync(router, "POST", "/little", """{"X":1,"Y":2}""".PadRight(21))));
+        Assert.Equal(Refused(413, "The body may have 20 bytes at the most."), await AskAsync(router, "POST", "/little", """{"X":1,"Y":2}""".PadRight(21)));
 
         static (int, string) Told((int Status, string Type, string Body) answer) => (answer.Status, answer.Body);
     }
@@ -155,19 +171,53 @@ public sealed class JsonTests
         Assert.Equal((200, Json, """[{"X":1,"Y":2},{"X":1,"Y":2}]"""), await AskAsync(router, "GET", "/sequence"));
         Assert.Equal((404, "", ""), await AskAsync(router, "GET", "/sequence?isThere=false"));
         Assert.Equal((200, Json, """{"id":2,"name":"Ada","friend":null}"""), await AskAsync(router, "POST", "/users", Ada));
-        Assert.Equal((400, "", ""), await AskAsync(router, "POST", "/users", "null"));
-        Assert.Equal((400, "", ""), await AskAsync(router, "POST", "/users", "{"));
-        Assert.Equal((400, "", ""), await AskAsync(router, "POST", "/users"));
-        Assert.Equal((415, "", ""), await AskAsync(router, "POST", "/users", Ada, "text/plain"));
+        Assert.Equal(Refused(400, NoBody), await AskAsync(router, "POST", "/users", "null"));
+        Assert.Equal(Refused(400, "The body is no valid JSON: The document ends inside an array or object."), await AskAsync(router, "POST", "/users", "{"));
+        Assert.Equal(Refused(400, NoBody), await AskAsync(router, "POST", "/users"));
+        Assert.Equal(Refused(415, NotJson), await AskAsync(router, "POST", "/users", Ada, "text/plain"));
         Assert.Equal("nobody", (await AskAsync(router, "POST", "/perhaps")).Body);
         Assert.Equal("Ada", (await AskAsync(router, "POST", "/perhaps", Ada)).Body);
         Assert.Equal((200, Json, "3"), await AskAsync(router, "POST", "/spots", """{"X":1,"Y":2}"""));
         Assert.Equal((200, Json, "2"), await AskAsync(router, "POST", "/many", """[{"X":1,"Y":2},{"X":1,"Y":2}]"""));
-        Assert.Equal((400, "", ""), await AskAsync(router, "POST", "/many", """{"X":1,"Y":2}"""));
+        Assert.Equal(Refused(400, "The body has a value of another kind than it should, at $"), await AskAsync(router, "POST", "/many", """{"X":1,"Y":2}"""));
         Assert.Equal((201, Json, """{"id":9,"name":"Ada","friend":null}"""), await AskAsync(router, "PUT", "/users/9?isNew=true", Ada));
-        Assert.Equal((400, "", ""), await AskAsync(router, "PUT", "/users/x", Ada));
+        Assert.Equal(Refused(400, "'id', in the path, has to be a whole number from -2147483648 to 2147483647."), await AskAsync(router, "PUT", "/users/x", Ada));
         Assert.Equal((200, "text/plain; charset=utf-8", "2 Ada"), await AskAsync(router, "DELETE", "/bytes/%C3%A9", Ada));
         Assert.StartsWith("HTTP/1.1 413 ", await EngineConnection.AnswerAsync(router, $"POST /users HTTP/1.1\r\nHost: a\r\nContent-Type: {Json}\r\nContent-Length: {1024 * 1024 + 1}\r\n\r\n{{"));
+    }
+
+    /// <summary>What is wrong, and where, by the names of JSON. The types of the application are its own.</summary>
+    [Theory]
+    [InlineData("""{"Day":"2026-12-31"}""", "The required property 'the_id' is missing. Path: $.")]
+    [InlineData("""{"the_id":1,"Inner":{"the_id":"x"}}""", "The body has a value of another kind than it should, at $.Inner.the_id")]
+    [InlineData("""{"the_id":256}""", "The body has a number that is too large or too precise, at $.the_id")]
+    [InlineData("""{"the_id":1.5}""", "The body has a number that is too large or too precise, at $.the_id")]
+    [InlineData("""{"the_id":1,"Day":"today"}""", "The body has a value that is not valid, at $.Day")]
+    [InlineData("""{"the_id":1,"more":2}""", "The body has a property that it should not, at $.more")]
+    [InlineData("""{"the_id":01}""", "The body is no valid JSON: Invalid number.")]
+    [InlineData("""{"the_id":1}{}""", "The body is no valid JSON: Unexpected content after the root value.")]
+    public async Task What_does_not_read_is_explained(string body, string why)
+    {
+        Router router = new Router().MapPost("/", (Strict body) => $"{body.Id}");
+        Assert.Equal(Refused(400, why), await AskAsync(router, "POST", "/", body));
+        Assert.DoesNotContain(nameof(Strict), why, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task One_too_deep_is_explained()
+    {
+        Router router = new Router().MapPost("/", static async x => x.Text($"{await x.ReadJsonAsync<User>()}"));
+        Assert.Equal(Refused(400, "The body has too many values within one another."), await AskAsync(router, "POST", "/", new string('[', 5000) + new string(']', 5000)));
+    }
+
+    /// <summary>A client that sends another type is told which it may (RFC 9110, 15.5.16).</summary>
+    [Fact]
+    public async Task What_is_no_JSON_is_told_what_may_be_sent()
+    {
+        Router router = new Router().MapPost("/", (User user) => user.Name);
+        string answer = await EngineConnection.AnswerAsync(router, "POST / HTTP/1.1\r\nHost: a\r\nContent-Type: text/plain\r\nContent-Length: 1\r\n\r\na");
+        Assert.StartsWith("HTTP/1.1 415 ", answer);
+        Assert.Contains("\r\naccept: application/json\r\n", answer, StringComparison.Ordinal);
     }
 
     /// <summary>A value has code of its own, that may write another response while it is written: neither has a piece of the other.</summary>

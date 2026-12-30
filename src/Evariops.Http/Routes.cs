@@ -14,12 +14,13 @@ namespace Evariops.Http;
 /// <list type="bullet">
 /// <item>the <see cref="Exchange"/> itself, or a <see cref="CancellationToken"/>, which is <see cref="Exchange.ClientLeft"/>;</item>
 /// <item>a parameter of the path that has its name, or else a value of the query: a <see cref="string"/>, a number, a <see cref="Guid"/>, an <see cref="Enum"/>, whatever is an <see cref="IParsable{TSelf}"/>, or
-/// the bytes of the text as a <c>ReadOnlySpan&lt;byte&gt;</c>. One that is not what it has to be gets a 400, and so does one that is missing, unless it may be null or has a default value;</item>
+/// the bytes of the text as a <c>ReadOnlySpan&lt;byte&gt;</c>. One that is not what it has to be gets a 400 that says so, and so does one that is missing, unless it may be null or has a default value;</item>
 /// <item>the body of the request, in JSON: a type that is marked <c>[SimdJsonSerializable]</c>, or an array of them (<see cref="Exchange.ReadJsonAsync{T}(int)"/>).</item>
 /// </list>
 /// <para>
 /// A result is a text, a <see cref="string"/> or its bytes as a <c>ReadOnlySpan&lt;byte&gt;</c>; bytes that are none, a <c>byte[]</c> or a <see cref="ReadOnlyMemory{T}"/>; or a type that is marked <c>[SimdJsonSerializable]</c>, many of them, a whole number or a <see cref="bool"/>, in JSON. A null is a
-/// 404, if C# knows that the handler may return one (<c>User?</c>), and a failure if it does not (<c>User</c>); nothing at all is a 204. A <see cref="Task"/> or a <see cref="ValueTask"/> is waited for.
+/// 404, if C# knows that the handler may return one (<c>User?</c>), and a failure if it does not (<c>User</c>); nothing at all is a 204. A <see cref="Reply"/> says another status, where something is or what is wrong, and a
+/// <see cref="Reply{T}"/> has any of these values too. A <see cref="Task"/> or a <see cref="ValueTask"/> is waited for.
 /// </para>
 /// </remarks>
 public static class Routes

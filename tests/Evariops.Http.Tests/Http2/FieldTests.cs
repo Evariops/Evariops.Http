@@ -41,6 +41,19 @@ public sealed class FieldTests
         Assert.Equal("b|2|a=b; c=d", Encoding.Latin1.GetString(got.Single(static f => f.Type == Data).Payload));
     }
 
+    /// <summary>Whether its length was told or not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_body_too_large_is_refused_and_its_client_told_why(bool isLengthTold)
+    {
+        List<(byte Type, byte Flags, int Stream, byte[] Payload)> got = await SendAsync(Frame(Headers, EndHeaders, 1, [0x83, 0x86, 0x84, .. isLengthTold ? Literal("content-length", "1001") : []]), Frame(Data, EndStream, 1, new byte[1001]));
+        Assert.Equal([Headers, Data], got.Select(static f => f.Type));
+        Assert.Contains("application/problem+json", Encoding.Latin1.GetString(got[0].Payload), StringComparison.Ordinal);
+        Assert.Equal(EndStream, got[1].Flags);
+        Assert.Equal("""{"title":"Content Too Large","status":413,"detail":"The body may have 1000 bytes at the most."}""", Encoding.UTF8.GetString(got[1].Payload));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
