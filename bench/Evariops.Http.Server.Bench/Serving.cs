@@ -32,7 +32,7 @@ internal static class Serving
                 return default;
             });
         var here = new IPEndPoint(IPAddress.Loopback, 0);
-        await using HttpServer server = new HttpServer(router, new HttpServerOptions { MaxConnections = 10_000, MaxConnectionsPerAddress = 10_000, Failed = Console.Error.WriteLine })
+        await using HttpServer server = new HttpServer(router, new HttpServerOptions { MaxConnections = 10_000, MaxConnectionsPerAddress = 10_000 })
             .Listen(here).Listen(here, web).Listen(here, strict).ListenHttp3(here, web);
         server.Start();
         Console.WriteLine(string.Join(',', server.Addresses.Select(static a => a.Port)));

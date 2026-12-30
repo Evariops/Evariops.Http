@@ -34,7 +34,9 @@ server slower than it was is not taken.
 | Telling clients that HTTP/3 is there (`alt-svc`) | there with `UseHttp3`: the first response of each connection over TLS does, and not the others, which would cost its bytes each time |
 | Telling a handler that its client has left, or was cut (`Exchange.ClientLeft`) | there, over each version. Over HTTP/1.1, a client that ends its side is taken to have left, and answered all the same if the handler goes on |
 | A bound to what all clients together make the server hold | there (see below) |
-| Metrics and traces, by what .NET has for them and the names of OpenTelemetry; failures and accesses, to whom the options name | there; how they are written is the application's |
+| Metrics and traces, by what .NET has for them and the names of OpenTelemetry | there |
+| A log of what the server does, of what fails and of the clients that it refuses, by the `ILogger` of .NET, and on the standard error when it is given none | there. What clients bring about has a line a minute for each reason, whoever tries. For .NET 10, it takes a package that .NET 11 has in it |
+| A log of accesses | to whom the options name (`Served`); how it is written is the application's |
 | Connections on io_uring, by Evariops.IO.Rings.Transport | there, and used wherever the system has it |
 | Connections on .NET's sockets, where io_uring is refused, as in a container by default | there, taken without being asked |
 
@@ -51,7 +53,7 @@ server slower than it was is not taken.
 - **Proxies that carry TCP**: the protocol that is named PROXY is not read, nor is `Forwarded` (RFC 7239). `X-Forwarded-For` is, from the proxies that the server is told to trust.
 - **Methods**: those of RFC 9110 and `PATCH` have routes. Another, as `QUERY`, gets a 501 whatever the application would do, and `OPTIONS` is the application's to answer.
 - **WebSockets**: no subprotocol.
-- **TLS**: no client certificate. Nobody is told that a certificate comes to its end: an application asks (`TlsCertificate.NotAfter`).
+- **TLS**: no client certificate.
 
 ## What a release waits for
 
@@ -148,7 +150,7 @@ What follows, in December 2026:
 key are not written at the same time. Links are followed, as those of certbot and of Kubernetes.
 
 - Open connections go on. A handshake ends with the certificate that it began with, and whoever comes next gets the new one.
-- Files that are wrong change nothing: the certificate from before stays, `HttpServerOptions.Failed` is told once, and the server tries again.
+- Files that are wrong change nothing: the certificate from before stays, the log has a line for it, once, and the server tries again. One that nobody renews has a line a day, from the last fifth of its time on, or the last month.
 - The sessions of a certificate end with it: a client makes a whole handshake, and sees the new one. The profile does not change; the hosts may.
 - `TlsCertificate.Renew` does it at once, for who would rather not wait and for hosts of `HttpEngine`, that have no server to look for them.
 

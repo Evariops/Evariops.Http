@@ -37,7 +37,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     private (IMemoryOwner<byte> Room, int Length, UdpPeer To, Mark Mark)? _apart; // a datagram that goes elsewhere than those before it, or says something else to routers
     private long _ringsAt = long.MaxValue;
     private volatile bool _hasRung;
-    private bool _hasFailed;
+    private bool _hasFailed, _hasTold;
 
     private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously); // the client has been told, or has told it
     private int _isForgotten, _isCut;
@@ -108,6 +108,12 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
 
             bool wasAgreed = _link.IsAgreed;
             _link.Receive(next.Datagram, QuicEndpoint.Now, mark: next.Mark);
+            if (_link.Refusal is { } refusal && !_hasTold)
+            {
+                _hasTold = true;
+                endpoint.Tell(refusal, Client);
+            }
+
             if (wasAgreed || !_link.IsAgreed)
                 continue;
             EndHandshake();

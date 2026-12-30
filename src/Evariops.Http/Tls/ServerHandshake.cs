@@ -156,13 +156,22 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
             }
         }
 
-        throw NothingInCommon();
+        throw NothingInCommon(hello);
     }
 
     private static bool HasAllOf(TlsProfile profile, in ClientHello hello, bool bySession) =>
         ClientHello.Has(hello.Groups, profile.Group) && (bySession || ClientHello.Has(hello.Schemes, profile.Scheme));
 
-    private static TlsException NothingInCommon() => new(TlsAlert.HandshakeFailure, "The client and the server have nothing in common.");
+    /// <summary>What the client lacks, of what the certificates of this endpoint take. Whoever runs the server is told: this is how old browsers end.</summary>
+    private TlsException NothingInCommon(in ClientHello hello)
+    {
+        bool hasGroup = false;
+        foreach (TlsCertificate one in offer.Certificates)
+            hasGroup |= ClientHello.Has(hello.Groups, one.Profile.Group);
+        return new(TlsAlert.HandshakeFailure, !ClientHello.Has(hello.Suites, TlsProfile.Suite) ? "The client does not have AES-256-GCM."
+            : !hasGroup ? "The client has no post-quantum key exchange that the server takes."
+            : "The client does not take a certificate that is signed as the server's.");
+    }
 
     /// <summary>
     /// Adds the hello to what was said, and goes on with the first of the sessions of the client that is one of the server's and still good. When there is none, the server
@@ -196,7 +205,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         if (!hello.HasSchemes)
             throw new TlsException(TlsAlert.MissingExtension, "The client has no session to go on with, and takes no signature.");
         if (!ClientHello.Has(hello.Schemes, Profile.Scheme))
-            throw NothingInCommon();
+            throw NothingInCommon(hello);
         _since = _identity!.Sessions.Now;
     }
 

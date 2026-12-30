@@ -25,7 +25,7 @@ public abstract class LeavingClientTests : IAsyncDisposable
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
     private readonly TestIdentity _identity = new();
-    private readonly ConcurrentQueue<ServerFailure> _failures = [];
+    private readonly Logbook _failures = new();
     private readonly TaskCompletionSource<CancellationToken> _begun = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly HttpServer _server;
@@ -60,7 +60,7 @@ public abstract class LeavingClientTests : IAsyncDisposable
                 _stopped.SetResult();
             });
         var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, HandlersMayBlock = handlersMayBlock, Failed = _failures.Enqueue, StopTimeout = TimeSpan.FromMilliseconds(200) })
+        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, HandlersMayBlock = handlersMayBlock, Logger = _failures, StopTimeout = TimeSpan.FromMilliseconds(200) })
             .Listen(any).ListenHttp2(any).Listen(any, _identity.ToCertificate()).ListenHttp3(any, _identity.ToCertificate());
         _server.Start();
     }
@@ -88,7 +88,7 @@ public abstract class LeavingClientTests : IAsyncDisposable
         for (int i = 0; i < 1000 && _server.ConnectionCount > 0; i++)
             await Task.Delay(10, Cancelled);
         Assert.Equal(0, _server.ConnectionCount);
-        Assert.Empty(_failures);
+        Assert.Empty(_failures.Failures);
     }
 
     private static byte[] Get(string path) => Encoding.ASCII.GetBytes($"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n");
@@ -154,7 +154,7 @@ public abstract class LeavingClientTests : IAsyncDisposable
         else
             stream.Dispose();
         await _stopped.Task.WaitAsync(s_guard, Cancelled);
-        Assert.Empty(_failures);
+        Assert.Empty(_failures.Failures);
     }
 
     /// <summary>One that has only ended its side is taken for one that has left, and gets the response of a handler that goes on.</summary>

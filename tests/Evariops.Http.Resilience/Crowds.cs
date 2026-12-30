@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Evariops.Http.Buffers;
+using Evariops.Http.Tests;
 using Evariops.Http.Tests.Http2;
 using Evariops.Http.Tests.Tls;
 using Evariops.IO.Rings.Transport;
@@ -22,7 +23,7 @@ public abstract class Crowds : IAsyncLifetime
     private static readonly byte[] s_large = new byte[300_000];
 
     private readonly TestIdentity _identity = new();
-    private readonly ConcurrentQueue<ServerFailure> _failures = new();
+    private readonly Logbook _failures = new();
     private readonly HttpServer _server;
     private readonly long _held = HeldBytes.Now;
     private volatile TaskCompletionSource _all = new();
@@ -66,7 +67,7 @@ public abstract class Crowds : IAsyncLifetime
                 exchange.RespondNumber(body.Length);
             });
         var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Failed = _failures.Enqueue }).Listen(any).ListenHttp2(any).Listen(any, _identity.ToCertificate());
+        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Logger = _failures }).Listen(any).ListenHttp2(any).Listen(any, _identity.ToCertificate());
         _server.Start();
     }
 
@@ -109,7 +110,7 @@ public abstract class Crowds : IAsyncLifetime
             await Task.Delay(10, Cancelled);
         Assert.Equal(0, _server.ConnectionCount);
         Assert.Equal(_held, HeldBytes.Now); // nothing of them is counted any more
-        Assert.True(_failures.IsEmpty, _failures.TryPeek(out ServerFailure? first) ? first.ToString() : "");
+        Assert.True(_failures.Failures is [], _failures.Failures.FirstOrDefault()?.ToString());
         await IsServedAsync();
     }
 
@@ -387,7 +388,7 @@ public abstract class Crowds : IAsyncLifetime
         await crowd.WaitAsync(s_guard, Cancelled);
         Assert.Equal(100, none);
         Assert.Equal(0, _server.ConnectionCount);
-        Assert.True(_failures.IsEmpty, _failures.TryPeek(out ServerFailure? first) ? first.ToString() : "");
+        Assert.True(_failures.Failures is [], _failures.Failures.FirstOrDefault()?.ToString());
     }
 
     /// <summary>Three thousand large responses that nobody takes.</summary>

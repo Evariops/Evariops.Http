@@ -1,11 +1,12 @@
 using System.Buffers;
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Diagnostics;
 using System.Text;
 using Evariops.Http.Hosting;
 using Evariops.Http.Tests.Http3;
 using Evariops.Http.WebSockets;
+using Microsoft.Extensions.Logging;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
 namespace Evariops.Http.Tests;
@@ -16,7 +17,7 @@ public sealed class ObservingTests
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
     private readonly ConcurrentQueue<string> _served = new();
-    private readonly ConcurrentQueue<ServerFailure> _failed = new();
+    private readonly Logbook _failed = new();
     private readonly string _root = $"/{Guid.NewGuid():N}"; // others run beside these, and the metrics are of the whole process
     private readonly Router _router;
     private readonly HttpServerOptions _options;
@@ -27,7 +28,7 @@ public sealed class ObservingTests
         _options = new HttpServerOptions
         {
             Served = (exchange, elapsed) => _served.Enqueue($"{exchange.Verb} {Encoding.ASCII.GetString(exchange.Path)[_root.Length..]} {exchange.Status} {exchange.Version.ToString(2)} {elapsed >= TimeSpan.Zero}"),
-            Failed = _failed.Enqueue,
+            Logger = _failed,
         };
         _router = new Router()
             .Map(Verb.Get, _root + "/hello", static exchange =>
@@ -137,7 +138,7 @@ public sealed class ObservingTests
     {
         await AskAsync(version, "/small", "POST", body: 11);
         Assert.StartsWith("Post /small 413 ", Assert.Single(_served));
-        Assert.Empty(_failed); // of nobody's failure
+        Assert.Empty(_failed.Failures); // of nobody's failure
     }
 
     // ---- Failures -----------------------------------------------------------------------------------------------------
@@ -149,10 +150,10 @@ public sealed class ObservingTests
     public async Task A_handler_that_fails_is_told_of(int version, string path)
     {
         await AskAsync(version, path);
-        ServerFailure failure = Assert.Single(_failed);
-        Assert.Equal((Verb.Get, _root + path, path == "/fails-midway"), (failure.Verb, failure.Path, failure.HasBegun));
+        Logbook.Line failure = Assert.Single(_failed.Failures);
+        Assert.Equal(("GET", _root + path, path == "/fails-midway"), (failure.Of["Method"], failure.Of["Path"], failure.Message.Contains("had begun", StringComparison.Ordinal)));
         Assert.IsType(path == "/fails-later" ? typeof(FileNotFoundException) : typeof(InvalidDataException), failure.Exception);
-        Assert.Contains($"GET {_root}{path}", failure.ToString(), StringComparison.Ordinal);
+        Assert.Contains($"GET {_root}{path}", failure.Message, StringComparison.Ordinal);
     }
 
     /// <summary>Its handler gets an exception, and the server has not failed.</summary>
@@ -163,7 +164,7 @@ public sealed class ObservingTests
     public async Task A_client_that_leaves_is_no_failure(int version)
     {
         await AskAsync(version, "/small", "POST", body: 5, isWhole: false);
-        Assert.Empty(_failed);
+        Assert.Empty(_failed.Failures);
         Assert.Single(_served);
     }
 
@@ -176,7 +177,16 @@ public sealed class ObservingTests
         Assert.StartsWith("Get /ws 101 ", Assert.Single(_served));
         await connection.LeaveAsync();
         await Assert.ThrowsAsync<InvalidDataException>(() => connection.Served.WaitAsync(TimeSpan.FromSeconds(5), Cancelled));
-        Assert.IsType<InvalidDataException>(Assert.Single(_failed).Exception);
+        Assert.IsType<InvalidDataException>(Assert.Single(_failed.Failures).Exception);
+    }
+
+    private sealed class Failing : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => throw new InvalidOperationException("No.");
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => throw new InvalidOperationException("No.");
     }
 
     /// <summary>Whoever is told may fail too: nobody else suffers from it.</summary>
@@ -184,7 +194,7 @@ public sealed class ObservingTests
     public async Task Whoever_is_told_may_fail()
     {
         var connection = new EngineConnection(_router);
-        connection.Clock.Observer = new Observer(new HttpServerOptions { Served = static (_, _) => throw new InvalidOperationException("No."), Failed = static _ => throw new InvalidOperationException("No.") }, isTls: false);
+        connection.Clock.Observer = new Observer(new HttpServerOptions { Served = static (_, _) => throw new InvalidOperationException("No."), Logger = new Failing() }, isTls: false);
         for (int i = 0; i < 3; i++)
         {
             await connection.SendAsync($"GET {_root}/hello HTTP/1.1\r\nHost: a\r\n\r\n");

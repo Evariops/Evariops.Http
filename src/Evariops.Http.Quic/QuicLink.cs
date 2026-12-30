@@ -147,6 +147,9 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <summary>Whether the client and the server agreed: the streams may be served.</summary>
     public bool IsAgreed => _isAgreed;
 
+    /// <summary>Why the handshake came to nothing, once it has.</summary>
+    public TlsRefusal? Refusal { get; private set; }
+
     /// <summary>Whether it is over, and the client knows, or is not there to hear so. Whoever carries it sends all that <see cref="Write"/> gives before it asks.</summary>
     public bool IsOver
     {
@@ -248,6 +251,8 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             }
             catch (TlsException e)
             {
+                if (!IsAgreed)
+                    Refusal = TlsRefusal.Of(e);
                 End((long)QuicError.Crypto + (int)e.Alert, isApplication: false, e.Message);
             }
             catch (CryptographicException)
@@ -371,6 +376,8 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
                         return false; // the client goes on by other keys, and what else is there is of no use
                     break;
                 case FrameType.Close or FrameType.CloseByApplication:
+                    if (type == FrameType.Close && !IsAgreed && reader.Number() - (long)QuicError.Crypto is >= 0 and <= byte.MaxValue and var alert)
+                        Refusal = TlsRefusal.ByClient((byte)alert);
                     End(0, isApplication: false, "");
                     _state = State.Drained;
                     break;

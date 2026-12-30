@@ -37,6 +37,9 @@ internal sealed class ServerIdentity : IDisposable
     /// <summary>Until when the certificate is good.</summary>
     public DateTimeOffset NotAfter { get; }
 
+    /// <summary>Since when.</summary>
+    public DateTimeOffset NotBefore { get; }
+
     /// <param name="certificates">The certificate, then those that vouch for it, in PEM.</param>
     /// <param name="key">Its private key, in PEM.</param>
     /// <param name="profile">What its clients are to have. The certificate goes with it.</param>
@@ -61,7 +64,7 @@ internal sealed class ServerIdentity : IDisposable
             _certificate = X509Certificate2.CreateFromPem(certificates, key);
             Message = Write(chain);
             Hosts = HostsOf(_certificate);
-            NotAfter = _certificate.NotAfter;
+            (NotBefore, NotAfter) = (_certificate.NotBefore, _certificate.NotAfter);
         }
         catch (ArgumentException e)
         {

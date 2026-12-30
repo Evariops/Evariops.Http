@@ -4,6 +4,7 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Http.Buffers;
+using Evariops.Http.Tls;
 
 namespace Evariops.Http.Hosting;
 
@@ -13,7 +14,8 @@ namespace Evariops.Http.Hosting;
 /// </summary>
 /// <param name="options">Whom to tell.</param>
 /// <param name="isTls">Whether its connections are over TLS.</param>
-internal sealed class Observer(HttpServerOptions? options, bool isTls)
+/// <param name="journal">What is written of the server, or null: that of the options.</param>
+internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? journal = null)
 {
     /// <summary>The name of the meter, and that of the source of traces.</summary>
     public const string Name = "Evariops.Http";
@@ -27,6 +29,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls)
     private static readonly UpDownCounter<long> s_active = s_meter.CreateUpDownCounter<long>("http.server.active_requests", "{request}", "Number of active HTTP server requests.");
     private static readonly UpDownCounter<long> s_connections = s_meter.CreateUpDownCounter<long>("evariops.http.active_connections", "{connection}", "Connections that are served now.");
     private static readonly Counter<long> s_refused = s_meter.CreateCounter<long>("evariops.http.refused_connections", "{connection}", "Connections closed as they came: there were too many, of all or of one address.");
+    private static readonly Counter<long> s_handshakes = s_meter.CreateCounter<long>("evariops.http.failed_handshakes", "{handshake}", "TLS handshakes that failed, by reason: a client that has nothing in common with the server, for one.");
     private static readonly Counter<long> s_cut = s_meter.CreateCounter<long>("evariops.http.cut_connections", "{connection}", "Connections that the server cut, by reason.");
 
     /// <summary>For connections that no server of ours has: a host of its own, or none.</summary>
@@ -39,7 +42,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls)
     }
 
     private readonly ServedHandler? _served = options?.Served;
-    private readonly Action<ServerFailure>? _failed = options?.Failed;
+    private readonly Journal _journal = journal ?? (options is null ? Journal.None : new Journal(options.Logger));
     private readonly KeyValuePair<string, object?> _scheme = new("url.scheme", isTls ? "https" : "http");
 
     // ---- Requests -----------------------------------------------------------------------------------------------
@@ -157,17 +160,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls)
     }
 
     /// <summary>Something else did.</summary>
-    public void Tell(Exception error, Exchange? exchange, IPEndPoint? client)
-    {
-        try
-        {
-            _failed?.Invoke(new ServerFailure(error, exchange, client));
-        }
-        catch (Exception)
-        {
-            // Whoever is told of a failure does not bring the server down with another
-        }
-    }
+    public void Tell(Exception error, Exchange? exchange, IPEndPoint? client) => _journal.Failed(error, exchange, client);
 
     // ---- Connections --------------------------------------------------------------------------------------------
 
@@ -176,7 +169,26 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls)
     public void Closed() => s_connections.Add(-1, _scheme);
 
     /// <summary>One too many, of all or of its address.</summary>
-    public void Refused(bool isOfAddress) => s_refused.Add(1, new KeyValuePair<string, object?>("reason", isOfAddress ? "address" : "all"));
+    public void Refused(bool isOfAddress, IPEndPoint? client)
+    {
+        s_refused.Add(1, new KeyValuePair<string, object?>("reason", isOfAddress ? "address" : "all"));
+        _journal.OfClient(Journal.Of.Refusal, isOfAddress ? "Its address has all the connections that one may have (MaxConnectionsPerAddress)." : "There are as many as the server takes (MaxConnections).", client);
+    }
 
-    public void Cut(string reason) => s_cut.Add(1, new KeyValuePair<string, object?>("reason", reason));
+    /// <summary>Why the connections that are left are cut in the end. That is told once, and not of each.</summary>
+    public const string ServerStops = "The server stops.";
+
+    public void Cut(string reason, IPEndPoint? client)
+    {
+        s_cut.Add(1, new KeyValuePair<string, object?>("reason", reason));
+        if (reason != ServerStops)
+            _journal.OfClient(Journal.Of.Cut, reason, client);
+    }
+
+    /// <summary>A client and the server do not agree on TLS, or the one breaks it.</summary>
+    public void HandshakeFailed(TlsRefusal refusal, IPEndPoint? client)
+    {
+        s_handshakes.Add(1, new KeyValuePair<string, object?>("reason", refusal.Name));
+        _journal.OfClient(Journal.Of.Handshake, refusal.Reason, client);
+    }
 }

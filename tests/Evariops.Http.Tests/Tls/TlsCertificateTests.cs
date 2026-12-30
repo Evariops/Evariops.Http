@@ -121,16 +121,14 @@ public sealed class TlsCertificateTests
         ServerIdentity before = certificate.Identity;
         (string text, string key) = one.Make();
         File.WriteAllText(one.CertificateFile, text);
-        certificate.Follow();
-        var told = Assert.Throws<CryptographicException>(certificate.Follow);
-        Assert.Contains(one.CertificateFile, told.Message, StringComparison.Ordinal);
-        Assert.IsType<CryptographicException>(told.InnerException);
-        certificate.Follow();
-        certificate.Follow();
+        Assert.False(certificate.Follow());
+        Assert.ThrowsAny<CryptographicException>(() => certificate.Follow());
+        Assert.False(certificate.Follow());
+        Assert.False(certificate.Follow());
 
         File.Delete(one.KeyFile);
         certificate.Follow();
-        Assert.IsType<FileNotFoundException>(Assert.Throws<CryptographicException>(certificate.Follow).InnerException);
+        Assert.Throws<FileNotFoundException>(() => certificate.Follow());
         certificate.Follow();
         Assert.Same(before, certificate.Identity);
 

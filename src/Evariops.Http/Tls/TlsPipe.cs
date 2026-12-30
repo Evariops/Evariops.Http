@@ -38,6 +38,8 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     private volatile bool _isBroken;                    // nothing is said any more but that
     private volatile bool _owesUpdate;
 
+    private TlsRefusal? _refusal; // of the handshake
+
     private TlsPipe(IDuplexPipe transport, TlsOffer offer, long mostRecords)
     {
         _transport = transport;
@@ -60,7 +62,8 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     /// <param name="transport">The bytes of the connection.</param>
     /// <param name="offer">What the client may agree on.</param>
     /// <param name="mostRecords">The records that the server makes with a key before it takes the next.</param>
-    public static async Task<TlsPipe?> AcceptAsync(IDuplexPipe transport, TlsOffer offer, long mostRecords = RecordKeys.MostRecords)
+    /// <param name="refused">Told why there is none, when it is not that the client has left.</param>
+    public static async Task<TlsPipe?> AcceptAsync(IDuplexPipe transport, TlsOffer offer, long mostRecords = RecordKeys.MostRecords, Action<TlsRefusal>? refused = null)
     {
         var pipe = new TlsPipe(transport, offer, mostRecords);
         bool isAgreed = false;
@@ -72,7 +75,11 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         finally
         {
             if (!isAgreed)
+            {
                 pipe.Free(); // however it ended
+                if (pipe._refusal is { } refusal)
+                    refused?.Invoke(refusal); // the client may have left on its last word, and what is still sent to it fails
+            }
         }
     }
 
@@ -205,6 +212,8 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         {
             _lastWord = e.Alert;
             _isBroken = _isEnded = true;
+            if (_handshake is not null)
+                _refusal = TlsRefusal.Of(e);
         }
 
         _transport.Input.AdvanceTo(rest.Start, read.Buffer.End);
@@ -414,6 +423,8 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
             default:
                 _lastWord = null;
                 _isBroken = _isEnded = true;
+                if (_handshake is not null)
+                    _refusal = TlsRefusal.ByClient(text[1]);
                 break;
         }
     }

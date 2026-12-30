@@ -67,7 +67,7 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 | a `string`, a `ReadOnlySpan<byte>` | a text |
 | a type of JSON, many of them, a whole number, a `bool` | that, in JSON |
 | a `byte[]`, a `ReadOnlyMemory<byte>` | bytes |
-| null | a 404, when its code says that it may: its type is `User?`, or a value that it returns may be null. If it says that it never is, that is a mistake: a 500, that `Failed` is told of |
+| null | a 404, when its code says that it may: its type is `User?`, or a value that it returns may be null. If it says that it never is, that is a mistake: a 500, that is logged |
 | nothing | what the exchange was told, or a 204 |
 | a `Task`, a `ValueTask` | the same, once it is over |
 
@@ -126,16 +126,35 @@ One address has three quarters of them at the most, but for the proxies that you
 
 ## What the server tells
 
+It writes on the standard error, unless it is told where: `HttpServerOptions.Logger` takes any `ILogger`, of ASP.NET Core, of OpenTelemetry or of Serilog, and `null` for nothing.
+
+```text
+2026-12-30T18:13:01.297Z info  Listening at https://[::]:8443 (HTTP/1.1, HTTP/2, TLS web)
+2026-12-30T18:13:03.209Z info  The TLS handshake with 10.0.0.7:36410 failed. The client has no post-quantum key exchange that the server takes.
+2026-12-30T18:13:03.234Z error The handler of GET /fails failed, for 10.0.0.7:50798: the client got a 500
+System.InvalidOperationException: ...
+```
+
 ```csharp
 var options = new HttpServerOptions
 {
-    Failed = Console.Error.WriteLine, // a handler that failed, and any other failure that is no client's doing
+    Logger = loggerFactory.CreateLogger("Evariops.Http"),
     Served = (exchange, elapsed) => log.Write($"{exchange.Client} {exchange.Verb} {Encoding.ASCII.GetString(exchange.Path)} {exchange.Status} {elapsed.TotalMilliseconds} ms"),
 };
 ```
 
-`Failed` is told what was thrown, by the handler of which request, and whether its response had begun; otherwise the client got a 500. A client that leaves is no failure. `Served` is told of each request
-that a handler served. Both are called where it happens, several at once: they are to be quick.
+| | What | Level |
+|:--|:--|:--|
+| 1 to 5 | where it listens and that it stops; that io_uring is not to be had; the connections that had to be cut at the end | information, warning |
+| 10 to 12 | a handler that failed, with the method and the path of its request and never the query, which may have secrets; a connection, or the server itself | error |
+| 20 to 23 | a certificate that was renewed, that cannot be, or that nobody renews: when a fifth of its time is left or a month, once a day | information to error |
+| 30 to 35 | clients that do not agree on TLS, that are one too many, or that were cut | information, warning |
+
+Those of the last row are brought about by clients: the first of each reason has its line, and the others are counted, for one line a minute at the most. A client that leaves is no failure, and one that comes and
+says nothing is not worth a line.
+
+The standard error is written by a thread of its own, and nobody waits for it: when more than a thousand lines wait for whoever reads them, those that follow are lost, and counted. A logger of yours is called where
+it happens, several at once: it is to be quick. So is `Served`, which is told of each request that a handler served.
 
 Whoever listens to .NET's metrics and traces, as the libraries of OpenTelemetry do, has these by the name `Evariops.Http`. When nobody does, they cost nothing that counts.
 
@@ -144,6 +163,7 @@ Whoever listens to .NET's metrics and traces, as the libraries of OpenTelemetry 
 | `http.server.request.duration`, `http.server.active_requests` | the requests, by the names and the tags of OpenTelemetry |
 | `evariops.http.active_connections` | the connections that are served |
 | `evariops.http.refused_connections` | those closed as they came, for there were too many of `all`, or of one `address` |
+| `evariops.http.failed_handshakes` | those of TLS, by reason: `handshake_failure` for a client that has nothing in common with the server, `protocol_version` for one that has not TLS 1.3, `certificate` for one that does not take the server's |
 | `evariops.http.cut_connections` | those that the server cut, by reason |
 | `evariops.http.held_memory`, `evariops.http.held_memory.limit` | what clients make the server hold, and what they may (see above) |
 

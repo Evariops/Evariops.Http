@@ -10,7 +10,7 @@ namespace Evariops.Http.Tls;
 /// </summary>
 /// <remarks>
 /// It is renewed without a restart: a server follows the files, and takes what they have become once they have been left alone for some seconds. Connections that are open are not
-/// touched, and new ones get the new certificate. When the files are wrong, the certificate from before stays, and <see cref="HttpServerOptions.Failed"/> is told. Another host of
+/// touched, and new ones get the new certificate. When the files are wrong, the certificate from before stays, and <see cref="HttpServerOptions.Logger"/> is told. Another host of
 /// <see cref="Hosting.HttpEngine"/> calls <see cref="Renew"/> itself.
 /// </remarks>
 public sealed class TlsCertificate
@@ -85,8 +85,9 @@ public sealed class TlsCertificate
     /// Now and then: renews the certificate when its files have changed, and have not since the last look, for whoever writes the one may not have written the other yet. While they are wrong they are read
     /// again each time, and that is told once.
     /// </summary>
+    /// <returns>Whether it was renewed.</returns>
     /// <exception cref="CryptographicException">They are wrong.</exception>
-    internal void Follow()
+    internal bool Follow()
     {
         lock (_hold)
         {
@@ -94,22 +95,48 @@ public sealed class TlsCertificate
             bool isStill = now == _seen;
             _seen = now;
             if (now == _read || !isStill)
-                return;
+                return false;
+            ServerIdentity before = _identity;
             try
             {
                 Renew();
             }
-            catch (Exception e)
+            catch (Exception)
             {
                 if (now == _told)
-                    return;
+                    return false;
                 _told = now;
-                throw new CryptographicException($"The certificate cannot be renewed, and the one from before stays, which is good until {NotAfter:u}: '{_certificateFile}' has changed, or its key.", e);
+                throw;
             }
+
+            _warnedAt = null;
+            return _identity != before;
         }
     }
 
-    private ServerIdentity Read(TlsProfile profile) => new(File.ReadAllText(_certificateFile), File.ReadAllText(_keyFile), profile, _clock);
+    private DateTimeOffset? _warnedAt;
+
+    /// <summary>
+    /// Whether somebody is to be told, once a day, that nobody renews it: when a fifth of its time is left, or a month if that is less. Those that renew do it before, with a third of it left for most.
+    /// </summary>
+    internal bool IsToBeRenewed()
+    {
+        DateTimeOffset now = _clock.GetUtcNow();
+        ServerIdentity identity = _identity;
+        TimeSpan fifth = (identity.NotAfter - identity.NotBefore) / 5, month = TimeSpan.FromDays(30);
+        if (identity.NotAfter - now > (fifth < month ? fifth : month) || now - _warnedAt < TimeSpan.FromDays(1))
+            return false;
+        _warnedAt = now;
+        return true;
+    }
+
+    /// <summary>Whether it is good no more.</summary>
+    internal bool IsOver => _clock.GetUtcNow() > NotAfter;
+
+    /// <summary>Its file, as whoever runs the server knows it.</summary>
+    internal string File => _certificateFile;
+
+    private ServerIdentity Read(TlsProfile profile) => new(System.IO.File.ReadAllText(_certificateFile), System.IO.File.ReadAllText(_keyFile), profile, _clock);
 
     private Files Look()
     {

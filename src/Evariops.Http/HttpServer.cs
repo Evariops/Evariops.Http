@@ -31,6 +31,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
 
     private readonly Router _router;
     private readonly HttpServerOptions _options;
+    private readonly Journal _journal;
     private readonly List<Endpoint> _endpoints = [];
     private readonly Lock _hold = new(); // of what follows, up to the connections
     private Http3Beside? _http3;
@@ -70,6 +71,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(router);
         _router = router;
         _options = options ?? new HttpServerOptions();
+        _journal = new Journal(_options.Logger);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.MaxConnections, nameof(options));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.Backlog, nameof(options));
         int ofOne = _options.MaxConnectionsPerAddress ?? _options.MaxConnections - _options.MaxConnections / 4;
@@ -167,7 +169,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         lock (_hold)
         {
             ThrowIfStarted();
-            endpoint.Observer = new Observer(_options, endpoint.Tls is not null);
+            endpoint.Observer = new Observer(_options, endpoint.Tls is not null, _journal);
             _endpoints.Add(endpoint);
         }
 
@@ -205,7 +207,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             foreach (Endpoint endpoint in _endpoints)
                 endpoint.Tls?.ThrowUnlessSupported();
             RingTransport? rings = RingsToUse();
-            var context = new ListenerContext(_options, rings, _stopping.Token, Tell);
+            var context = new ListenerContext(_options, rings, _stopping.Token, Tell, (refusal, client) => _endpoints[0].Observer.HandshakeFailed(refusal, client));
             List<(ServerListener Listener, Endpoint Endpoint)> listeners = [], http3 = [];
             try
             {
@@ -233,6 +235,35 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             Addresses = [.. _listeners.Select(static l => l.Listener.Address)];
             _timer = new Timer(static s => ((HttpServer)s!).Look(), this, 1000, 1000);
             _accepting = [.. _listeners.Select(l => Task.Run(() => AcceptAsync(l.Listener, l.Endpoint)))];
+            TellStart();
+        }
+    }
+
+    private void TellStart()
+    {
+        if (!IsOnRings && _options.Transport == HttpTransport.Automatic)
+            _journal.HasNoRings();
+        foreach ((ServerListener listener, Endpoint endpoint) in _listeners)
+        {
+            string protocols = endpoint.Tls is not { } tls ? endpoint.IsHttp2 ? "HTTP/2" : "HTTP/1.1"
+                : string.Join(", ", tls.Protocols.Reverse().Select(static p => p.AsSpan().SequenceEqual("h2"u8) ? "HTTP/2" : p.AsSpan().SequenceEqual("h3"u8) ? "HTTP/3" : "HTTP/1.1"))
+                    + ", TLS " + string.Join(" and ", tls.Certificates.Select(static c => c.Profile == TlsProfile.Strict ? "strict" : "web").Distinct());
+            _journal.Listening($"{(endpoint.Tls is null ? "http" : "https")}://{listener.Address}", protocols);
+        }
+
+        LookAtCertificates();
+    }
+
+    private void LookAtCertificates()
+    {
+        foreach (TlsCertificate one in _certificates)
+        {
+            if (!one.IsToBeRenewed())
+                continue;
+            if (one.IsOver)
+                _journal.IsOver(one.File, one.NotAfter);
+            else
+                _journal.ComesToItsEnd(one.File, one.NotAfter);
         }
     }
 
@@ -298,7 +329,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             bool isOneOfTooMany = Interlocked.Increment(ref _open) - 1 > _options.MaxConnections;
             if (isOneOfTooMany || !HasPlace(connection))
             {
-                endpoint.Observer.Refused(isOfAddress: !isOneOfTooMany);
+                endpoint.Observer.Refused(isOfAddress: !isOneOfTooMany, connection.Client);
                 connection.Refuse();
                 Release();
                 continue;
@@ -363,7 +394,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     }
 
     /// <summary>What is of no connection.</summary>
-    private void Tell(Exception e) => _endpoints[0].Observer.Tell(e, null, null);
+    private void Tell(Exception e) => _journal.Failed(e, null, null);
 
     /// <summary>Once a second: one timer for all the connections.</summary>
     private void Look()
@@ -374,6 +405,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         {
             if (++_looks % SecondsBetweenFiles == 0 && _certificates.Length > 0 && Interlocked.Exchange(ref _isFollowing, 1) == 0)
                 ThreadPool.UnsafeQueueUserWorkItem(static s => s.FollowCertificates(), this, preferLocal: false); // a disk may take its time, and the connections do not wait for it
+            _journal.TellCounts();
             foreach (KeyValuePair<ServerConnection, Endpoint> one in _connections)
             {
                 try
@@ -402,14 +434,16 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         {
             try
             {
-                one.Follow();
+                if (one.Follow())
+                    _journal.Renewed(one.File, one.NotAfter);
             }
             catch (Exception e)
             {
-                Tell(e);
+                _journal.NotRenewed(one.File, one.NotAfter, e);
             }
         }
 
+        LookAtCertificates();
         Volatile.Write(ref _isFollowing, 0);
     }
 
@@ -428,6 +462,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
 
     private async Task StopOnceAsync(CancellationToken cancellationToken)
     {
+        _journal.Stopping(ConnectionCount);
         foreach ((ServerListener listener, _) in _listeners)
             await listener.UnbindAsync().ConfigureAwait(false);
         await Task.WhenAll(_accepting).ConfigureAwait(false);
@@ -444,12 +479,15 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
+            _journal.CutToStop(ConnectionCount);
             foreach (KeyValuePair<ServerConnection, Endpoint> one in _connections)
-                one.Key.Cut("The server stops.");
+                one.Key.Cut(Observer.ServerStops);
             await Task.WhenAny(_over.Task, Task.Delay(1000, CancellationToken.None)).ConfigureAwait(false); // a handler that never ends is left behind
         }
 
         await _timer!.DisposeAsync().ConfigureAwait(false);
+        _journal.TellCounts(isLast: true);
+        _journal.Stopped();
     }
 
     /// <summary>Listens to a URL, and runs as <see cref="RunAsync()"/> does.</summary>

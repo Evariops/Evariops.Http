@@ -107,7 +107,7 @@ Browsers start with HTTP/2, and only move to HTTP/3 once a response tells them w
 
 When you renew a certificate, just replace the files: the server notices, and nobody is disconnected.
 
-**And also** gRPC-ready trailers, WebSocket compression, OpenTelemetry-style metrics and traces, limits against slow or greedy clients, and a shutdown that lets
+**And also** logs that say why somebody could not connect, gRPC-ready trailers, WebSocket compression, OpenTelemetry-style metrics and traces, limits against slow or greedy clients, and a shutdown that lets
 running requests finish.
 
 ## Is it fast?

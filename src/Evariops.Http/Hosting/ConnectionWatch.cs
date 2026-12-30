@@ -95,7 +95,7 @@ public abstract class ConnectionWatch
     /// <summary>The same as <see cref="Abort"/>, that is counted.</summary>
     internal void Cut(string reason)
     {
-        Observer.Cut(reason);
+        Observer.Cut(reason, Client);
         Abort(reason);
     }
 

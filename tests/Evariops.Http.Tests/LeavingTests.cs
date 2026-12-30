@@ -16,14 +16,14 @@ public sealed class LeavingTests
 
     private readonly ConcurrentDictionary<string, TaskCompletionSource<CancellationToken>> _begun = new();
     private readonly ConcurrentQueue<string> _stopped = new(), _served = new();
-    private readonly ConcurrentQueue<ServerFailure> _failed = new();
+    private readonly Logbook _failed = new();
     private readonly TaskCompletionSource _goesOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Router _router;
     private readonly Observer _observer;
 
     public LeavingTests()
     {
-        _observer = new Observer(new HttpServerOptions { Served = (exchange, _) => _served.Enqueue(Encoding.ASCII.GetString(exchange.Rest)), Failed = _failed.Enqueue }, isTls: false);
+        _observer = new Observer(new HttpServerOptions { Served = (exchange, _) => _served.Enqueue(Encoding.ASCII.GetString(exchange.Rest)), Logger = _failed }, isTls: false);
         _router = new Router()
             // Waits for something that never comes, for as long as its client does
             .Map(Verb.Get, "/waits/{*rest}", async exchange =>
@@ -127,7 +127,7 @@ public sealed class LeavingTests
 
         await UntilAsync(() => !_served.IsEmpty);
         Assert.Equal("a", Assert.Single(_stopped));
-        Assert.Empty(_failed); // it did what it was asked to
+        Assert.Empty(_failed.Failures); // it did what it was asked to
         Assert.Single(_served);
     }
 
@@ -164,7 +164,7 @@ public sealed class LeavingTests
 
         Assert.Equal("b", _stopped.First());
         await UntilAsync(() => _served.Count == (version == 2 ? 4 : 3));
-        Assert.Empty(_failed);
+        Assert.Empty(_failed.Failures);
     }
 
     /// <summary>A request whose body will never be whole.</summary>
@@ -177,7 +177,7 @@ public sealed class LeavingTests
         await BegunAsync("post");
         stream.Reset();
         await UntilAsync(() => !_served.IsEmpty);
-        Assert.Empty(_failed);
+        Assert.Empty(_failed.Failures);
         quic.Leave();
     }
 
@@ -210,7 +210,7 @@ public sealed class LeavingTests
         _goesOn.SetResult();
         await UntilAsync(() => !_served.IsEmpty);
         Assert.Equal("True", Assert.Single(_stopped));
-        Assert.Empty(_failed);
+        Assert.Empty(_failed.Failures);
         if (version == 1)
             Assert.EndsWith("done", await connection!.EndAsync(), StringComparison.Ordinal);
     }
@@ -256,7 +256,7 @@ public sealed class LeavingTests
         EngineConnection connection = Connect(isHttp2);
         await connection.SendAsync(isHttp2 ? [.. Preface, .. Ask(1, "/times-out/a")] : Encoding.ASCII.GetBytes(Get("/times-out/a")));
         await UntilAsync(() => !_served.IsEmpty);
-        Assert.Contains("the client is there: True", Assert.IsType<OperationCanceledException>(Assert.Single(_failed).Exception).Message, StringComparison.Ordinal);
+        Assert.Contains("the client is there: True", Assert.IsType<OperationCanceledException>(Assert.Single(_failed.Failures).Exception).Message, StringComparison.Ordinal);
         await connection.LeaveAsync();
     }
 
@@ -275,7 +275,7 @@ public sealed class LeavingTests
         await connection.LeaveAsync();
         Assert.True(left.IsCancellationRequested);
         await connection.Served.WaitAsync(s_guard, Cancelled);
-        Assert.Empty(_failed);
+        Assert.Empty(_failed.Failures);
     }
 
     /// <summary>A client of HTTP/2 that is cut for being too slow is as good as gone.</summary>
@@ -289,7 +289,7 @@ public sealed class LeavingTests
         await connection.SendAsync(Frame(Data, 0, 1, new byte[11])); // more than it told: the stream is reset
         Assert.True(left.IsCancellationRequested);
         await UntilAsync(() => !_served.IsEmpty);
-        Assert.Empty(_failed);
+        Assert.Empty(_failed.Failures);
         await connection.LeaveAsync();
     }
 }

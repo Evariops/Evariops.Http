@@ -28,6 +28,7 @@ internal sealed class QuicEndpoint : ServerListener
     private readonly TlsOffer _offer;
     private readonly int _backlog; // the handshakes under way from which on a client has to show that it is at its address before anything is done for it
     private readonly Action<Exception> _failed;
+    private readonly Action<TlsRefusal, IPEndPoint?>? _refused;
     private readonly EndpointSecrets _secrets = new();
     private readonly ConcurrentDictionary<ulong, QuicConnection> _connections = new();
     private readonly Channel<ServerConnection> _accepted = Channel.CreateUnbounded<ServerConnection>();
@@ -42,7 +43,7 @@ internal sealed class QuicEndpoint : ServerListener
     public QuicEndpoint(IPEndPoint address, TlsOffer offer, ListenerContext server)
     {
         const int MostSockets = 16;
-        (_offer, _backlog, Stopping, _failed) = (offer, server.Options.Backlog, server.Stopping, server.Failed);
+        (_offer, _backlog, Stopping, _failed, _refused) = (offer, server.Options.Backlog, server.Stopping, server.Failed, server.Refused);
         if (server.Rings is not null)
         {
             IRingDatagramEndpoint ports = server.Rings.Bind(address, new UdpRings(this)); // from there on, datagrams come
@@ -212,6 +213,8 @@ internal sealed class QuicEndpoint : ServerListener
     public void Forget(ulong name, QuicConnection connection) => _connections.TryRemove(new KeyValuePair<ulong, QuicConnection>(name, connection));
 
     public void Tell(Exception e) => _failed(e);
+
+    public void Tell(TlsRefusal refusal, IPEndPoint? client) => _refused?.Invoke(refusal, client);
 
     // ---- For the server --------------------------------------------------------------------------------------------------
 

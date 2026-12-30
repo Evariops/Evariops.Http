@@ -14,7 +14,7 @@ public sealed class ArchitectureTests
     [Fact]
     public void The_server_needs_nothing_but_dotNET_its_rings_its_JSON_and_its_codecs() =>
         Assert.All(s_engine.GetReferencedAssemblies(), static a =>
-            Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.IO.Rings" or "Evariops.IO.Rings.Transport" or "Evariops.Formats.SimdJson" or "ManagedCompressions.Brotli" or "ManagedCompressions.Zlib" or "Microsoft.Win32.Primitives", a.Name));
+            Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.IO.Rings" or "Evariops.IO.Rings.Transport" or "Evariops.Formats.SimdJson" or "Microsoft.Extensions.Logging.Abstractions" or "ManagedCompressions.Brotli" or "ManagedCompressions.Zlib" or "Microsoft.Win32.Primitives", a.Name));
 
     /// <summary>None but the system's own. .NET calls another itself: OpenSSL, for its cryptography.</summary>
     [Fact]

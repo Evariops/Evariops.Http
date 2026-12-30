@@ -70,11 +70,11 @@ Evariops.Http.HttpServer.StopAsync(System.Threading.CancellationToken cancellati
 Evariops.Http.HttpServerOptions
 Evariops.Http.HttpServerOptions.Backlog.get -> int
 Evariops.Http.HttpServerOptions.Backlog.init -> void
-Evariops.Http.HttpServerOptions.Failed.get -> System.Action<Evariops.Http.ServerFailure!>?
-Evariops.Http.HttpServerOptions.Failed.init -> void
 Evariops.Http.HttpServerOptions.HandlersMayBlock.get -> bool
 Evariops.Http.HttpServerOptions.HandlersMayBlock.init -> void
 Evariops.Http.HttpServerOptions.HttpServerOptions() -> void
+Evariops.Http.HttpServerOptions.Logger.get -> Microsoft.Extensions.Logging.ILogger?
+Evariops.Http.HttpServerOptions.Logger.init -> void
 Evariops.Http.HttpServerOptions.MaxConnections.get -> int
 Evariops.Http.HttpServerOptions.MaxConnections.init -> void
 Evariops.Http.HttpServerOptions.MaxConnectionsPerAddress.get -> int?
@@ -100,12 +100,6 @@ Evariops.Http.Router
 Evariops.Http.Router.Router() -> void
 Evariops.Http.Routes
 Evariops.Http.ServedHandler
-Evariops.Http.ServerFailure
-Evariops.Http.ServerFailure.Client.get -> System.Net.IPEndPoint?
-Evariops.Http.ServerFailure.Exception.get -> System.Exception!
-Evariops.Http.ServerFailure.HasBegun.get -> bool
-Evariops.Http.ServerFailure.Path.get -> string?
-Evariops.Http.ServerFailure.Verb.get -> Evariops.Http.Verb?
 Evariops.Http.Tls.TlsCertificate
 Evariops.Http.Tls.TlsCertificate.NotAfter.get -> System.DateTimeOffset
 Evariops.Http.Tls.TlsCertificate.Profile.get -> Evariops.Http.Tls.TlsProfile!
@@ -142,7 +136,6 @@ abstract Evariops.Http.Exchange.Start(System.ReadOnlySpan<byte> contentType, lon
 abstract Evariops.Http.Exchange.Version.get -> System.Version!
 abstract Evariops.Http.Exchange.WriteAsync(System.Buffers.ReadOnlySequence<byte> piece) -> System.Threading.Tasks.ValueTask
 abstract Evariops.Http.Hosting.ConnectionWatch.Abort(string! reason) -> void
-override Evariops.Http.ServerFailure.ToString() -> string!
 static Evariops.Http.Files.StaticFiles.Of(string! directory, Evariops.Http.Files.FileCache? cache = null) -> Evariops.Http.Handler!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, System.Collections.Generic.IReadOnlyList<Evariops.Http.Tls.TlsCertificate!>! tls) -> System.Threading.Tasks.Task!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!

@@ -205,7 +205,7 @@ public sealed class TypedHandlersTests
     [Fact]
     public async Task A_null_is_a_404_when_it_is_meant_and_a_failure_when_it_is_not()
     {
-        var failures = new List<ServerFailure>();
+        var told = new Logbook();
         Router router = new Router()
             .MapGet("/meant", (string? text) => text)
             .MapGet("/meant/method", Perhaps)
@@ -224,21 +224,21 @@ public sealed class TypedHandlersTests
             });
         foreach (string path in (string[])["", "/method", "/later", "/list", "/one"])
         {
-            Assert.Equal((path, 404, 0), (path, await StatusAsync("/meant" + path), failures.Count));
-            Assert.Equal((path, 500, 1), (path, await StatusAsync("/mistake" + path), failures.Count));
-            Assert.Contains("returned null", Assert.IsType<InvalidOperationException>(failures[0].Exception).Message);
-            Assert.Equal("/mistake" + path, failures[0].Path);
-            failures.Clear();
+            Assert.Equal((path, 404, 0), (path, await StatusAsync("/meant" + path), told.Failures.Length));
+            Assert.Equal((path, 500, 1), (path, await StatusAsync("/mistake" + path), told.Failures.Length));
+            Assert.Contains("returned null", Assert.IsType<InvalidOperationException>(told.Failures[0].Exception).Message);
+            Assert.Equal("/mistake" + path, told.Failures[0].Of["Path"]);
+            told.Clear();
         }
 
         Assert.Equal(200, await StatusAsync("/mistake?text=a"));
         Assert.Equal(403, await StatusAsync("/mistake/answered"));
-        Assert.Empty(failures);
+        Assert.Empty(told.Failures);
 
         async Task<int> StatusAsync(string target)
         {
             var connection = new EngineConnection(router);
-            connection.Clock.Observer = new Hosting.Observer(new HttpServerOptions { Failed = failures.Add }, isTls: false);
+            connection.Clock.Observer = new Hosting.Observer(new HttpServerOptions { Logger = told }, isTls: false);
             await connection.SendAsync($"GET {target} HTTP/1.1\r\nHost: a\r\n\r\n");
             return int.Parse((await connection.EndAsync()).AsSpan(9, 3), CultureInfo.InvariantCulture);
         }

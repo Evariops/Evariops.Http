@@ -33,7 +33,7 @@ internal sealed class OpenSslStream : Stream
         var stream = new OpenSslStream(new NetworkStream(socket, ownsSocket: true), new OpenSslClient(certificateFile, protocols: [protocol], host: host));
         try
         {
-            while (!stream._client.Shake())
+            while (!await stream.ShakeAsync(cancelled))
             {
                 await stream._network.WriteAsync(stream._client.Take(), cancelled);
                 if (!await stream.HearAsync(cancelled))
@@ -47,6 +47,20 @@ internal sealed class OpenSslStream : Stream
         catch
         {
             await stream.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>A step of the handshake. When this client does not go on, the server is told why before anybody here is.</summary>
+    private async Task<bool> ShakeAsync(CancellationToken cancelled)
+    {
+        try
+        {
+            return _client.Shake();
+        }
+        catch
+        {
+            await _network.WriteAsync(_client.Take(), cancelled);
             throw;
         }
     }

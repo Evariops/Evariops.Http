@@ -400,8 +400,8 @@ public abstract class HttpServerTests
     [Fact]
     public async Task A_client_that_resets_its_connection_is_no_failure()
     {
-        var failures = new List<ServerFailure>();
-        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Failed = e => { lock (failures) failures.Add(e); } });
+        var told = new Logbook();
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Logger = told });
         foreach (string sent in new[] { "", "GET /hel", Hello, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\nabc" })
         {
             Socket client = await ConnectAsync(server, sent);
@@ -410,18 +410,19 @@ public abstract class HttpServerTests
             await UntilAsync(() => server.ConnectionCount == 0);
         }
 
-        Assert.Empty(failures);
+        Assert.Empty(told.Failures);
     }
 
     [Fact]
     public async Task A_handler_that_fails_once_its_response_began_is_told_and_the_response_has_no_end()
     {
-        var failure = new TaskCompletionSource<ServerFailure>();
-        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Failed = failure.SetResult });
+        var lines = new Logbook();
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Logger = lines });
         using Socket client = await ConnectAsync(server, "GET /fails HTTP/1.1\r\nHost: a\r\n\r\n");
-        ServerFailure told = await failure.Task.WaitAsync(s_guard, Cancelled);
+        Logbook.Line told = await lines.WaitAsync(10);
         Assert.IsType<NotSupportedException>(told.Exception);
-        Assert.Equal(("/fails", true, client.LocalEndPoint), (told.Path, told.HasBegun, told.Client));
+        Assert.Equal(("GET", "/fails", client.LocalEndPoint!.ToString()), (told.Of["Method"], told.Of["Path"], told.Of["Client"]));
+        Assert.Contains("had begun", told.Message, StringComparison.Ordinal);
         string answer = Encoding.Latin1.GetString(await ReadToEndAsync(client));
         Assert.EndsWith("5\r\nbegun\r\n", answer); // and not the last chunk, of no byte
     }

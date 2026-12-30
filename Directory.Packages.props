@@ -10,6 +10,8 @@
     <!-- The compression of responses. -->
     <PackageVersion Include="ManagedCompressions.Brotli" Version="0.6.0" />
     <PackageVersion Include="ManagedCompressions.Zlib" Version="0.6.0" />
+    <!-- Logs, for .NET 10 alone: .NET 11 has them. -->
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <!-- JSON. -->
     <PackageVersion Include="Evariops.Formats.SimdJson" Version="0.4.0" />
     <!-- The libraries' build-time check: every change of the public API declared. -->

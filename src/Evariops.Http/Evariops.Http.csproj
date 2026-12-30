@@ -22,6 +22,8 @@
     <ProjectReference Include="$(RingsSource)/src/Evariops.IO.Rings.Transport/Evariops.IO.Rings.Transport.csproj" />
     <!-- With its generator, for the types of the application -->
     <PackageReference Include="Evariops.Formats.SimdJson" PrivateAssets="none" />
+    <!-- .NET 11 has it itself, and its generator too -->
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Condition="'$(TargetFramework)' == 'net10.0'" />
     <PackageReference Include="ManagedCompressions.Brotli" />
     <PackageReference Include="ManagedCompressions.Zlib" />
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />

@@ -56,7 +56,7 @@ public static class HttpEngine
         {
             try
             {
-                tls = await TlsPipe.AcceptAsync(transport, offer).ConfigureAwait(false);
+                tls = await TlsPipe.AcceptAsync(transport, offer, refused: why => watch.Observer.HandshakeFailed(why, watch.Client)).ConfigureAwait(false);
             }
             catch (Exception e) when (IsEnd(e))
             {

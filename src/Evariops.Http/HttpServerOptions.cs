@@ -1,4 +1,6 @@
 using System.Net;
+using Evariops.Http.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Evariops.Http;
 
@@ -46,9 +48,11 @@ public sealed class HttpServerOptions
     public int Backlog { get; init; } = 512;
 
     /// <summary>
-    /// Told of what went wrong and is not its client's doing: a handler that failed, for one. Called on the thread where it happened, several at once.
+    /// What the server writes of itself to: where it listens, a handler that failed, a certificate that comes to its end, clients that it refuses. It is that of .NET, which the loggers of others are too, those of
+    /// OpenTelemetry for one. Unless it is told another, the standard error, by a thread that keeps nobody waiting. Null: nowhere.
     /// </summary>
-    public Action<ServerFailure>? Failed { get; init; }
+    /// <remarks>Called on the thread where it happens, several at once: one that waits for a disk keeps connections waiting. What clients bring about has a line for each reason and each minute at the most.</remarks>
+    public ILogger? Logger { get; init; } = StandardError.Instance;
 
     /// <summary>
     /// Told of each request that a handler served, once it has its response: enough for a log of accesses. Called on the thread that served it, several at once, and quick: the connection waits for it.
