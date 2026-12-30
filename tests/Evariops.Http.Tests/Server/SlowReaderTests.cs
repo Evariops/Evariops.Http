@@ -1,27 +1,32 @@
 using System.Net;
 using System.Net.Sockets;
 using Evariops.Http.Hosting;
+using Evariops.IO.Rings.Transport;
 
 namespace Evariops.Http.Tests.Server;
 
 /// <summary>A connection over a real socket, whose seconds are those of the test.</summary>
-public sealed class SocketConnectionTests
+public sealed class SlowReaderTests
 {
     /// <summary>The kernel tells what the client has taken: one that goes on reading is not cut, however long it takes, and one that stops is.</summary>
-    [Fact]
-    public async Task What_the_client_takes_is_seen()
+    [Theory]
+    [InlineData(HttpTransport.Rings)]
+    [InlineData(HttpTransport.Sockets)]
+    public async Task What_the_client_takes_is_seen(HttpTransport transport)
     {
+        Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
         const int Length = 3_000_000;
         CancellationToken cancelled = TestContext.Current.CancellationToken;
         Router router = new Router().MapGet("/", static x => x.Respond("application/octet-stream"u8, new byte[Length]));
-        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        listener.Listen();
+        var address = new IPEndPoint(IPAddress.Loopback, 0);
+        ServerListener listener = transport == HttpTransport.Rings
+            ? new RingListener(new RingTransport(new RingTransportOptions { MaxUnsentSize = SocketListener.MostUnsent }).Listen(address), handlersMayBlock: false, CancellationToken.None)
+            : new SocketListener(address, 10, CancellationToken.None, static e => throw e);
         foreach (bool stops in (bool[])[false, true])
         {
             using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveBufferSize = 16 * 1024 };
-            await client.ConnectAsync(listener.LocalEndPoint!, cancelled);
-            SocketConnection connection = SocketConnection.Of(await listener.AcceptAsync(cancelled), CancellationToken.None);
+            await client.ConnectAsync(listener.Address, cancelled);
+            ServerConnection connection = (await listener.AcceptAsync())!;
             Task served = connection.ServeAsync(router, null, isHttp2: false);
             await client.SendAsync("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"u8.ToArray(), cancelled);
             var buffer = new byte[64 * 1024];
@@ -51,5 +56,8 @@ public sealed class SocketConnectionTests
             await served.WaitAsync(TimeSpan.FromSeconds(10), cancelled);
             await connection.EndAsync().WaitAsync(TimeSpan.FromSeconds(10), cancelled);
         }
+
+        await listener.UnbindAsync();
+        await listener.DisposeAsync();
     }
 }

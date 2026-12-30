@@ -14,6 +14,9 @@ internal sealed class RingConnection(IRingConnection connection, bool handlersMa
 
     public override CancellationToken ClientLeft => connection.Closed;
 
+    /// <summary>What it has acknowledged, by what the kernel knows of the connection.</summary>
+    private protected override long Taken => connection.BytesAcknowledged ?? -1;
+
     internal override IRingConnection? ServingRing => handlersMayBlock ? null : connection;
 
     public override Task EndAsync()
