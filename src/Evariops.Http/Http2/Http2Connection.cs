@@ -900,6 +900,7 @@ internal sealed class Http2Connection
         Check(payload.Length % 6 == 0, Http2Error.FrameSize);
         Noise(1);
         _hasSettings = true;
+        int window = -1, largest = -1; // the last of the frame, which holds, and the largest
         for (; !payload.IsEmpty; payload = payload[6..])
         {
             uint value = BinaryPrimitives.ReadUInt32BigEndian(payload[2..]);
@@ -913,14 +914,8 @@ internal sealed class Http2Connection
                     break;
                 case 4:
                     Check(value <= MostWindow, Http2Error.FlowControl);
-                    int change = (int)value - _clientWindow;
-                    _clientWindow = (int)value;
-                    foreach (Http2Stream stream in _streams.Values)
-                    {
-                        Check((stream.SendWindow += change) <= MostWindow, Http2Error.FlowControl);
-                        Queue(stream);
-                    }
-
+                    window = (int)value;
+                    largest = Math.Max(largest, window);
                     break;
                 case 5:
                     Check(value is >= MostFrame and <= 0xFFFFFF, Http2Error.Protocol);
@@ -929,7 +924,26 @@ internal sealed class Http2Connection
             }
         }
 
+        if (window >= 0)
+            SetWindows(window, largest);
         WriteFrame(Settings, Ack, 0, default);
+    }
+
+    /// <summary>
+    /// What a frame says of the windows, for all the streams at once. It may say it thousands of times: to go through the streams for each took the server a hundred times as long as to read the frame.
+    /// </summary>
+    /// <param name="last">What holds from now on.</param>
+    /// <param name="largest">What none of the streams may have been too large with, though it held for no time.</param>
+    private void SetWindows(int last, int largest)
+    {
+        int change = last - _clientWindow, most = largest - _clientWindow;
+        _clientWindow = last;
+        foreach (Http2Stream stream in _streams.Values)
+        {
+            Check(stream.SendWindow + most <= MostWindow, Http2Error.FlowControl);
+            stream.SendWindow += change;
+            Queue(stream);
+        }
     }
 
     // ---- Writing --------------------------------------------------------------------------------------------

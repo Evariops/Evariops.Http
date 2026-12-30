@@ -142,6 +142,7 @@ below them could still fill the memory, so there is a bound for all of them toge
   connection whose client does not read counts for 128 KB more than its response.
 - **What comes and is not looked at stops at 64 KB** for each connection, and the kernel makes its client wait. What a client sent is forgotten as soon as its last response is written.
 - **Who abuses the protocol is cut at once.** Who only got something wrong has the time to read why.
+- **A frame costs what its bytes do**, however many requests run beside it: thousands of settings in one are gone through once for all the streams.
 
 `HttpServerOptions.MaxConnections` is one for each 512 KB of that same memory, and 1024 at the least, unless it is told otherwise. Many more are fine where clients say little, as on WebSockets.
 A large `Backlog` is not: what a connection sends before it is accepted stays in the kernel, where nothing here can count it. In a box of 1 GB, 4096 of them were too many, and the 512 of the

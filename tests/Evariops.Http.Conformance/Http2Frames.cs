@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text;
 using Evariops.Http.Tests.Http2;
 using static Evariops.Http.Tests.Http2.FrameClient;
@@ -99,6 +100,7 @@ public sealed class Http2Frames
         { "6.9: WINDOW_UPDATE of another size", FrameSize, [Frame(WindowUpdate, 0, 0, new byte[3])] },
         { "6.9.1: a window too large", FlowControl, [Frame(WindowUpdate, 0, 0, Number(int.MaxValue))] },
         { "6.9.2: a stream's window too large by a setting", FlowControl, [Get(1, "/waits"), Frame(WindowUpdate, 0, 1, Number(int.MaxValue - 65_535)), Frame(Settings, 0, 0, Setting(4, 65_536))] },
+        { "6.9.2: the same, though the next setting makes it small", FlowControl, [Get(1, "/waits"), Frame(WindowUpdate, 0, 1, Number(int.MaxValue - 65_535)), Frame(Settings, 0, 0, [.. Setting(4, 65_536), .. Setting(4, 0)])] },
         { "10.5.1: headers without end", Calm, [Begins(1, EndStream, Request()), .. Enumerable.Repeat(Frame(Continuation, 0, 1, new byte[16_384]), 5)] },
         { "10.5: thousands of resets (CVE-2023-44487)", Calm, [.. Enumerable.Range(0, 2_000).SelectMany(static i => new[] { Get(2 * i + 1, "/waits"), Frame(RstStream, 0, 2 * i + 1, Number(8)) })] },
         { "10.5: thousands of pings (CVE-2019-9512)", Calm, [.. Enumerable.Repeat(Frame(Ping, 0, 0, new byte[8]), 11_000)] },
@@ -269,6 +271,16 @@ public sealed class Http2Frames
         static int Sum(List<(byte Type, byte Flags, int Stream, byte[] Payload)> frames) => frames.Where(static f => f.Type == Data).Sum(static f => f.Payload.Length);
     }
 
+    /// <summary>6.5.3: settings hold in their order, and so the last of those of a kind.</summary>
+    [Fact]
+    public async Task Of_several_windows_in_a_frame_the_last_holds()
+    {
+        (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(Frame(Settings, 0, 0, Setting(4, 0)), Get(1, "/large"));
+        Assert.DoesNotContain(got, static f => f.Type == Data);
+        await connection.SendAsync(Frame(Settings, 0, 0, [.. Setting(4, 5_000), .. Setting(4, 1), .. Setting(4, 10)]));
+        Assert.Equal(10, Assert.Single(Read(connection.TakeAnswer()), static f => f.Type == Data).Payload.Length);
+    }
+
     /// <summary>6.9.1: the server gives back what it reads, and what it does not allow is an error.</summary>
     [Fact]
     public async Task A_body_is_received_within_the_windows_of_the_server()
@@ -320,6 +332,38 @@ public sealed class Http2Frames
         byte[][] frames = [Begins(1, EndStream, Request()), .. Enumerable.Repeat(Frame(Continuation, 0, 1, [0]), 11_000)];
         (EngineConnection connection, List<(byte Type, byte Flags, int Stream, byte[] Payload)> got) = await SendAsync(frames);
         Assert.Contains(got, static f => f.Type == GoAway && ErrorOf(f.Payload) == Calm);
+    }
+
+    /// <summary>
+    /// CVE-2020-11080, and worse: a frame that is full of windows, each of which is of every stream. What it costs is that of its bytes, however many streams there are.
+    /// It is the best of several times that counts, by what the same frame takes without a stream: it took a hundred times as long.
+    /// </summary>
+    [Fact]
+    public async Task A_frame_full_of_settings_costs_no_more_with_many_streams()
+    {
+        byte[] full = Frame(Settings, 0, 0, [.. Enumerable.Range(0, 2_730).SelectMany(static i => Setting(4, 65_535 - (uint)(i & 1)))]);
+        (EngineConnection alone, _) = await SendAsync();
+        (EngineConnection crowded, _) = await SendAsync([.. Enumerable.Range(0, 256).Select(static i => Get(2 * i + 1, "/waits"))]);
+        TimeSpan without = await TimeAsync(alone), with = await TimeAsync(crowded);
+        Assert.True(with < 10 * without, $"{with.TotalMicroseconds} µs with streams, {without.TotalMicroseconds} without");
+        await crowded.SendAsync(Frame(Ping, 0, 0, new byte[8]));
+        Assert.Contains(Read(crowded.TakeAnswer()), static f => f.Type == Ping); // it is none the worse for it
+
+        async Task<TimeSpan> TimeAsync(EngineConnection connection)
+        {
+            TimeSpan best = TimeSpan.MaxValue;
+            for (int round = 0; round < 20; round++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < 5; i++)
+                    await connection.SendAsync(full);
+                TimeSpan took = Stopwatch.GetElapsedTime(start);
+                best = took < best ? took : best;
+                connection.TakeAnswer();
+            }
+
+            return best;
+        }
     }
 
     /// <summary>Who only got something wrong has the time to read why. What an abuser goes on sending is not read for that long.</summary>
