@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Text;
 using Evariops.Http.Tests.Http3;
 using static Evariops.Http.Tests.Http2.FrameClient;

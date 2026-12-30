@@ -19,6 +19,7 @@ public abstract class LogTests
 {
     private readonly HttpTransport _transport;
     private readonly Logbook _book = new();
+    private readonly TaskCompletionSource _waits = new(TaskCreationOptions.RunContinuationsAsynchronously); // its handler has begun
 
     protected LogTests(HttpTransport transport)
     {
@@ -30,7 +31,11 @@ public abstract class LogTests
 
     private HttpServer NewServer(int mostConnections = 100) => new HttpServer(new HttpServerOptions { Transport = _transport, Cryptography = UnderTest.Cryptography, Logger = _book, Limits = new() { MaxConcurrentConnections = mostConnections }, ShutdownTimeout = TimeSpan.FromMilliseconds(100) })
         .MapGet("/hello", static x => x.Text("hello"u8))
-        .MapGet("/waits", static async _ => await new TaskCompletionSource().Task)
+        .MapGet("/waits", async _ =>
+        {
+            _waits.SetResult();
+            await new TaskCompletionSource().Task;
+        })
         .MapGet("/fails", static _ => throw new InvalidOperationException("on purpose"));
 
     [Fact]
@@ -60,9 +65,7 @@ public abstract class LogTests
         using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         await client.ConnectAsync(server.Addresses[0], Cancelled);
         await client.SendAsync("GET /waits HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray(), Cancelled);
-        while (server.ConnectionCount == 0)
-            await Task.Delay(5, Cancelled);
-        await Task.Delay(100, Cancelled); // for its handler to have begun: else, it just ends
+        await _waits.Task.WaitAsync(TimeSpan.FromSeconds(20), Cancelled); // else, it just ends
         await server.StopAsync(Cancelled);
         Assert.Equal((LogLevel.Warning, 1), (Assert.Single(_book.Named(18)).Level, _book.Named(18)[0].Of["Connections"]));
         Assert.Empty(_book.Named(34)); // that is told once

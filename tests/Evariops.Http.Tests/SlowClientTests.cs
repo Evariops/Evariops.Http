@@ -1,5 +1,5 @@
-using System.Buffers;
 using System.Text;
+using Evariops.Http.Hosting;
 using Evariops.Http.WebSockets;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
@@ -58,7 +58,7 @@ public sealed class SlowClientTests
         connection.Wait(60);
         Assert.Null(connection.Aborted);
         connection.Wait(1);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     /// <summary>A large response is written at once, and takes the time that its client needs: a minute was once all that there was for the whole of it.</summary>
@@ -81,7 +81,7 @@ public sealed class SlowClientTests
 
         Assert.Null(connection.Aborted);
         connection.Wait(2);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     /// <summary>One that takes a byte now and then would hold its response for ever. That is late at the rate that a body is (240 bytes a second), once it has had a minute.</summary>
@@ -106,7 +106,7 @@ public sealed class SlowClientTests
             connection.Taken += bytesPerSecond;
         }
 
-        Assert.Equal(isCut, connection.Aborted is not null);
+        Assert.Equal(isCut ? CutReasons.TooSlow : null, connection.Aborted);
     }
 
     /// <summary>Where the transport does not say what is taken, a response has a time that goes with its length: 4 KB a second, and a minute at the least.</summary>
@@ -120,7 +120,7 @@ public sealed class SlowClientTests
         connection.Wait(seconds);
         Assert.Null(connection.Aborted);
         connection.Wait(1);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     /// <summary>What a client sends at first does not buy it hours of silence.</summary>
@@ -136,7 +136,7 @@ public sealed class SlowClientTests
         connection.Wait(60);
         Assert.Null(connection.Aborted);
         connection.Wait(1);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     // ---- Over HTTP/2 -------------------------------------------------------------------------------------------------
@@ -205,7 +205,7 @@ public sealed class SlowClientTests
         }
 
         connection.Wait(5);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     /// <summary>All was served, and the client reads none of it, but asks whether the server is there.</summary>
@@ -222,7 +222,7 @@ public sealed class SlowClientTests
         }
 
         connection.Wait(5);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     // ---- WebSockets --------------------------------------------------------------------------------------------------

@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using Evariops.Http.Buffers;
 using Evariops.Http.Files;
+using Evariops.Http.Hosting;
 using Evariops.Http.Tests.Http2;
 using Evariops.Http.Tests.Http3;
 using Evariops.Http.WebSockets;
@@ -184,6 +185,7 @@ public sealed class SharedMemory : IDisposable
         List<(EngineConnection Connection, byte[] Answer)> all = await CrowdAsync(isHttp2: false, static connection => connection.SendAsync("GET /large-piece HTTP/1.1\r\nHost: a\r\n\r\n"));
         int cut = all.Count(static one => one.Connection.Aborted is not null);
         Assert.InRange(cut, Clients - Most / Megabyte, Clients - 10);
+        Assert.All(all, static one => Assert.True(one.Connection.Aborted is null or CutReasons.NoMemory, one.Connection.Aborted));
         Assert.All(all.Where(static one => one.Connection.Aborted is not null), static one => Assert.True(one.Answer.Length < 1024, $"{one.Answer.Length:N0} bytes"));
     }
 

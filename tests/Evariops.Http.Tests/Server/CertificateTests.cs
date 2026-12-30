@@ -73,10 +73,12 @@ public abstract class CertificateTests : IAsyncDisposable
         return client;
     }
 
+    private static readonly string[] s_overTcp = ["http/1.1", "h2"];
+
     /// <summary>One request by each version of HTTP, each over a connection of its own.</summary>
     private async Task AssertServedAsync(string certificateFile, string host = "localhost")
     {
-        foreach (string protocol in (string[])["http/1.1", "h2"])
+        foreach (string protocol in s_overTcp)
         {
             using HttpClient client = NewClient(certificateFile, protocol, host);
             await AssertHelloAsync(client, protocol);
@@ -86,13 +88,27 @@ public abstract class CertificateTests : IAsyncDisposable
         await AssertHelloAsync(third);
     }
 
+    /// <summary>A client that does not trust the certificate which it gets has nothing, by any version of HTTP, and that is why.</summary>
+    private async Task AssertRefusedAsync(string certificateFile, string host = "localhost")
+    {
+        const string Why = "certificate verify failed"; // in the words of OpenSSL, that these clients have
+        foreach (string protocol in s_overTcp)
+        {
+            using HttpClient client = NewClient(certificateFile, protocol, host);
+            HttpRequestException refused = await Assert.ThrowsAsync<HttpRequestException>(() => AssertHelloAsync(client, protocol));
+            Assert.Contains(Why, Assert.IsType<IOException>(refused.InnerException).Message, StringComparison.Ordinal);
+        }
+
+        Assert.Contains(Why, (await Assert.ThrowsAsync<IOException>(() => ConnectAsync(certificateFile, host))).Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Each_host_has_its_certificate()
     {
         await AssertServedAsync(_one.CertificateFile);
         await AssertServedAsync(_one.CertificateFile, "one.example");
         await AssertServedAsync(_other.CertificateFile, "two.example.org");
-        await Assert.ThrowsAnyAsync<Exception>(() => AssertServedAsync(_other.CertificateFile, "elsewhere.net")); // it gets the first, that it does not take
+        await AssertRefusedAsync(_other.CertificateFile, "elsewhere.net"); // it gets the first, that it does not take
         Assert.Empty(_failures.Failures);
     }
 
@@ -114,7 +130,7 @@ public abstract class CertificateTests : IAsyncDisposable
         while (_one.Server.Identity == before)
             await Task.Delay(50, late.Token);
         await AssertServedAsync(_one.CertificateFile);
-        await Assert.ThrowsAnyAsync<Exception>(() => AssertServedAsync(old));
+        await AssertRefusedAsync(old);
 
         await AssertHelloAsync(first, "http/1.1");
         await AssertHelloAsync(second, "h2");

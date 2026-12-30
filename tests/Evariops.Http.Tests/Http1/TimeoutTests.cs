@@ -1,3 +1,5 @@
+using Evariops.Http.Hosting;
+
 namespace Evariops.Http.Tests.Http1;
 
 /// <summary>The engine's time moves when a test says so: nothing here waits.</summary>
@@ -12,7 +14,7 @@ public sealed class TimeoutTests
             connection.Clock.Look();
         Assert.Null(connection.Aborted);
         connection.Clock.Look();
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     [Fact]

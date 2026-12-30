@@ -1,4 +1,5 @@
 using System.Buffers;
+using Evariops.Http.Hosting;
 
 namespace Evariops.Http.Tests.Http1;
 
@@ -28,7 +29,7 @@ public sealed class BodyDeadlineTests
         connection.Wait(5);
         Assert.Null(connection.Aborted);
         connection.Wait(5);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     /// <summary>A byte now and then does not begin the time anew.</summary>
@@ -43,7 +44,7 @@ public sealed class BodyDeadlineTests
             connection.Wait(3);
         }
 
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     /// <summary>The whole body came, in several pieces: how long the handler takes from there on is not its client's doing.</summary>

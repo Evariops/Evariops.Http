@@ -226,9 +226,7 @@ public abstract class HttpServerTests
             Assert.Empty(await ReadToEndAsync(second));
         first.Dispose();
         await UntilAsync(() => server.ConnectionCount == 0);
-        await Task.Delay(50, Cancelled); // its place is given back right after
-        using Socket third = await ConnectAsync(server, Hello);
-        Assert.EndsWith("hello", await ReadOnceAsync(third));
+        using Socket third = await ServedAsync(server);
     }
 
     /// <summary>An address that has all that it may leaves places to the others, and has one again once a connection of its own has ended.</summary>
@@ -245,9 +243,7 @@ public abstract class HttpServerTests
         Assert.EndsWith("hello", await ReadOnceAsync(other));
         first.Dispose();
         await UntilAsync(() => server.ConnectionCount == 2);
-        await Task.Delay(50, Cancelled); // its place is given back right after
-        using Socket again = await FromAsync(server, "127.0.0.1");
-        Assert.EndsWith("hello", await ReadOnceAsync(again));
+        using Socket again = await ServedAsync(server);
     }
 
     /// <summary>Unless it is told otherwise, a quarter of them is for the others.</summary>
@@ -321,6 +317,28 @@ public abstract class HttpServerTests
         catch (SocketException e)
         {
             Assert.Equal(SocketError.ConnectionReset, e.SocketErrorCode);
+        }
+    }
+
+    /// <summary>One that has the place of another, which is given back a little after that one is not counted any more.</summary>
+    private static async Task<Socket> ServedAsync(HttpServer server)
+    {
+        using var late = CancellationTokenSource.CreateLinkedTokenSource(Cancelled);
+        late.CancelAfter(s_guard);
+        while (true)
+        {
+            Socket client = await FromAsync(server, "127.0.0.1");
+            try
+            {
+                if ((await ReadOnceAsync(client)).EndsWith("hello", StringComparison.Ordinal))
+                    return client;
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+            {
+            }
+
+            client.Dispose();
+            await Task.Delay(5, late.Token);
         }
     }
 

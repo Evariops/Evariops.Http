@@ -1,4 +1,5 @@
 using System.Text;
+using Evariops.Http.Hosting;
 using Evariops.Http.WebSockets;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
@@ -72,7 +73,7 @@ public sealed class PingTests
         connection.Wait(1);
         if (!isHttp2)
         {
-            Assert.NotNull(connection.Aborted);
+            Assert.Equal(CutReasons.NoAnswer, connection.Aborted);
             await connection.Served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             return;
         }

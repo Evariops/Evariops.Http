@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.ExceptionServices;
+using System.Threading.Tasks.Sources;
 using System.Text;
 using System.Threading.Channels;
 using Evariops.Http.Hosting;
@@ -130,6 +132,7 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
     private bool _isEnded;
     private long _sentBytes, _takenBytes;
     private volatile bool _isAwaited; // by the server
+    private int _writes; // of the server, that it has not gone on from
 
     public long Id => id;
 
@@ -169,12 +172,14 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
             await _sent.Writer.FlushAsync();
     }
 
-    /// <summary>Over once the server has read all that was sent, and waits for more.</summary>
+    /// <summary>Over once the server has read all that was sent, waits for more, and has seen what it wrote leave: its time may go on.</summary>
     public async Task TakenAsync()
     {
-        for (int i = 0; i < 5000 && !(Volatile.Read(ref _takenBytes) == _sentBytes && _isAwaited); i++) // which is false when it takes any
+        for (int i = 0; i < 5000 && !IsTaken(); i++)
             await Task.Delay(1, TestContext.Current.CancellationToken);
-        Assert.True(_isAwaited);
+        Assert.True(IsTaken());
+
+        bool IsTaken() => Volatile.Read(ref _takenBytes) == _sentBytes && _isAwaited && Volatile.Read(ref _writes) == 0; // the second is false when it takes any
     }
 
     /// <summary>What it was sending is given up.</summary>
@@ -239,17 +244,56 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
         return count;
     }
 
-    async ValueTask IQuicStream.WriteAsync(ReadOnlyMemory<byte> bytes, bool isLast)
+    ValueTask IQuicStream.WriteAsync(ReadOnlyMemory<byte> bytes, bool isLast)
+    {
+        Interlocked.Increment(ref _writes);
+        return new(new Writing(this, bytes, isLast), 0);
+    }
+
+    /// <summary>
+    /// What the server writes. That begins once the server waits for it, and the server goes on inside of what ends it: a test knows when it has, and does not have a minute pass between the end and that.
+    /// </summary>
+    private sealed class Writing(QuicInMemoryStream stream, ReadOnlyMemory<byte> bytes, bool isLast) : IValueTaskSource
+    {
+        private Exception? _error;
+
+        ValueTaskSourceStatus IValueTaskSource.GetStatus(short token) => ValueTaskSourceStatus.Pending;
+
+        void IValueTaskSource.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => _ = WriteAsync(continuation, state);
+
+        void IValueTaskSource.GetResult(short token)
+        {
+            if (_error is not null)
+                ExceptionDispatchInfo.Throw(_error);
+        }
+
+        private async Task WriteAsync(Action<object?> goesOn, object? state)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding); // the server is still on its way out of its call
+            try
+            {
+                await stream.WriteAsync(bytes, isLast).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                _error = e;
+            }
+
+            goesOn(state);
+            Interlocked.Decrement(ref stream._writes);
+        }
+    }
+
+    private async Task WriteAsync(ReadOnlyMemory<byte> bytes, bool isLast)
     {
         if (_answerCut.Task.IsCompleted)
             throw new IOException("The server does not write any more.");
-        await Task.Yield(); // nothing that the engine waits for goes on inside of its call
         if (FailsToWrite is not null)
             throw FailsToWrite;
         FlushResult flushed;
         try
         {
-            flushed = await _answered.Writer.WriteAsync(bytes);
+            flushed = await _answered.Writer.WriteAsync(bytes).ConfigureAwait(false);
         }
         catch (InvalidOperationException) when (_answerCut.Task.IsCompleted)
         {

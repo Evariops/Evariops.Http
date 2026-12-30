@@ -2,7 +2,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
-using Evariops.Http.Tests.Http2;
+using Evariops.Http.Hosting;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
 namespace Evariops.Http.Conformance;
@@ -485,7 +485,7 @@ public sealed class Http2Frames
         connection.Wait(60);
         Assert.Null(connection.Aborted);
         connection.Wait(1);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     /// <summary>A body that comes a byte at a time has to come at some speed, as it has over HTTP/1.1 and HTTP/3: its stream ends.</summary>

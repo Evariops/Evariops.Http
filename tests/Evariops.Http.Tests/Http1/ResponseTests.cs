@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text;
+using Evariops.Http.Hosting;
 
 namespace Evariops.Http.Tests.Http1;
 
@@ -88,9 +89,13 @@ public sealed class ResponseTests
             });
         var connection = new EngineConnection(router);
         await connection.SendAsync("GET /large HTTP/1.1\r\nHost: a\r\n\r\nGET /waits HTTP/1.1\r\nHost: a\r\n\r\n");
-        await Task.Delay(50, TestContext.Current.CancellationToken); // the handler is done
-        connection.Wait(70);
-        Assert.NotNull(connection.Aborted);
+        for (int i = 0; i < 2000 && connection.Aborted is null; i++) // the time that counts begins once the handler is done, whenever that is
+        {
+            connection.Wait(70);
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     // ---- What a handler may say -------------------------------------------------------------------------------

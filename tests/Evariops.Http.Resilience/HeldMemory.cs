@@ -1,7 +1,5 @@
 using System.Buffers;
-using System.Buffers.Binary;
 using Evariops.Http.Files;
-using Evariops.Http.Tests.Http2;
 using Evariops.Http.WebSockets;
 using static Evariops.Http.Tests.Http2.FrameClient;
 

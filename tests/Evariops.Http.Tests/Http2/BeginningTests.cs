@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using Evariops.Http.Hosting;
 using Evariops.IO.Rings.Transport;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
@@ -100,7 +101,7 @@ public sealed class BeginningTests
         connection.Wait(30);
         Assert.Null(connection.Aborted);
         connection.Wait(1);
-        Assert.NotNull(connection.Aborted);
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
     }
 
     /// <summary>A server that stops tells either.</summary>
