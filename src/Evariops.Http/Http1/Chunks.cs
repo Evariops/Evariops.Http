@@ -41,7 +41,7 @@ internal struct Chunks
     private At _at;
     private long _left;
     private int _digits, _extensions, _trailers;
-    private bool _hasColon;
+    private bool _hasName, _hasColon; // of the trailer that is being read, which may come in pieces
 
     public readonly bool IsOver => _at == At.Over;
 
@@ -129,7 +129,7 @@ internal struct Chunks
                     }
                     else
                     {
-                        _hasColon = false;
+                        _hasName = _hasColon = false;
                         _at = At.Trailer;
                     }
 
@@ -145,9 +145,11 @@ internal struct Chunks
                     if (!_hasColon)
                     {
                         int colon = line.IndexOf((byte)':');
-                        if (colon >= 0 ? !IsPartOfName(line[..colon]) : !IsPartOfName(line))
-                            RequestException.Throw(400, "A trailer is not valid.");
+                        ReadOnlySpan<byte> name = colon >= 0 ? line[..colon] : line;
+                        _hasName |= !name.IsEmpty;
                         _hasColon = colon >= 0;
+                        if (!IsPartOfName(name) || (_hasColon && !_hasName))
+                            RequestException.Throw(400, "A trailer is not valid.");
                         line = colon >= 0 ? line[(colon + 1)..] : default;
                     }
 

@@ -206,6 +206,7 @@ public sealed class Http1Requests
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\"b\\\r\nabc\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a \r\nabc\r\n0\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3;a=\"\u007f\"\r\nabc\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\n: a\r\n\r\n", 400)] // CVE-2023-25725: a field without a name
     // RFC 9110, 10.1.1
     [InlineData("GET / HTTP/1.1\r\n" + Host + "Expect: 200-maybe\r\n\r\n", 417)]
     public async Task A_wrong_request_is_refused_and_ends_the_connection(string request, int status)
@@ -225,6 +226,7 @@ public sealed class Http1Requests
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Content-Length: 5\r\n\r\nabcde", 200)]
     [InlineData("GET / HTTP/1.1\r\nHost: a\nX: b\r\n\r\n", 400)]
     [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n3\r\nabcd\r\n0\r\n\r\n", 400)]
+    [InlineData("POST / HTTP/1.1\r\n" + Host + "Transfer-Encoding: chunked\r\n\r\n0\r\nab: c\r\n: d\r\n\r\n", 400)]
     public async Task A_request_is_the_same_wherever_it_is_cut(string request, int status)
     {
         for (int cut = 1; cut < request.Length; cut++)
