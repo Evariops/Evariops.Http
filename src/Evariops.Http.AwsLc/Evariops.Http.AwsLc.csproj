@@ -32,4 +32,6 @@
   <!-- AWS-LC, from the sources of who makes it (AwsLc.targets), for each system that .NET has a server on -->
   <Import Project="AwsLc.targets" />
 
+  <Import Project="../SameVersion.targets" />
+
 </Project>

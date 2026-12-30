@@ -1,0 +1,20 @@
+<Project>
+
+  <!--
+    For a library that sees the internals of Evariops.Http: its package takes that of its own version and no other. NuGet would have it take any later one, whose internals may be others, and a program
+    that has both would fail as it runs.
+
+    NuGet has no property for that. The items are its own, and are looked at first: without them, a package would be made that says nothing of this.
+  -->
+  <Target Name="TakeTheSameVersion" BeforeTargets="GenerateNuspec">
+    <ItemGroup>
+      <_OfTheServer Include="@(_ProjectReferencesWithVersions)" Condition="'%(Filename)' == 'Evariops.Http'" />
+    </ItemGroup>
+    <Error Condition="'@(_OfTheServer)' == '' Or '%(_OfTheServer.ProjectVersion)' == ''" Text="The version of Evariops.Http that this package takes is not where NuGet had it (SameVersion.targets)." />
+    <ItemGroup>
+      <_ProjectReferencesWithVersions Remove="@(_OfTheServer)" />
+      <_ProjectReferencesWithVersions Include="@(_OfTheServer)" ProjectVersion="[%(_OfTheServer.ProjectVersion)]" />
+    </ItemGroup>
+  </Target>
+
+</Project>

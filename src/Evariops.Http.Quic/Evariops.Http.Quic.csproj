@@ -30,4 +30,6 @@
     <InternalsVisibleTo Include="Evariops.Http.Conformance" />
   </ItemGroup>
 
+  <Import Project="../SameVersion.targets" />
+
 </Project>

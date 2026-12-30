@@ -64,6 +64,8 @@ server slower than it was is not taken.
 - **Evariops.IO.Rings and Evariops.IO.Rings.Transport on nuget.org.** Until then they are built from a clone of Evariops.IO beside this repository, or
   from where `RingsSource` says (`Directory.Build.props`), and neither a package nor a CI of this repository alone is possible.
 
+The packages go together: `Evariops.Http.Quic` and `Evariops.Http.AwsLc` see the internals of `Evariops.Http`, and each takes that of its own version and no other (`src/SameVersion.targets`).
+
 ## What it still depends on
 
 | What | For | How it goes |
