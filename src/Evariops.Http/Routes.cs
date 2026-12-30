@@ -19,7 +19,7 @@ namespace Evariops.Http;
 /// </list>
 /// <para>
 /// A result is a text, a <see cref="string"/> or its bytes as a <c>ReadOnlySpan&lt;byte&gt;</c>; bytes that are none, a <c>byte[]</c> or a <see cref="ReadOnlyMemory{T}"/>; or a type that is marked <c>[SimdJsonSerializable]</c>, many of them, a whole number or a <see cref="bool"/>, in JSON. A null is a
-/// 404, and nothing at all a 204. A <see cref="Task"/> or a <see cref="ValueTask"/> is waited for.
+/// 404, if C# knows that the handler may return one (<c>User?</c>), and a failure if it does not (<c>User</c>); nothing at all is a 204. A <see cref="Task"/> or a <see cref="ValueTask"/> is waited for.
 /// </para>
 /// </remarks>
 public static class Routes

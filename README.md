@@ -60,7 +60,7 @@ whatever you tell it. The [whole sample](samples/WebServer/Program.cs) is about 
 
 ## A few more things it does
 
-**JSON.** Mark your types, then take them and return them. A `null` is a 404, and a body that doesn't read is a 400:
+**JSON.** Mark your types, then take them and return them. Nothing found? Return `null`, and that's a 404. A body that doesn't read is a 400:
 
 ```csharp
 using Evariops.Formats.SimdJson;

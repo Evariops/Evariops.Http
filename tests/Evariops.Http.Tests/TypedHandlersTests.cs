@@ -197,6 +197,53 @@ public sealed class TypedHandlersTests
         Assert.Equal((204, "", ""), await AskAsync(router, "/nothing", "DELETE"));
     }
 
+    private static string Sure(string? text) => text!;
+
+    private static string? Perhaps(string? text) => text;
+
+    /// <summary>One that the code says may be there is that nothing was found. Any other is a mistake of the application: a 404 would hide it from everybody.</summary>
+    [Fact]
+    public async Task A_null_is_a_404_when_it_is_meant_and_a_failure_when_it_is_not()
+    {
+        var failures = new List<ServerFailure>();
+        Router router = new Router()
+            .MapGet("/meant", (string? text) => text)
+            .MapGet("/meant/method", Perhaps)
+            .MapGet("/meant/later", async (string? text) => { await Task.Yield(); return text; })
+            .MapGet("/meant/list", IEnumerable<Spot>? () => null)
+            .MapGet("/meant/one", (string? text) => text is null ? null : new User(1, text))
+            .MapGet("/mistake", (string? text) => text!)
+            .MapGet("/mistake/method", Sure)
+            .MapGet("/mistake/later", async (string? text) => { await Task.Yield(); return Sure(text); })
+            .MapGet("/mistake/list", () => (Spot[])null!)
+            .MapGet("/mistake/one", (string? text) => text is null ? (User)null! : new User(1, text))
+            .MapGet("/mistake/answered", (Exchange exchange) =>
+            {
+                exchange.Respond(403);
+                return Sure(null);
+            });
+        foreach (string path in (string[])["", "/method", "/later", "/list", "/one"])
+        {
+            Assert.Equal((path, 404, 0), (path, await StatusAsync("/meant" + path), failures.Count));
+            Assert.Equal((path, 500, 1), (path, await StatusAsync("/mistake" + path), failures.Count));
+            Assert.Contains("returned null", Assert.IsType<InvalidOperationException>(failures[0].Exception).Message);
+            Assert.Equal("/mistake" + path, failures[0].Path);
+            failures.Clear();
+        }
+
+        Assert.Equal(200, await StatusAsync("/mistake?text=a"));
+        Assert.Equal(403, await StatusAsync("/mistake/answered"));
+        Assert.Empty(failures);
+
+        async Task<int> StatusAsync(string target)
+        {
+            var connection = new EngineConnection(router);
+            connection.Clock.Observer = new Hosting.Observer(new HttpServerOptions { Failed = failures.Add }, isTls: false);
+            await connection.SendAsync($"GET {target} HTTP/1.1\r\nHost: a\r\n\r\n");
+            return int.Parse((await connection.EndAsync()).AsSpan(9, 3), CultureInfo.InvariantCulture);
+        }
+    }
+
     [Fact]
     public async Task What_it_waits_for_is_waited_for()
     {

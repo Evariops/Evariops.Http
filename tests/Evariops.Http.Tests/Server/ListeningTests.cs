@@ -31,12 +31,23 @@ public abstract class ListeningTests
 
     private HttpServer NewServer() => new HttpServer(_options).MapGet("/hello", static exchange => exchange.Text("hello"u8));
 
-    /// <summary>A port that was free a moment ago, at both addresses of this machine.</summary>
+    /// <summary>A port that was free a moment ago, of TCP and of UDP. It is none of those that the system gives, which the other tests get at any moment.</summary>
     private static int FreePort()
     {
-        using var probe = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true };
-        probe.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
-        return ((IPEndPoint)probe.LocalEndPoint!).Port;
+        while (true)
+        {
+            var address = new IPEndPoint(IPAddress.IPv6Any, Random.Shared.Next(15_000, 32_000));
+            using Socket tcp = new(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true }, udp = new(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp) { DualMode = true };
+            try
+            {
+                tcp.Bind(address);
+                udp.Bind(address);
+                return address.Port;
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse)
+            {
+            }
+        }
     }
 
     private static async Task AssertHelloAsync(string at, Version? version = null)

@@ -67,7 +67,7 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 | a `string`, a `ReadOnlySpan<byte>` | a text |
 | a type of JSON, many of them, a whole number, a `bool` | that, in JSON |
 | a `byte[]`, a `ReadOnlyMemory<byte>` | bytes |
-| null | a 404 |
+| null | a 404, when its code says that it may: its type is `User?`, or a value that it returns may be null. If it says that it never is, that is a mistake: a 500, that `Failed` is told of |
 | nothing | what the exchange was told, or a 204 |
 | a `Task`, a `ValueTask` | the same, once it is over |
 

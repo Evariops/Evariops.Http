@@ -77,73 +77,77 @@ public sealed class RouteGenerator : IIncrementalGenerator
 
                 file static class Sending
                 {
-                    private static void Missing(global::Evariops.Http.Exchange exchange)
+                    /// <summary>A null that the handler may return is that there is nothing there. Any other is a mistake: it is told to whom the server tells of failures, and not to the client as if all was well.</summary>
+                    private static void Missing(global::Evariops.Http.Exchange exchange, bool mayBeNull)
                     {
-                        if (!exchange.HasStarted)
-                            exchange.Respond(404);
+                        if (exchange.HasStarted)
+                            return;
+                        if (!mayBeNull)
+                            throw new global::System.InvalidOperationException("The handler returned null, and its code says that it never does. One that may is to say so, by a type as 'string?': its client gets a 404 then.");
+                        exchange.Respond(404);
                     }
 
-                    public static void Text(global::Evariops.Http.Exchange exchange, string? text)
+                    public static void Text(global::Evariops.Http.Exchange exchange, string? text, bool mayBeNull)
                     {
                         if (text is null)
-                            Missing(exchange);
+                            Missing(exchange, mayBeNull);
                         else
                             exchange.Text(text);
                     }
 
-                    public static void Bytes(global::Evariops.Http.Exchange exchange, byte[]? bytes)
+                    public static void Bytes(global::Evariops.Http.Exchange exchange, byte[]? bytes, bool mayBeNull)
                     {
                         if (bytes is null)
-                            Missing(exchange);
+                            Missing(exchange, mayBeNull);
                         else
                             exchange.Respond("application/octet-stream"u8, bytes);
                     }
 
-                    public static void Bytes(global::Evariops.Http.Exchange exchange, global::System.ReadOnlyMemory<byte>? bytes)
+                    public static void Bytes(global::Evariops.Http.Exchange exchange, global::System.ReadOnlyMemory<byte>? bytes, bool mayBeNull)
                     {
                         if (bytes is null)
-                            Missing(exchange);
+                            Missing(exchange, mayBeNull);
                         else
                             exchange.Respond("application/octet-stream"u8, bytes.GetValueOrDefault().Span);
                     }
 
-                    public static void Bool(global::Evariops.Http.Exchange exchange, bool? value)
+                    public static void Bool(global::Evariops.Http.Exchange exchange, bool? value, bool mayBeNull)
                     {
                         if (value is null)
-                            Missing(exchange);
+                            Missing(exchange, mayBeNull);
                         else
                             exchange.Respond("application/json"u8, value.GetValueOrDefault() ? "true"u8 : "false"u8);
                     }
 
-                    public static void Object<TValue>(global::Evariops.Http.Exchange exchange, TValue? value) where TValue : class, global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TValue>
+                    public static void Object<TValue>(global::Evariops.Http.Exchange exchange, TValue? value, bool mayBeNull) where TValue : class, global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TValue>
                     {
                         if (value is null)
-                            Missing(exchange);
+                            Missing(exchange, mayBeNull);
                         else
                             exchange.Json(value);
                     }
 
-                    public static void Value<TValue>(global::Evariops.Http.Exchange exchange, TValue? value) where TValue : struct, global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TValue>
+                    public static void Value<TValue>(global::Evariops.Http.Exchange exchange, TValue? value, bool mayBeNull) where TValue : struct, global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TValue>
                     {
                         if (value is null)
-                            Missing(exchange);
+                            Missing(exchange, mayBeNull);
                         else
                             exchange.Json(value.GetValueOrDefault());
                     }
 
-                    public static void List<TValue>(global::Evariops.Http.Exchange exchange, global::System.Collections.Generic.IEnumerable<TValue>? values) where TValue : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TValue>
+                    public static void List<TValue>(global::Evariops.Http.Exchange exchange, global::System.Collections.Generic.IEnumerable<TValue>? values, bool mayBeNull) where TValue : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TValue>
                     {
                         if (values is null)
-                            Missing(exchange);
+                            Missing(exchange, mayBeNull);
                         else
                             exchange.Json(values);
                     }
 
-                    public static void Number<TValue>(global::Evariops.Http.Exchange exchange, TValue? value) where TValue : struct, global::System.IUtf8SpanFormattable
+                    public static void Number<TValue>(global::Evariops.Http.Exchange exchange, TValue? value, bool mayBeNull) where TValue : struct, global::System.IUtf8SpanFormattable
                     {
                         if (value is null)
                         {
-                            Missing(exchange);
+                            Missing(exchange, mayBeNull);
                             return;
                         }
 

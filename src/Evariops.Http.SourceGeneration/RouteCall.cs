@@ -319,6 +319,52 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
 
         // ---- What it gives --------------------------------------------------------------------------------------
 
+        /// <summary>
+        /// Whether a handler may return null, as far as C# knows: it says so of the type that a method, a delegate or a lambda tells, and of each value that another lambda returns. Where nobody knows, as in a project
+        /// that does not have it look for nulls, it may.
+        /// </summary>
+        private bool MayBeNull(IMethodSymbol method, ITypeSymbol type)
+        {
+            if (type.IsValueType)
+                return true; // it has no null, or is there to have one
+            IOperation value = handler.Value;
+            while (value is IConversionOperation conversion)
+                value = conversion.Operand;
+            if (value is not IDelegateCreationOperation { Target: IAnonymousFunctionOperation { Syntax: AnonymousFunctionExpressionSyntax lambda } } || lambda is ParenthesizedLambdaExpressionSyntax { ReturnType: not null })
+                return type.NullableAnnotation != NullableAnnotation.NotAnnotated;
+            IEnumerable<ExpressionSyntax> returned = lambda.ExpressionBody is { } body ? [body]
+                : lambda.Block!.DescendantNodes(static n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)).OfType<ReturnStatementSyntax>().Select(static r => r.Expression).OfType<ExpressionSyntax>();
+            return returned.Any(e =>
+            {
+                TypeInfo its = model.GetTypeInfo(e, cancel);
+                bool isTask = method.IsAsync ? false : !SymbolEqualityComparer.Default.Equals(method.ReturnType, type); // a lambda that hands on the task of another method: it is for that one to say
+                return isTask ? (its.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault()?.NullableAnnotation != NullableAnnotation.NotAnnotated
+                    : its.Nullability.FlowState != NullableFlowState.NotNull || IsOfUnknown(e);
+            });
+        }
+
+        /// <summary>Whether a value comes from a member whose code does not say if it may be null. C# takes such a one for never null, and warns of nothing.</summary>
+        private bool IsOfUnknown(ExpressionSyntax value)
+        {
+            while (value is ParenthesizedExpressionSyntax inside)
+                value = inside.Expression;
+            bool isAwaited = value is AwaitExpressionSyntax;
+            if (value is AwaitExpressionSyntax awaited)
+                value = awaited.Expression;
+            if (value is not (InvocationExpressionSyntax or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax or IdentifierNameSyntax))
+                return false; // what is made here, as "a" + b, or is said not to be null, by a !
+            ITypeSymbol? type = model.GetSymbolInfo(value, cancel).Symbol switch
+            {
+                IMethodSymbol { MethodKind: not MethodKind.Constructor } method => method.ReturnType,
+                IPropertySymbol property => property.Type,
+                IFieldSymbol field => field.Type,
+                _ => null,
+            };
+            if (isAwaited)
+                type = (type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault();
+            return type is { NullableAnnotation: NullableAnnotation.None };
+        }
+
         /// <summary>What sends the result of a call. Null when nothing can.</summary>
         private string? Answer(IMethodSymbol method, string called, out bool isAsync)
         {
@@ -331,6 +377,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             if (isAsync)
                 type = ((INamedTypeSymbol)type).TypeArguments[0];
             ITypeSymbol bare = Underlying(type) ?? type;
+            string mayBeNull = MayBeNull(method, type) ? "true" : "false";
             if (IsBytes(bare))
                 return $"exchange.Text({called});";
             string? sending = bare switch
@@ -343,11 +390,11 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 _ => null,
             };
             if (sending is not null)
-                return sending == "Number" ? $"Sending.Number<{bare.ToDisplayString(s_full)}>(exchange, {called});" : $"Sending.{sending}(exchange, {called});";
+                return $"Sending.{sending}{(sending == "Number" ? $"<{bare.ToDisplayString(s_full)}>" : "")}(exchange, {called}, {mayBeNull});";
             if (JsonOf(bare, out bool isList) is { } item && IsNameable(item))
             {
                 string name = item.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full);
-                return $"Sending.{(isList ? "List" : bare.IsValueType ? "Value" : "Object")}<{name}>(exchange, {called});";
+                return $"Sending.{(isList ? "List" : bare.IsValueType ? "Value" : "Object")}<{name}>(exchange, {called}, {mayBeNull});";
             }
 
             _problems.Add(Problem.At(Problem.Result, handler.Syntax, type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),

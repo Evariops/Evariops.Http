@@ -45,6 +45,15 @@ public sealed class RouteGeneratorTests
             private static Task Slowly(Exchange x) => Task.Delay(1);
             private static Task<string> SlowText(Exchange x) => Task.FromResult("");
             private static bool Tries(Exchange x) => true;
+            private static string Sure(int id) => "";
+            private static string? Perhaps(int id) => null;
+            private static Task<string> SureLater(int id) => Task.FromResult("");
+            private static ValueTask<string?> PerhapsLater(int id) => default;
+        #nullable disable
+            private static string Unknown(int id) => null;
+            private static Task<string> UnknownLater(int id) => null;
+            public static string UnknownField;
+        #nullable restore
             private static string Takes(in int id, params string[] names) => "";
 
             public static void Map<TAny>(HttpServer app, Delegate any, Func<int, string> named, string path) where TAny : IParsable<TAny>
@@ -121,6 +130,49 @@ public sealed class RouteGeneratorTests
     [InlineData("""app.MapPost("/", (Written[]? written) => written);""")]
     [InlineData("""app.MapGet("/", async () => { await Task.Yield(); return new System.Collections.Generic.Dictionary<int, Written>().Values /* written */; });""")]
     public void It_knows_the_types_of_JSON(string call) => Assert.Empty(SaidOf(call));
+
+    /// <summary>What C# knows of a null is known here: of what a method or a delegate says that it gives, and of each value that a lambda returns.</summary>
+    [Theory]
+    [InlineData("Sure", false)]
+    [InlineData("Perhaps", true)]
+    [InlineData("SureLater", false)]
+    [InlineData("PerhapsLater", true)]
+    [InlineData("Unknown", true)] // nobody says
+    [InlineData("(int id) => \"\"", false)]
+    [InlineData("(int id) => $\"{id}\"", false)]
+    [InlineData("(int id) => Sure(id)", false)]
+    [InlineData("(int id) => Perhaps(id)", true)]
+    [InlineData("(int id) => Perhaps(id)!", false)]
+    [InlineData("(int id) => Perhaps(id) ?? \"\"", false)]
+    [InlineData("(int id) => Unknown(id)", true)]
+    [InlineData("(int id) => (Unknown(id))", true)]
+    [InlineData("(int id) => Unknown(id)!", false)]
+    [InlineData("(int id) => UnknownField", true)]
+    [InlineData("async (int id) => await UnknownLater(id)", true)]
+    [InlineData("(int id) => UnknownLater(id)", true)]
+    [InlineData("(int id) => id == 1 ? \"\" : null", true)]
+    [InlineData("(int id) => { if (id == 1) return null; return Sure(id); }", true)]
+    [InlineData("(int id) => { string? text = Perhaps(id); return text is null ? \"none\" : text; }", false)]
+    [InlineData("(int id) => { Func<string?> other = () => null; string? Local() { return null; } return Sure(id) + other() + Local(); }", false)]
+    [InlineData("delegate (int id) { return Perhaps(id); }", true)]
+    [InlineData("string (int id) => Sure(id)", false)]
+    [InlineData("string? (int id) => Sure(id)", true)] // it says that it may
+    [InlineData("async (int id) => { await Task.Yield(); return Sure(id); }", false)]
+    [InlineData("async (int id) => await SureLater(id)", false)]
+    [InlineData("async (int id) => await PerhapsLater(id)", true)]
+    [InlineData("async Task<string?> (int id) => await SureLater(id)", true)]
+    [InlineData("(int id) => SureLater(id)", false)]
+    [InlineData("(int id) => PerhapsLater(id)", true)]
+    [InlineData("(Delegate)new Func<string>(() => \"\")", false)]
+    [InlineData("(Delegate)new Func<string?>(() => null)", true)]
+    public void It_knows_whether_a_handler_may_return_null(string handler, bool mayBeNull)
+    {
+        CSharpCompilation app = Compile($"""app.MapGet("/", {handler});""");
+        Assert.DoesNotContain(app.GetDiagnostics(Cancelled), static d => d.Severity >= DiagnosticSeverity.Warning);
+        CSharpGeneratorDriver.Create([new RouteGenerator().AsSourceGenerator()], parseOptions: s_options).RunGeneratorsAndUpdateCompilation(app, out Compilation built, out _, Cancelled);
+        string sent = Assert.Single(built.SyntaxTrees.Last().ToString().Split('\n'), static l => l.Contains(" Sending.Text(exchange, ", StringComparison.Ordinal) && l.Contains("serves(", StringComparison.Ordinal));
+        Assert.EndsWith($", {(mayBeNull ? "true" : "false")});", sent.TrimEnd());
+    }
 
     /// <summary>What it says is where it is, in words that say what to do.</summary>
     [Fact]
