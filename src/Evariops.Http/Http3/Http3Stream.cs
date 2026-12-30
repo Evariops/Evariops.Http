@@ -762,6 +762,11 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 connection.GivenUp();
             Reset(Http3Error.RequestCancelled); // the client is gone, or wants no more of it
         }
+        catch (Exception e)
+        {
+            Reset(Http3Error.InternalError);
+            connection.Break(e);
+        }
 
         _writes.Waits(For.Nothing);
         Next(out _, out _); // which finds that it is over

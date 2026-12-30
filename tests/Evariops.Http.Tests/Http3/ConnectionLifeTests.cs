@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text;
+using Evariops.Http.Hosting;
 using Evariops.Http.WebSockets;
 using static Evariops.Http.Tests.Http3.Http3Client;
 
@@ -8,7 +9,7 @@ namespace Evariops.Http.Tests.Http3;
 /// <summary>How a connection of HTTP/3 ends, and what a client that is slow, or leaves, costs it.</summary>
 public sealed class ConnectionLifeTests
 {
-    private const int None = 0x100, ExcessiveLoad = 0x107, Rejected = 0x10B, Cancelled = 0x10C;
+    private const int None = 0x100, InternalError = 0x102, ExcessiveLoad = 0x107, Rejected = 0x10B, Cancelled = 0x10C;
 
     private readonly TaskCompletionSource _began = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _goesOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -156,6 +157,32 @@ public sealed class ConnectionLifeTests
         _connection.Leave();
         Assert.IsAssignableFrom<IOException>(await _failed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         await _connection.Served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>What fails is the server itself, wherever that is: it is told of, once, and its client does not wait for what will not come.</summary>
+    [Theory]
+    [InlineData("reads a request")]
+    [InlineData("writes a response")]
+    [InlineData("ends a stream")]
+    [InlineData("reads the settings")]
+    [InlineData("says its own")]
+    public async Task A_server_that_fails_says_so_and_ends_the_connection(string when)
+    {
+        var book = new Logbook();
+        var fault = new InvalidOperationException("on purpose");
+        Exception? At(string there) => when == there ? fault : null;
+        var connection = new QuicInMemory(new Router().Map(Verb.Get, "/", static exchange =>
+        {
+            exchange.Respond("text/plain"u8, "root"u8);
+            return default;
+        }), new Observer(new HttpServerOptions { Logger = book }, isTls: true), failsToTell: At("says its own"));
+        await connection.Open(isRequest: false, failsToRead: At("reads the settings")).SendAsync([0, .. Frame(Settings)]);
+        QuicInMemoryStream request = connection.Open(failsToRead: At("reads a request"), failsToWrite: At("writes a response"), failsToEnd: At("ends a stream"));
+        await request.SendAsync(Get(), ends: true);
+        Assert.Equal(InternalError, await connection.Closed);
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await request.Over;
+        Assert.Same(fault, Assert.Single(book.Failures).Exception);
     }
 
     // ---- Slow clients: each loses its stream, and the others go on ----------------------------------------------

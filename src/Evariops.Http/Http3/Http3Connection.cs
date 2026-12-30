@@ -163,6 +163,13 @@ internal sealed class Http3Connection
             _ = CloseAsync(error);
     }
 
+    /// <summary>Something failed that is no client's doing. It is told of, and the connection ends: nobody knows what is left of it, and its client would wait for ever.</summary>
+    public void Break(Exception e)
+    {
+        _watch.Observer.Tell(e, null, _watch.Client);
+        Fail(Http3Error.InternalError);
+    }
+
     private async Task CloseAsync(Http3Error error)
     {
         try
@@ -172,6 +179,10 @@ internal sealed class Http3Connection
         catch (Exception e) when (HttpEngine.IsEnd(e))
         {
             // It is over already
+        }
+        catch (Exception e)
+        {
+            Break(e);
         }
     }
 
@@ -204,6 +215,10 @@ internal sealed class Http3Connection
         {
             // The connection is over, which is seen elsewhere
         }
+        catch (Exception e)
+        {
+            Break(e);
+        }
     }
 
     // ---- Requests -------------------------------------------------------------------------------------------
@@ -223,14 +238,14 @@ internal sealed class Http3Connection
         }
     }
 
-    private static async Task RefuseAsync(IQuicStream stream)
+    private async Task RefuseAsync(IQuicStream stream)
     {
         stream.AbortRead((long)Http3Error.RequestRejected); // which it may ask again elsewhere
         stream.AbortWrite((long)Http3Error.RequestRejected);
         await EndAsync(stream).ConfigureAwait(false);
     }
 
-    private static async ValueTask EndAsync(IQuicStream stream)
+    private async ValueTask EndAsync(IQuicStream stream)
     {
         try
         {
@@ -239,13 +254,27 @@ internal sealed class Http3Connection
         catch (Exception e) when (HttpEngine.IsEnd(e))
         {
         }
+        catch (Exception e)
+        {
+            Break(e);
+        }
     }
 
     private async Task ServeAsync(Http3Stream stream)
     {
         long id = stream.Id;
         Exception? error = null;
-        bool isRequest = await stream.ReadHeadAsync().ConfigureAwait(false);
+        bool isRequest = false;
+        try
+        {
+            isRequest = await stream.ReadHeadAsync().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            stream.Reset(Http3Error.InternalError);
+            Break(e);
+        }
+
         long cost = OfStream;
         if (isRequest)
         {
@@ -271,6 +300,10 @@ internal sealed class Http3Connection
         try
         {
             await stream.EndAsync(error).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Break(e);
         }
         finally
         {
@@ -433,6 +466,10 @@ internal sealed class Http3Connection
         {
             if (isCritical)
                 Fail(Http3Error.ClosedCriticalStream);
+        }
+        catch (Exception e)
+        {
+            Break(e);
         }
         finally
         {

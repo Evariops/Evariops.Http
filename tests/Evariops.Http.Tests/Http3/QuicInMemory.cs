@@ -25,8 +25,15 @@ internal sealed class QuicInMemory : IQuicConnection
     private readonly Watch _watch;
     private long _requests, _others;
 
-    public QuicInMemory(Router router, Observer? observer = null, HttpServerLimits? limits = null)
+    private readonly Exception? _failsToTell;
+
+    /// <param name="router">What it serves.</param>
+    /// <param name="observer">Who is told of what becomes of it.</param>
+    /// <param name="limits">What its client may ask.</param>
+    /// <param name="failsToTell">What the server is thrown when it says how the connection goes, if it is to fail there.</param>
+    public QuicInMemory(Router router, Observer? observer = null, HttpServerLimits? limits = null, Exception? failsToTell = null)
     {
+        _failsToTell = failsToTell;
         _watch = new Watch(this, _stopping.Token) { Observer = observer ?? Observer.None, Limits = limits ?? HttpServerLimits.Default };
         Served = new Http3Connection(this, router, _watch).RunAsync();
     }
@@ -53,12 +60,12 @@ internal sealed class QuicInMemory : IQuicConnection
     // ---- The client --------------------------------------------------------------------------------------------
 
     /// <summary>A stream of the client. It takes <paramref name="window"/> bytes that it does not read, and no more.</summary>
-    public QuicInMemoryStream Open(bool isRequest = true, int window = 1 << 20)
+    public QuicInMemoryStream Open(bool isRequest = true, int window = 1 << 20, Exception? failsToRead = null, Exception? failsToWrite = null, Exception? failsToEnd = null)
     {
         QuicInMemoryStream stream;
         lock (_streams)
         {
-            stream = new QuicInMemoryStream(isRequest ? 4 * _requests++ : 4 * _others++ + 2, isRequest, window);
+            stream = new QuicInMemoryStream(isRequest ? 4 * _requests++ : 4 * _others++ + 2, isRequest, window) { FailsToRead = failsToRead, FailsToWrite = failsToWrite, FailsToEnd = failsToEnd };
             _streams.Add(stream);
         }
 
@@ -98,7 +105,7 @@ internal sealed class QuicInMemory : IQuicConnection
 
     ValueTask<IQuicStream> IQuicConnection.OpenAsync()
     {
-        var control = new QuicInMemoryStream(3, isRequest: false, window: 1 << 20);
+        var control = new QuicInMemoryStream(3, isRequest: false, window: 1 << 20) { FailsToWrite = _failsToTell };
         _control.TrySetResult(control);
         return new(control);
     }
@@ -129,6 +136,13 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
     bool IQuicStream.IsBidirectional => isRequest;
 
     bool IQuicStream.IsEnded => _isEnded;
+
+    /// <summary>What the server is thrown when it reads the stream, writes to it, or has done with it, if it is to fail there.</summary>
+    public Exception? FailsToRead { get; init; }
+
+    public Exception? FailsToWrite { get; init; }
+
+    public Exception? FailsToEnd { get; init; }
 
     // ---- The client --------------------------------------------------------------------------------------------
 
@@ -206,6 +220,8 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
 
     async ValueTask<int> IQuicStream.ReadAsync(Memory<byte> into)
     {
+        if (FailsToRead is not null)
+            throw FailsToRead;
         if (_readRefused.Task.IsCompleted)
             throw new IOException("The server does not read any more.");
         ValueTask<ReadResult> reading = _sent.Reader.ReadAsync();
@@ -228,7 +244,18 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
         if (_answerCut.Task.IsCompleted)
             throw new IOException("The server does not write any more.");
         await Task.Yield(); // nothing that the engine waits for goes on inside of its call
-        FlushResult flushed = await _answered.Writer.WriteAsync(bytes);
+        if (FailsToWrite is not null)
+            throw FailsToWrite;
+        FlushResult flushed;
+        try
+        {
+            flushed = await _answered.Writer.WriteAsync(bytes);
+        }
+        catch (InvalidOperationException) when (_answerCut.Task.IsCompleted)
+        {
+            throw new IOException("The server does not write any more."); // it was cut since: QUIC says it so, and a pipe does not
+        }
+
         if (flushed.IsCompleted || flushed.IsCanceled)
             throw new IOException("The client does not read any more.");
         if (isLast)
@@ -253,7 +280,7 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
     ValueTask IAsyncDisposable.DisposeAsync()
     {
         _over.TrySetResult();
-        return default;
+        return FailsToEnd is null ? default : ValueTask.FromException(FailsToEnd);
     }
 
     /// <summary>The connection is over, and the stream with it.</summary>
