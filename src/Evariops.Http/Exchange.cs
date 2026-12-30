@@ -5,7 +5,9 @@ using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Evariops.Formats.SimdJson;
 using Evariops.Http.Compression;
+using Evariops.Http.Json;
 using Evariops.Http.Protocol;
 using Evariops.Http.Routing;
 using Evariops.Http.WebSockets;
@@ -310,6 +312,22 @@ public abstract class Exchange
     /// <summary>The whole body, once it has come: it stays as it is until the exchange ends. One longer than <paramref name="most"/> bytes is refused.</summary>
     public abstract ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most);
 
+    /// <summary>The longest JSON that is read unless it is told otherwise: 1 MiB.</summary>
+    private const int MostJson = 1024 * 1024;
+
+    /// <summary>The whole body, a value in JSON.</summary>
+    /// <typeparam name="T">What it is: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
+    /// <param name="most">The longest that it may be, 1 MiB unless it is told otherwise.</param>
+    /// <returns>The value, which is not of this exchange: it may be kept. Null when the body is <c>null</c>, or there is none.</returns>
+    /// <exception cref="RequestException">
+    /// The client gets it, unless it is caught: a 400 for what does not read as such a value, a 413 for more than may be, and a 415 for a body that does not say that it is JSON in UTF-8 (<c>application/json</c>).
+    /// </exception>
+    public ValueTask<T?> ReadJsonAsync<T>(int most = MostJson) where T : ISimdJsonSerializable<T> => JsonBodies.ReadAsync<T>(this, most);
+
+    /// <summary>The whole body, an array of values in JSON.</summary>
+    /// <inheritdoc cref="ReadJsonAsync{T}(int)"/>
+    public ValueTask<T?[]?> ReadJsonArrayAsync<T>(int most = MostJson) where T : ISimdJsonSerializable<T> => JsonBodies.ReadArrayAsync<T>(this, most);
+
     /// <summary>What has come of the body since the last call, which it takes the place of. Empty: the body is over.</summary>
     public abstract ValueTask<ReadOnlySequence<byte>> ReadAsync();
 
@@ -476,6 +494,21 @@ public abstract class Exchange
         if (rented is not null)
             ArrayPool<byte>.Shared.Return(rented);
     }
+
+    /// <summary>The whole response, a value in JSON.</summary>
+    /// <typeparam name="T">What it is: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
+    /// <param name="value">The value, or null, which is <c>null</c> in JSON too.</param>
+    public void Json<T>(T? value) where T : ISimdJsonSerializable<T> => JsonBodies.Respond(this, value);
+
+    /// <summary>The whole response, an array of values in JSON.</summary>
+    /// <typeparam name="T">What they are: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
+    /// <param name="values">The values.</param>
+    public void Json<T>(ReadOnlySpan<T> values) where T : ISimdJsonSerializable<T> => JsonBodies.Respond(this, values);
+
+    /// <summary>The whole response, an array of values in JSON.</summary>
+    /// <typeparam name="T">What they are: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
+    /// <param name="values">The values, or null, which is <c>null</c> in JSON too.</param>
+    public void Json<T>(IEnumerable<T>? values) where T : ISimdJsonSerializable<T> => JsonBodies.Respond(this, values);
 
     /// <summary>A number as text.</summary>
     public void RespondNumber(long value)

@@ -60,15 +60,29 @@ whatever you tell it. The [whole sample](samples/WebServer/Program.cs) is about 
 
 ## A few more things it does
 
-**Files, parameters and JSON.** Routes have `{parameters}`, and `{*path}` takes everything that is left. You can add them in any order, the most precise one wins. For
-JSON, bring the serializer you like:
+**JSON.** Mark your types, then take them and return them. A `null` is a 404, and a body that doesn't read is a 400:
 
 ```csharp
-using System.Text.Json;
+using Evariops.Formats.SimdJson;
 
+var users = new ConcurrentDictionary<int, User>();
+
+app.MapGet("/users", () => users.Values);
+app.MapGet("/users/{id}", (int id) => users.GetValueOrDefault(id));
+app.MapPost("/users", (User user) => users[user.Id] = user);
+
+[SimdJsonSerializable]
+partial record User(int Id, string Name);
+```
+
+That is [Evariops.Formats.SimdJson](https://github.com/Evariops/Evariops.Formats), which comes with the server. If you'd rather use another serializer, give its bytes to
+`exchange.Respond("application/json"u8, bytes)`.
+
+**Files.** One line for a whole folder, and `{*path}` when you want everything that is left of a path for yourself. You can add routes in any order, the most precise one wins:
+
+```csharp
 app.MapFiles("/files", "/srv/www");
-app.MapGet("/users/{id}", (int id) => $"This is user {id}"); // /users/me is a 400
-app.MapGet("/time", exchange => exchange.RespondCompressed("application/json"u8, JsonSerializer.SerializeToUtf8Bytes(DateTimeOffset.UtcNow)));
+app.MapGet("/wiki/{*path}", (string path) => $"You are looking for {path}");
 ```
 
 **HTTPS, and HTTP/3 with it.** HTTP/3 lives in a second library, `Evariops.Http.Quic`, so you only take it if you want it:

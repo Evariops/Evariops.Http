@@ -60,11 +60,12 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 |:--|:--|
 | `Exchange`, `CancellationToken` | the request, and `ClientLeft` |
 | a `string`, a number, a `Guid`, a date, an `enum`, any `IParsable<T>`, a `ReadOnlySpan<byte>` | the parameter of the path that has its name, or else the value of the query |
+| a type of JSON, or an array of them | the body of the request |
 
 | It returns | |
 |:--|:--|
 | a `string`, a `ReadOnlySpan<byte>` | a text |
-| a whole number, a `bool` | that, in JSON |
+| a type of JSON, many of them, a whole number, a `bool` | that, in JSON |
 | a `byte[]`, a `ReadOnlyMemory<byte>` | bytes |
 | null | a 404 |
 | nothing | what the exchange was told, or a 204 |
@@ -72,6 +73,26 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 
 The code that does this is generated as the application is built, and nothing is looked up as it runs: it is what one would write, and it goes through trimming and native compilation. What it cannot do is an error of
 the build (`EVHTTP001` and those that follow), and so is `exchange => SaveAsync(exchange)`, that nobody would wait for.
+
+## JSON
+
+It is that of [Evariops.Formats.SimdJson](https://github.com/Evariops/Evariops.Formats), whose generator comes with this library. A type that is marked has its own code to be read and written, and follows the
+attributes of System.Text.Json:
+
+```csharp
+[SimdJsonSerializable(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+public sealed partial record User(int Id, string Name);
+
+app.MapPost("/users", (User user) => ...);           // 400 when it does not read, or is null: `User? user` may be
+app.MapPost("/import", async exchange =>
+{
+    User?[]? users = await exchange.ReadJsonArrayAsync<User>(most: 16 * 1024 * 1024);
+    exchange.Json(users);
+});
+```
+
+A body may have 1 MiB, unless `ReadJsonAsync` is told otherwise, and more is a 413. It has to say that it is JSON in UTF-8 (`Content-Type: application/json`), or it is a 415: a browser sends a form from any other site
+without a question, and not this. To be read, it takes about ten times its length in memory, for that long and on that thread.
 
 ## Where it listens
 

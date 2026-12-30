@@ -28,7 +28,8 @@ server slower than it was is not taken.
 | Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them, or sent from the system's cache without being read; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
 | A cache of these files (`FileCache`), bounded, that the application drives | there (see below). It keeps those asked for last, not yet those asked for most |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
-| Saying all this in few lines, in the manner of ASP.NET Core's minimal APIs: `MapGet`, `MapFiles`, `Text`, URLs to listen to, and lambdas that take what they need and return their response | there, by code that is generated as the application is built. Not yet: the body of a request as an argument, and objects in JSON |
+| Saying all this in few lines, in the manner of ASP.NET Core's minimal APIs: `MapGet`, `MapFiles`, `Text`, URLs to listen to, and lambdas that take what they need and return their response | there, by code that is generated as the application is built |
+| JSON, both ways, by Evariops.Formats.SimdJson | there, for whole bodies: neither a response that is written as its values come, nor lines of JSON |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
 | Telling clients that HTTP/3 is there (`alt-svc`) | there with `UseHttp3`: the first response of each connection over TLS does, and not the others, which would cost its bytes each time |
 | Telling a handler that its client has left, or was cut (`Exchange.ClientLeft`) | there, over each version. Over HTTP/1.1, a client that ends its side is taken to have left, and answered all the same if the handler goes on |
@@ -41,7 +42,7 @@ server slower than it was is not taken.
 
 - Running ASP.NET Core applications (`IServer`, `HttpContext`, middleware).
 - Being a proxy, a gateway or an HTTP client.
-- Authentication, sessions, templates, and JSON: an application brings its own.
+- Authentication, sessions and templates: an application brings its own.
 - Systems other than Linux, for now.
 
 ## What production needs, and is missing

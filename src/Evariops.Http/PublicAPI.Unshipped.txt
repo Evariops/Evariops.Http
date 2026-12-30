@@ -7,8 +7,13 @@ Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 Evariops.Http.Exchange.ClientLeft.get -> System.Threading.CancellationToken
 Evariops.Http.Exchange.GetHeader(int index, out System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.Exchange.HeaderCount.get -> int
+Evariops.Http.Exchange.Json<T>(System.Collections.Generic.IEnumerable<T>? values) -> void
+Evariops.Http.Exchange.Json<T>(System.ReadOnlySpan<T> values) -> void
+Evariops.Http.Exchange.Json<T>(T? value) -> void
 Evariops.Http.Exchange.Path.get -> System.ReadOnlySpan<byte>
 Evariops.Http.Exchange.Query.get -> System.ReadOnlySpan<byte>
+Evariops.Http.Exchange.ReadJsonArrayAsync<T>(int most = 1048576) -> System.Threading.Tasks.ValueTask<T?[]?>
+Evariops.Http.Exchange.ReadJsonAsync<T>(int most = 1048576) -> System.Threading.Tasks.ValueTask<T?>
 Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, in System.Buffers.ReadOnlySequence<byte> body) -> void
 Evariops.Http.Exchange.Respond(int status) -> void
 Evariops.Http.Exchange.RespondCompressed(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void

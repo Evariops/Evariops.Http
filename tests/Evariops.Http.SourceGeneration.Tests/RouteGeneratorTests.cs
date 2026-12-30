@@ -12,7 +12,7 @@ public sealed class RouteGeneratorTests
     private static readonly CSharpCompilation s_nothing = CSharpCompilation.Create("App",
         references: ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Where(static p => Path.GetFileName(p).StartsWith("System.", StringComparison.Ordinal) || Path.GetFileName(p) is "mscorlib.dll" or "netstandard.dll")
-            .Append(typeof(Router).Assembly.Location).Select(static p => MetadataReference.CreateFromFile(p)),
+            .Append(typeof(Router).Assembly.Location).Append(typeof(Evariops.Formats.SimdJson.SimdJsonParser).Assembly.Location).Select(static p => MetadataReference.CreateFromFile(p)),
         options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
@@ -22,7 +22,17 @@ public sealed class RouteGeneratorTests
         using System.IO;
         using System.Threading;
         using System.Threading.Tasks;
+        using Evariops.Formats.SimdJson;
         using Evariops.Http;
+
+        // Its own generator has not run: the attribute is all that ours sees of such a type
+        [SimdJsonSerializable] public sealed partial class User;
+
+        public sealed class Written : ISimdJsonSerializable<Written>
+        {
+            public static bool TryReadJson(ref SimdJsonReader reader, out Written? value) { value = null; return false; }
+            public static void WriteJson(ref SimdJsonWriter writer, Written? value) { }
+        }
 
         public static class App
         {
@@ -69,6 +79,11 @@ public sealed class RouteGeneratorTests
     [InlineData("""app.MapGet("/", (TAny any) => "a");""", "EVHTTP001 TAny any")]
     [InlineData("""app.MapGet("/", (ref int id) => "a");""", "EVHTTP001 ref int id")]
     [InlineData("""app.MapGet("/", Takes);""", "EVHTTP001 in int id", "EVHTTP001 params string[] names")]
+    // A body, which a request has one of, if it is no GET
+    [InlineData("""app.MapGet("/", (User user) => "a");""", "EVHTTP001 User user")]
+    [InlineData("""app.MapPost("/", (User one, Written other) => "a");""", "EVHTTP001 Written other")]
+    [InlineData("""app.MapPost("/", (System.Collections.Generic.List<User> users) => "a");""", "EVHTTP001 System.Collections.Generic.List<User> users")]
+    [InlineData("""app.MapPost("/", (User? user = null) => "a");""", "EVHTTP001 User? user = null")]
     // A result that is no response
     [InlineData("""app.MapGet("/", () => new object());""", "EVHTTP002 () => new object()")]
     [InlineData("""app.MapGet("/", () => 1.5);""", "EVHTTP002 () => 1.5")]
@@ -100,6 +115,12 @@ public sealed class RouteGeneratorTests
     [InlineData("""app.MapGet(path, (int id) => "written");""")]
     [InlineData("""app.MapGroup("/users/{id}").MapGet("/", (int id) => "written");""")]
     public void A_parameter_of_the_path_that_is_not_taken_is_told_of(string call, params string[] said) => Assert.Equal(said, SaidOf(call));
+
+    [Theory]
+    [InlineData("""app.MapPost("/", (Written written) => written);""")]
+    [InlineData("""app.MapPost("/", (Written[]? written) => written);""")]
+    [InlineData("""app.MapGet("/", async () => { await Task.Yield(); return new System.Collections.Generic.Dictionary<int, Written>().Values /* written */; });""")]
+    public void It_knows_the_types_of_JSON(string call) => Assert.Empty(SaidOf(call));
 
     /// <summary>What it says is where it is, in words that say what to do.</summary>
     [Fact]

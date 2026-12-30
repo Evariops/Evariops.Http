@@ -63,8 +63,9 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
         private const string Exchange = "global::Evariops.Http.Exchange", Bytes = "global::System.ReadOnlySpan<byte>", Refuse = "{ exchange.Respond(400); return RETURN; }";
 
         private readonly List<Problem> _problems = [];
-        private readonly StringBuilder _reads = new();
+        private readonly StringBuilder _body = new(), _reads = new(); // the body first: nothing of a span goes over what is waited for
         private readonly string? _path = call.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "path")?.Value.ConstantValue is { HasValue: true, Value: string path } ? path : null;
+        private bool _hasBody;
         private readonly HashSet<string> _taken = new(StringComparer.OrdinalIgnoreCase);
 
         public RouteCall Write()
@@ -80,13 +81,14 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             if (!method.Parameters.Any(static p => IsOurs(p.Type, "Exchange")))
                 TellUnused();
             string? answer = Answer(method, $"serves({string.Join(", ", arguments)})", out bool isAsync);
+            isAsync |= _body.Length > 0;
             if (_problems.Any(static p => p.Rule.DefaultSeverity == DiagnosticSeverity.Error) || answer is null || model.GetInterceptableLocation(syntax, cancel) is not { } place)
                 return Done(null);
 
             // The lambda's own type may have no name: that of another lambda of the same form is the same
             string itself = type is { CanBeReferencedByName: true } ? $"({type.ToDisplayString(s_full)})handler" : $"Reading.As(handler, static {TypeOf(method.ReturnType)} ({string.Join(", ", method.Parameters.Select(Form))}) => throw null!)";
             string verb = call.TargetMethod.Name == "Map" ? "global::Evariops.Http.Verb verb, " : "", name = call.TargetMethod.Name;
-            string body = _reads.Replace("RETURN", isAsync ? "" : "default").Replace("return ;", "return;").ToString();
+            string body = _body.Append(_reads).Replace("RETURN", isAsync ? "" : "default").Replace("return ;", "return;").ToString();
             return Done($$"""
                         /// <summary>{{Comment($"{name}(\"{_path ?? "..."}\"), {place.GetDisplayLocation()}")}}</summary>
                         {{place.GetInterceptsLocationAttributeSyntax()}}
@@ -160,11 +162,24 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             string argument = "a" + index, text = "t" + index;
             ITypeSymbol type = Underlying(parameter.Type) ?? parameter.Type;
             string full = type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full);
+            bool isOptional = parameter.HasExplicitDefaultValue || Underlying(parameter.Type) is not null || (parameter.Type.IsReferenceType && parameter.Type.NullableAnnotation != NullableAnnotation.NotAnnotated);
             if (WhyNot(parameter, type) is { } why)
             {
                 _problems.Add(Problem.At(Problem.Parameter, parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancel) is { } declared && declared.SyntaxTree == syntax.SyntaxTree ? declared : handler.Syntax,
                     $"{parameter.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} {parameter.Name}", why));
                 return argument;
+            }
+
+            if (JsonOf(type, out bool isList) is { } item)
+            {
+                _hasBody = true;
+
+                // A value that may not be null is one that a client has to send
+                string read = $"await exchange.{(isList ? "ReadJsonArrayAsync" : "ReadJsonAsync")}<{item.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full)}>().ConfigureAwait(false)";
+                Line($"var {argument} = {read};", _body);
+                if (!isOptional && type.IsReferenceType)
+                    Line($"if ({argument} is null) {Refuse}", _body);
+                return isList ? argument + "!" : argument; // an element that is null is the handler's to see
             }
 
             string? parsed = IsText(type) ? null : type.TypeKind == TypeKind.Enum
@@ -187,7 +202,6 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 return argument;
             }
 
-            bool isOptional = parameter.HasExplicitDefaultValue || Underlying(parameter.Type) is not null || (parameter.Type.IsReferenceType && parameter.Type.NullableAnnotation != NullableAnnotation.NotAnnotated);
             if (!isOptional)
             {
                 Line($"if (!{whole ?? find + (parsed is null ? "" : " || !" + parsed)}) {Refuse}");
@@ -212,7 +226,9 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             return argument;
         }
 
-        private void Line(string text) => _reads.Append("                ").Append(text).Append('\n');
+        private void Line(string text) => Line(text, _reads);
+
+        private static void Line(string text, StringBuilder into) => into.Append("                ").Append(text).Append('\n');
 
         private static bool IsText(ITypeSymbol type) => type.SpecialType == SpecialType.System_String || IsBytes(type);
 
@@ -221,6 +237,25 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
         private static bool IsOfBytes(ITypeSymbol type) => type is INamedTypeSymbol { TypeArguments: { Length: 1 } of } && of[0].SpecialType == SpecialType.System_Byte;
 
         private static bool Is(ITypeSymbol type, string parsable) => type.AllInterfaces.Any(i => i.TypeArguments.Length == 1 && IsOf(i, parsable, "System") && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], type));
+
+        /// <summary>
+        /// The type of the values, when a type is one of JSON, or a list of them: one that Evariops.Formats.SimdJson has the code for, or will have, for its own generator runs beside this one.
+        /// </summary>
+        private static ITypeSymbol? JsonOf(ITypeSymbol type, out bool isList)
+        {
+            isList = false;
+            if (IsOfJson(type))
+                return type;
+            isList = true;
+            ITypeSymbol? item = type is IArrayTypeSymbol { Rank: 1 } array ? array.ElementType
+                : type.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T ? ((INamedTypeSymbol)type).TypeArguments[0]
+                : type.AllInterfaces.FirstOrDefault(static i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0];
+            return item is not null && IsOfJson(item) ? item : null;
+        }
+
+        private static bool IsOfJson(ITypeSymbol type) =>
+            type.GetAttributes().Any(static a => IsOf(a.AttributeClass, "SimdJsonSerializableAttribute", "Evariops", "Formats", "SimdJson"))
+            || type.AllInterfaces.Any(i => i.TypeArguments.Length == 1 && IsOf(i, "ISimdJsonSerializable", "Evariops", "Formats", "SimdJson") && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], type));
 
         /// <summary>Whether the whole path is in the call: a group has the beginning of its own.</summary>
         private static bool IsWhole(IOperation? routes)
@@ -237,8 +272,17 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 return "it is no plain parameter";
             if (!IsNameable(type))
                 return "generated code cannot name its type, which is private, of its file alone or generic";
+            if (JsonOf(type, out bool isList) is not null)
+            {
+                return parameter.HasExplicitDefaultValue ? "a value in JSON has no default one: it may be null instead"
+                    : isList && type is not IArrayTypeSymbol ? "a list in JSON is an array here"
+                    : call.TargetMethod.Name == "MapGet" ? "it is the body of the request, that a GET has not"
+                    : _hasBody ? "a request has one body, which another parameter is"
+                    : null;
+            }
+
             if (!IsText(type) && type.TypeKind != TypeKind.Enum && !Is(type, "IUtf8SpanParsable") && !Is(type, "IParsable"))
-                return "a parameter is the Exchange, a CancellationToken, or something that a text can be: a string, a number, an enum, an IParsable. Take the Exchange, and read it from there";
+                return "a parameter is the Exchange, a CancellationToken, or something that a text can be: a string, a number, an enum, an IParsable; or a type of JSON, marked [SimdJsonSerializable], or an array of them. Take the Exchange, and read it from there";
             if (parameter.Name.Length == 0 || parameter.ContainingSymbol.ContainingType is { Name: "Func" or "Action" } of && IsOf(of, of.Name, "System"))
                 return "it is found by its name, that this type of delegate does not have. Write the lambda or the method in the call itself";
             return null;
@@ -300,7 +344,14 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             };
             if (sending is not null)
                 return sending == "Number" ? $"Sending.Number<{bare.ToDisplayString(s_full)}>(exchange, {called});" : $"Sending.{sending}(exchange, {called});";
-            _problems.Add(Problem.At(Problem.Result, handler.Syntax, type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), "a result is a text, bytes, a whole number or a bool. Take the Exchange, and respond by it"));
+            if (JsonOf(bare, out bool isList) is { } item && IsNameable(item))
+            {
+                string name = item.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full);
+                return $"Sending.{(isList ? "List" : bare.IsValueType ? "Value" : "Object")}<{name}>(exchange, {called});";
+            }
+
+            _problems.Add(Problem.At(Problem.Result, handler.Syntax, type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                "a result is a text, bytes, a whole number, a bool, or a type of JSON, marked [SimdJsonSerializable] and seen from the whole project, or many of them. Take the Exchange, and respond by it"));
             return null;
         }
     }

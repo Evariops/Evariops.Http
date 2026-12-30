@@ -10,6 +10,8 @@
     <!-- The compression of responses. -->
     <PackageVersion Include="ManagedCompressions.Brotli" Version="0.6.0" />
     <PackageVersion Include="ManagedCompressions.Zlib" Version="0.6.0" />
+    <!-- JSON. -->
+    <PackageVersion Include="Evariops.Formats.SimdJson" Version="0.4.0" />
     <!-- The libraries' build-time check: every change of the public API declared. -->
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
     <!-- The generator of handlers, in the compiler of the oldest SDK that is supported. -->
