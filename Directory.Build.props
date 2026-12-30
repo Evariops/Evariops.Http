@@ -8,6 +8,11 @@
     <RingsSource Condition="'$(RingsSource)' == ''">$(MSBuildThisFileDirectory)../Evariops.IO</RingsSource>
   </PropertyGroup>
 
+  <!-- They are not of the solution, and MSBuild makes such a project of a solution in its own default configuration: Debug, whose code .NET does not optimize, however the solution is built -->
+  <PropertyGroup>
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+
   <PropertyGroup>
     <!-- C# 14, .NET 10's, for every project: a released language, whose rules a newer SDK does not change under the
          code, as `latest` would. -->
