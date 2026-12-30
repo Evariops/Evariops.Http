@@ -17,6 +17,9 @@ public sealed class HttpServer : IAsyncDisposable
         public readonly TlsOffer? Tls = tls;
         public readonly bool IsHttp2 = isHttp2;
         public readonly Func<ListenerContext, ServerListener>? Listens = listens;
+
+        /// <summary>Who is told of its connections.</summary>
+        public Observer Observer = Observer.None;
     }
 
     private readonly Router _router;
@@ -85,6 +88,7 @@ public sealed class HttpServer : IAsyncDisposable
         {
             if (_timer is not null || _stopped is not null)
                 throw new InvalidOperationException("The server has started.");
+            endpoint.Observer = new Observer(_options, endpoint.Tls is not null);
             _endpoints.Add(endpoint);
         }
 
@@ -162,13 +166,17 @@ public sealed class HttpServer : IAsyncDisposable
     {
         while (await listener.AcceptAsync().ConfigureAwait(false) is { } connection)
         {
-            if (Interlocked.Increment(ref _open) - 1 > _options.MaxConnections || !HasPlace(connection))
+            bool isOneOfTooMany = Interlocked.Increment(ref _open) - 1 > _options.MaxConnections;
+            if (isOneOfTooMany || !HasPlace(connection))
             {
+                endpoint.Observer.Refused(isOfAddress: !isOneOfTooMany);
                 connection.Refuse();
                 Release();
                 continue;
             }
 
+            connection.Observer = endpoint.Observer;
+            endpoint.Observer.Opened();
             _connections[connection] = endpoint;
             ThreadPool.UnsafeQueueUserWorkItem(static c => _ = c.Server.ServeAsync(c.Connection, c.Endpoint), (Server: this, Connection: connection, Endpoint: endpoint), preferLocal: false);
         }
@@ -194,7 +202,8 @@ public sealed class HttpServer : IAsyncDisposable
         }
         catch (Exception e)
         {
-            Tell(e);
+            if (e != connection.Told)
+                endpoint.Observer.Tell(e, null, connection.Client);
         }
 
         try
@@ -203,9 +212,10 @@ public sealed class HttpServer : IAsyncDisposable
         }
         catch (Exception e)
         {
-            Tell(e);
+            endpoint.Observer.Tell(e, null, connection.Client);
         }
 
+        endpoint.Observer.Closed();
         _connections.TryRemove(connection, out _);
         if (connection.CountsFor is { } key)
             _clients!.Remove(key);
@@ -218,17 +228,8 @@ public sealed class HttpServer : IAsyncDisposable
             _over.TrySetResult();
     }
 
-    private void Tell(Exception e)
-    {
-        try
-        {
-            _options.Failed?.Invoke(e);
-        }
-        catch (Exception)
-        {
-            // Whoever is told of a failure does not bring the server down with another
-        }
-    }
+    /// <summary>What is of no connection.</summary>
+    private void Tell(Exception e) => _endpoints[0].Observer.Tell(e, null, null);
 
     /// <summary>Once a second: one timer for all the connections.</summary>
     private void Look()
@@ -287,7 +288,7 @@ public sealed class HttpServer : IAsyncDisposable
         catch (OperationCanceledException)
         {
             foreach (KeyValuePair<ServerConnection, Endpoint> one in _connections)
-                one.Key.Abort("The server stops.");
+                one.Key.Cut("The server stops.");
             await Task.WhenAny(_over.Task, Task.Delay(1000, CancellationToken.None)).ConfigureAwait(false); // a handler that never ends is left behind
         }
 

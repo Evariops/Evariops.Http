@@ -25,9 +25,9 @@ internal sealed class QuicInMemory : IQuicConnection
     private readonly Watch _watch;
     private long _requests, _others;
 
-    public QuicInMemory(Router router)
+    public QuicInMemory(Router router, Observer? observer = null)
     {
-        _watch = new Watch(this, _stopping.Token);
+        _watch = new Watch(this, _stopping.Token) { Observer = observer ?? Observer.None };
         Served = new Http3Connection(this, router, _watch).RunAsync();
     }
 

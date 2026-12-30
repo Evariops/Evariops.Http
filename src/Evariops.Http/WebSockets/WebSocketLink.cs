@@ -434,10 +434,19 @@ public sealed class WebSocketLink : IDisposable
             {
                 _watch?.Waits(ConnectionWatch.For.Room);
                 if (!_share.TryHold(Kept + left + unsent + HeldShare.OfKernel))
-                    _watch?.Abort("There is no memory left for what its client does not take.");
+                    _watch?.Cut("There is no memory left for what its client does not take.");
             }
 
-            FlushResult flushed = await flushing.ConfigureAwait(false);
+            FlushResult flushed;
+            try
+            {
+                flushed = await flushing.ConfigureAwait(false);
+            }
+            catch (Exception e) when (ClientGoneException.IsBehind(e))
+            {
+                throw new ClientGoneException("The client is gone.", e);
+            }
+
             if (waits && _watch is not null)
             {
                 _watch.Waits(ConnectionWatch.For.Message);
@@ -454,7 +463,16 @@ public sealed class WebSocketLink : IDisposable
             return true;
         _share.TryHold(Kept + left);
         WaitsForRest(Kept + left > HeldShare.Own);
-        ReadResult read = await _input.ReadAsync().ConfigureAwait(false);
+        ReadResult read;
+        try
+        {
+            read = await _input.ReadAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (ClientGoneException.IsBehind(e))
+        {
+            throw new ClientGoneException("The client is gone.", e);
+        }
+
         _buffer = read.Buffer;
         if (_waitsForRest)
             _watch?.Received(_buffer.Length - left);
@@ -477,7 +495,7 @@ public sealed class WebSocketLink : IDisposable
         if (_isAsked)
         {
             _isOver = true;
-            _watch!.Abort("The client does not answer.");
+            _watch!.Cut("The client does not answer.");
             return false;
         }
 

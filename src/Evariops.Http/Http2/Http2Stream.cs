@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Net;
 using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
@@ -47,6 +48,12 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     /// <summary>Whether more of its body came than is read for nothing.</summary>
     public bool IsBodyLarge => _bodyReceived > 256 * 1024;
+
+    public override IPEndPoint? Client => connection.Client;
+
+    public override Version Version => HttpVersion.Version20;
+
+    internal override bool HasBegun => _started;
 
     /// <summary>For the rest of its body. A WebSocket may say nothing for as long as it likes.</summary>
     public bool WaitsForBody => _readable.IsAwaited && !IsSocket;
@@ -235,7 +242,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     private ValueTask Wait(Signal signal) => IsAborted ? throw Aborted() : signal.Wait();
 
-    private static IOException Aborted() => new("The stream was reset.");
+    private static ClientGoneException Aborted() => new("The stream was reset.");
 
     /// <summary>The stream is over before its response: whoever waits for it learns it.</summary>
     public void Abort()

@@ -42,6 +42,31 @@ a request whose body has no room gets a 503, and so does one whose large respons
 `HttpServerOptions.MaxConnections` follows that memory too: one connection for each 512 KB, and 1024 at the least. Tell it another number if your clients are many and say little.
 One address has three quarters of them at the most. Behind a proxy, whose address is that of all your clients, set `MaxConnectionsPerAddress` to as many as it may open.
 
+## What the server tells
+
+```csharp
+var options = new HttpServerOptions
+{
+    Failed = Console.Error.WriteLine, // a handler that failed, and any other failure that is no client's doing
+    Served = (exchange, elapsed) => log.Write($"{exchange.Client} {exchange.Verb} {Encoding.ASCII.GetString(exchange.Path)} {exchange.Status} {elapsed.TotalMilliseconds} ms"),
+};
+```
+
+`Failed` is told what was thrown, by the handler of which request, and whether its response had begun; otherwise the client got a 500. A client that leaves is no failure. `Served` is told of each request
+that a handler served. Both are called where it happens, several at once: they are to be quick.
+
+Whoever listens to .NET's metrics and traces, as the libraries of OpenTelemetry do, has these by the name `Evariops.Http`. When nobody does, they cost nothing that counts.
+
+| Of the `Meter` | |
+|:--|:--|
+| `http.server.request.duration`, `http.server.active_requests` | the requests, by the names and the tags of OpenTelemetry |
+| `evariops.http.active_connections` | the connections that are served |
+| `evariops.http.refused_connections` | those closed as they came, for there were too many of `all`, or of one `address` |
+| `evariops.http.cut_connections` | those that the server cut, by reason |
+| `evariops.http.held_memory`, `evariops.http.held_memory.limit` | what clients make the server hold, and what they may (see above) |
+
+The `ActivitySource` has an activity for each request, within that of its client when it sends a `traceparent`. What a handler does goes on within it.
+
 ## TLS
 
 TLS 1.3 alone, by two profiles. Each has one algorithm for each thing, and a certificate goes with one:

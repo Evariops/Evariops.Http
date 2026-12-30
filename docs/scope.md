@@ -29,6 +29,7 @@ server slower than it was is not taken.
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
 | A bound to what all clients together make the server hold | there (see below) |
+| Metrics and traces, by what .NET has for them and the names of OpenTelemetry; failures and accesses, to whom the options name | there; how they are written is the application's |
 | Connections on io_uring, by Evariops.IO.Rings.Transport | there, and used wherever the system has it |
 | Connections on .NET's sockets, where io_uring is refused, as in a container by default | there, taken without being asked |
 
@@ -41,8 +42,6 @@ server slower than it was is not taken.
 
 ## What production needs, and is missing
 
-- **Observability**: no log, metric nor trace. `HttpServerOptions.Failed` tells of a handler that fails once its response has begun; one that fails
-  before gives a 500, and nobody knows why.
 - **Settings**: the transport, the connections, the backlog and the time to stop can be set; every other limit and delay is a constant.
 - **The end of a request**: a handler is not told that its client has left.
 - **Paths**: percent signs and dot segments are not normalized before routing.

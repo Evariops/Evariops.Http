@@ -38,8 +38,13 @@ public sealed class HttpServerOptions
     public int Backlog { get; init; } = 512;
 
     /// <summary>
-    /// Told of what ended a connection and is not its client's doing: a handler that failed once its response had begun, for one. Called on the
-    /// thread where it happened, several at once.
+    /// Told of what went wrong and is not its client's doing: a handler that failed, for one. Called on the thread where it happened, several at once.
     /// </summary>
-    public Action<Exception>? Failed { get; init; }
+    public Action<ServerFailure>? Failed { get; init; }
+
+    /// <summary>
+    /// Told of each request that a handler served, once it has its response: enough for a log of accesses. Called on the thread that served it, several at once, and quick: the connection waits for it.
+    /// Beside this, the server has metrics and traces for whoever listens to those of .NET, a <c>Meter</c> and an <c>ActivitySource</c> of the name <c>Evariops.Http</c>.
+    /// </summary>
+    public ServedHandler? Served { get; init; }
 }

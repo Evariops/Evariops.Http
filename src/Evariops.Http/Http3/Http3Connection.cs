@@ -1,3 +1,4 @@
+using System.Net;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Protocol;
@@ -46,6 +47,9 @@ internal sealed class Http3Connection
     private IQuicStream? _control;
 
     private const int OfStream = 8 * 1024; // that one costs by itself, with what QUIC has of it
+
+    /// <summary>Where its client is.</summary>
+    public IPEndPoint? Client => _watch.Client;
 
     private long _held; // of the responses, in memory of the connection
     private long _costs; // of the streams themselves, with their heads
@@ -249,6 +253,7 @@ internal sealed class Http3Connection
             catch (Exception e)
             {
                 error = e;
+                _watch.Observer.Failed(e, stream, Client);
             }
         }
         else
@@ -262,6 +267,8 @@ internal sealed class Http3Connection
         }
         finally
         {
+            if (stream.IsWatched)
+                _watch.Observer.End(stream, error);
             lock (_hold)
             {
                 _streams.Remove(id);
@@ -281,7 +288,7 @@ internal sealed class Http3Connection
         else if (stream.IsTargetTooLong)
             stream.Respond(414);
         else
-            return _router.Serve(stream);
+            return _watch.Observer.Serve(_router, stream);
         return default;
     }
 

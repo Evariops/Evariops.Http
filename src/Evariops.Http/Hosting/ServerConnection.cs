@@ -33,9 +33,6 @@ internal abstract class ServerConnection : ConnectionWatch
     {
     }
 
-    /// <summary>Where its client is, or null: it has left already.</summary>
-    public abstract IPEndPoint? Client { get; }
-
     /// <summary>The address that it counts for, once it does (<see cref="ClientCounts"/>).</summary>
     public ulong? CountsFor { get; set; }
 
@@ -67,7 +64,7 @@ internal abstract class ServerConnection : ConnectionWatch
         }
 
         if (phase == Phase.Ending ? Patience.IsStuck(++_seconds) : ++_seconds > ForItsEnd) // for a client to take the end of the last response, then to end its side
-            Abort("The client does not end its side.");
+            Cut("The client does not end its side.");
     }
 }
 

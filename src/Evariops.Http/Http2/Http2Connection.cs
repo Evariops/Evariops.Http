@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Pipelines;
+using System.Net;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Protocol;
@@ -75,6 +76,9 @@ internal sealed class Http2Connection
         _watch = watch;
         watch.WaitsFor = WaitsFor;
     }
+
+    /// <summary>Where its client is.</summary>
+    public IPEndPoint? Client => _watch.Client;
 
     private long _moved, _movedThen;     // bytes of bodies, sent and received
     private int _turns, _turnsThen;      // of frames read
@@ -672,7 +676,7 @@ internal sealed class Http2Connection
             else if (stream.IsTargetTooLong)
                 stream.Respond(414);
             else
-                served = _router.Serve(stream);
+                served = _watch.Observer.Serve(_router, stream);
         }
         catch (Exception e)
         {
@@ -715,7 +719,11 @@ internal sealed class Http2Connection
     private bool Complete(Http2Stream stream, Exception? error)
     {
         stream.IsServed = true;
+        if (error is not null)
+            _watch.Observer.Failed(error, stream, Client);
         stream.End(error);
+        if (stream.IsWatched)
+            _watch.Observer.End(stream, error);
         if (!IsDone(stream))
             return false;
         Over(stream);
@@ -1074,7 +1082,7 @@ internal sealed class Http2Connection
             _flushes++;
             _leaving = length + HeldShare.OfKernel;
             if (!Counts(0))
-                _watch.Abort("There is no memory left for what its client does not take.");
+                _watch.Cut("There is no memory left for what its client does not take.");
             _ = Follow(flushing);
         }
         else if (flushing.Result.IsCompleted)

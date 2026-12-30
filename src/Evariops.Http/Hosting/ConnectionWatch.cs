@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Net;
 
 namespace Evariops.Http.Hosting;
 
@@ -66,6 +67,22 @@ public abstract class ConnectionWatch
     /// <summary>Watches a connection that is not of one row of bytes: what serves it says how it is told that it is to end (<see cref="Ends"/>).</summary>
     private protected ConnectionWatch(CancellationToken stopping) => _stopping = stopping;
 
+    /// <summary>Where the client is, or null: it has left already, or the host does not say.</summary>
+    public virtual IPEndPoint? Client => null;
+
+    /// <summary>Who is told of what becomes of the connection and of its requests.</summary>
+    internal Observer Observer { get; set; } = Observer.None;
+
+    /// <summary>The failure that <see cref="Observer"/> was told of already: it ends the connection too.</summary>
+    internal Exception? Told { get; set; }
+
+    /// <summary>The same as <see cref="Abort"/>, that is counted.</summary>
+    internal void Cut(string reason)
+    {
+        Observer.Cut(reason);
+        Abort(reason);
+    }
+
     /// <summary>Cuts the connection, without a word to the client.</summary>
     /// <param name="reason">Why, for the logs of the host.</param>
     protected internal abstract void Abort(string reason);
@@ -130,6 +147,6 @@ public abstract class ConnectionWatch
         else if (what == For.Request && seconds > ForRequest)
             End(); // nothing is under way: it ends as it does when the server stops
         else if (_patience.IsLate(what, seconds))
-            Abort("The client is too slow.");
+            Cut("The client is too slow.");
     }
 }

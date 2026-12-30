@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Text;
 using System.IO.Pipelines;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Http.Buffers;
@@ -46,6 +47,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     // The response
     private Stage _stage;
+    private Exception? _failure; // of its handler: the connection ends with it
     private long _toWrite;       // of a response whose length was told
     private PooledBuffer? _fields, _trailers;
     private bool _unflushed;
@@ -87,8 +89,16 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         {
                             await served.ConfigureAwait(false);
                         }
-                        catch (Exception e) when (e is not RequestException && _stage == Stage.Nothing)
+                        catch (Exception e) when (e is not RequestException)
                         {
+                            _failure = e;
+                            if (_stage == Stage.Upgraded)
+                                watch.Observer.Failed(e, null, Client); // the request that began the WebSocket is forgotten
+                            else
+                                watch.Observer.Failed(e, this, Client);
+                            watch.Told = e;
+                            if (_stage != Stage.Nothing)
+                                throw; // the client sees that its response is not whole
                             _keepsAlive = false;
                             _fields?.Release(); // they were of the response that did not come
                             Respond(500);
@@ -146,7 +156,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         try
         {
-            return router.Serve(this);
+            return watch.Observer.Serve(router, this);
         }
         catch (Exception e) when (e is not RequestException)
         {
@@ -197,10 +207,18 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         trailers.Release();
     }
 
+    public override IPEndPoint? Client => watch.Client;
+
+    public override Version Version => _isOld ? HttpVersion.Version10 : HttpVersion.Version11;
+
+    internal override bool HasBegun => _stage != Stage.Nothing;
+
     private bool BodyIsLeft => _isChunked ? !_chunks.IsOver : _bodyLeft > 0;
 
     private void ReturnHead()
     {
+        if (IsWatched)
+            watch.Observer.End(this, _failure);
         Head?.Return();
         Head = null!;
         if (!_isCounted) // otherwise its response is still here: once that has left
@@ -644,26 +662,33 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
 
         if (_unflushed && !await Flush().ConfigureAwait(false))
-            throw new IOException("The client is gone.");
+            throw new ClientGoneException("The client is gone.");
         long had = _buffer.Length;
         if (!_share.TryHold(had + (_body?.Length ?? 0)))
             RequestException.Throw(503, "There is no memory left for a body that does not come whole.");
         input.AdvanceTo(_buffer.Start, _buffer.End);
         _buffer = default;
-        ValueTask<ReadResult> reading = input.ReadAsync();
         ReadResult read;
-        if (reading.IsCompleted)
+        try
         {
-            read = await reading.ConfigureAwait(false);
+            ValueTask<ReadResult> reading = input.ReadAsync();
+            if (reading.IsCompleted)
+            {
+                read = await reading.ConfigureAwait(false);
+            }
+            else
+            {
+                if (!_hasWaitedForBody)
+                    watch.BodyBegins();
+                _hasWaitedForBody = true;
+                watch.Waits(ConnectionWatch.For.Body);
+                read = await reading.ConfigureAwait(false);
+                watch.Waits(ConnectionWatch.For.Nothing); // from here on, the handler takes the time it likes
+            }
         }
-        else
+        catch (Exception e) when (ClientGoneException.IsBehind(e))
         {
-            if (!_hasWaitedForBody)
-                watch.BodyBegins();
-            _hasWaitedForBody = true;
-            watch.Waits(ConnectionWatch.For.Body);
-            read = await reading.ConfigureAwait(false);
-            watch.Waits(ConnectionWatch.For.Nothing); // from here on, the handler takes the time it likes
+            throw new ClientGoneException("The client is gone.", e);
         }
 
         _buffer = read.Buffer;
@@ -671,7 +696,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         if (read.IsCompleted && _buffer.Length <= had) // one that is cancelled, by a stop that came just before this request, reads again
         {
             _keepsAlive = false;
-            throw new IOException("The body ended before its end.");
+            throw new ClientGoneException("The body ended before its end.");
         }
     }
 
@@ -845,8 +870,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         if (!MayCopy(piece.Length))
         {
             const string Reason = "There is no memory left for what its client does not take.";
-            watch.Abort(Reason);
-            throw new IOException(Reason);
+            watch.Cut(Reason);
+            throw new ClientGoneException(Reason);
         }
 
         if (_stage == Stage.StartedInChunks)
@@ -879,7 +904,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private async ValueTask FlushOrThrow()
     {
         if (!await Flush().ConfigureAwait(false))
-            throw new IOException("The client is gone.");
+            throw new ClientGoneException("The client is gone.");
     }
 
     /// <summary>False once the client is gone.</summary>
@@ -908,11 +933,20 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         watch.Waits(ConnectionWatch.For.Room);
         if (!_share.TryHold((_body?.Length ?? 0) + copied + HeldShare.OfKernel))
-            watch.Abort("There is no memory left for what its client does not take.");
-        FlushResult flushed = await flushing.ConfigureAwait(false);
-        Uncount();
-        watch.Waits(ConnectionWatch.For.Nothing);
-        return !flushed.IsCompleted;
+            watch.Cut("There is no memory left for what its client does not take.");
+        try
+        {
+            return !(await flushing.ConfigureAwait(false)).IsCompleted;
+        }
+        catch (Exception e) when (ClientGoneException.IsBehind(e))
+        {
+            throw new ClientGoneException("The client is gone.", e);
+        }
+        finally
+        {
+            Uncount();
+            watch.Waits(ConnectionWatch.For.Nothing);
+        }
     }
 
     /// <summary>What is no request, or cannot be served: the client is told, and the connection ends.</summary>
@@ -966,6 +1000,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
         output.Advance(Put(span, at, "\r\n\r\n"u8));
         _stage = Stage.Upgraded;
+        Status = 101;
         ReturnHead(); // a connection of WebSockets lasts: it holds nothing of the request that began it
         return _link = new WebSocketLink(input, output, _buffer, watch, stream: null, window);
     }

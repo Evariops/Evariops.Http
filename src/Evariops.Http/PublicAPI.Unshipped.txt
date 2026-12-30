@@ -38,7 +38,7 @@ Evariops.Http.HttpServer.StopAsync(System.Threading.CancellationToken cancellati
 Evariops.Http.HttpServerOptions
 Evariops.Http.HttpServerOptions.Backlog.get -> int
 Evariops.Http.HttpServerOptions.Backlog.init -> void
-Evariops.Http.HttpServerOptions.Failed.get -> System.Action<System.Exception!>?
+Evariops.Http.HttpServerOptions.Failed.get -> System.Action<Evariops.Http.ServerFailure!>?
 Evariops.Http.HttpServerOptions.Failed.init -> void
 Evariops.Http.HttpServerOptions.HandlersMayBlock.get -> bool
 Evariops.Http.HttpServerOptions.HandlersMayBlock.init -> void
@@ -47,6 +47,8 @@ Evariops.Http.HttpServerOptions.MaxConnections.get -> int
 Evariops.Http.HttpServerOptions.MaxConnections.init -> void
 Evariops.Http.HttpServerOptions.MaxConnectionsPerAddress.get -> int?
 Evariops.Http.HttpServerOptions.MaxConnectionsPerAddress.init -> void
+Evariops.Http.HttpServerOptions.Served.get -> Evariops.Http.ServedHandler?
+Evariops.Http.HttpServerOptions.Served.init -> void
 Evariops.Http.HttpServerOptions.StopTimeout.get -> System.TimeSpan
 Evariops.Http.HttpServerOptions.StopTimeout.init -> void
 Evariops.Http.HttpServerOptions.Transport.get -> Evariops.Http.HttpTransport
@@ -61,6 +63,13 @@ Evariops.Http.RequestException.Status.get -> int
 Evariops.Http.Router
 Evariops.Http.Router.Map(Evariops.Http.Verb verb, string! path, Evariops.Http.Handler! handler) -> Evariops.Http.Router!
 Evariops.Http.Router.Router() -> void
+Evariops.Http.ServedHandler
+Evariops.Http.ServerFailure
+Evariops.Http.ServerFailure.Client.get -> System.Net.IPEndPoint?
+Evariops.Http.ServerFailure.Exception.get -> System.Exception!
+Evariops.Http.ServerFailure.HasBegun.get -> bool
+Evariops.Http.ServerFailure.Path.get -> string?
+Evariops.Http.ServerFailure.Verb.get -> Evariops.Http.Verb?
 Evariops.Http.Tls.TlsCertificate
 Evariops.Http.Tls.TlsCertificate.Profile.get -> Evariops.Http.Tls.TlsProfile!
 Evariops.Http.Tls.TlsCertificate.TlsCertificate(string! certificate, string! key, bool offersHttp2, Evariops.Http.Tls.TlsProfile? profile = null) -> void
@@ -85,6 +94,7 @@ Evariops.Http.WebSockets.WebSocketLink.Dispose() -> void
 Evariops.Http.WebSockets.WebSocketLink.TryRead(out Evariops.Http.WebSockets.MessageKind kind, out System.ReadOnlySpan<byte> message) -> bool
 Evariops.Http.WebSockets.WebSocketLink.WaitAsync() -> System.Threading.Tasks.ValueTask<bool>
 Evariops.Http.WebSockets.WebSocketLink.Write(Evariops.Http.WebSockets.MessageKind kind, System.ReadOnlySpan<byte> message) -> void
+abstract Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 abstract Evariops.Http.Exchange.ContentLength.get -> long?
 abstract Evariops.Http.Exchange.FlushAsync() -> System.Threading.Tasks.ValueTask
 abstract Evariops.Http.Exchange.HasStarted.get -> bool
@@ -92,8 +102,10 @@ abstract Evariops.Http.Exchange.ReadAsync() -> System.Threading.Tasks.ValueTask<
 abstract Evariops.Http.Exchange.ReadWholeAsync(int most) -> System.Threading.Tasks.ValueTask<System.Buffers.ReadOnlySequence<byte>>
 abstract Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
 abstract Evariops.Http.Exchange.Start(System.ReadOnlySpan<byte> contentType, long length) -> void
+abstract Evariops.Http.Exchange.Version.get -> System.Version!
 abstract Evariops.Http.Exchange.WriteAsync(System.Buffers.ReadOnlySequence<byte> piece) -> System.Threading.Tasks.ValueTask
 abstract Evariops.Http.Hosting.ConnectionWatch.Abort(string! reason) -> void
+override Evariops.Http.ServerFailure.ToString() -> string!
 static Evariops.Http.Files.StaticFiles.Of(string! directory) -> Evariops.Http.Handler!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, System.Collections.Generic.IReadOnlyList<Evariops.Http.Tls.TlsCertificate!>! tls) -> System.Threading.Tasks.Task!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
@@ -102,3 +114,5 @@ static Evariops.Http.Tls.TlsProfile.Web.get -> Evariops.Http.Tls.TlsProfile!
 virtual Evariops.Http.Exchange.AcceptWebSocket(bool compresses = false) -> Evariops.Http.WebSockets.WebSocketLink?
 virtual Evariops.Http.Exchange.RespondWith(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
 virtual Evariops.Http.Handler.Invoke(Evariops.Http.Exchange! exchange) -> System.Threading.Tasks.ValueTask
+virtual Evariops.Http.Hosting.ConnectionWatch.Client.get -> System.Net.IPEndPoint?
+virtual Evariops.Http.ServedHandler.Invoke(Evariops.Http.Exchange! exchange, System.TimeSpan elapsed) -> void

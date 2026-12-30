@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -312,6 +313,29 @@ public abstract class HttpServerTests
         return client;
     }
 
+    /// <summary>Those that are open, those that are refused, and those that are cut, are counted; and each request knows where its client is.</summary>
+    [Fact]
+    public async Task Connections_are_counted_and_their_clients_known()
+    {
+        long open = 0, refused = 0;
+        string port = "";
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = static (instrument, listener) =>
+        {
+            if (instrument is { Meter.Name: "Evariops.Http", Name: "evariops.http.refused_connections" })
+                listener.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, count, tags, _) => _ = tags[0] is { Key: "reason", Value: "address" } ? Interlocked.Add(ref refused, count) : Interlocked.Add(ref open, count));
+        listener.Start();
+        await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, MaxConnections = 10, MaxConnectionsPerAddress = 1, Served = (exchange, _) => port = exchange.Client!.ToString() });
+        using Socket first = await ConnectAsync(server, Hello);
+        Assert.EndsWith("hello", await ReadOnceAsync(first));
+        Assert.Equal(first.LocalEndPoint!.ToString(), port);
+        using Socket second = await ConnectAsync(server);
+        await IsRefusedAsync(second);
+        await UntilAsync(() => Interlocked.Read(ref refused) >= 1);
+    }
+
     /// <summary>What is written to a client that does not read waits in few places: the kernel would take some megabytes of it, for each.</summary>
     [Fact]
     public async Task Little_is_written_to_a_client_that_does_not_read()
@@ -347,7 +371,7 @@ public abstract class HttpServerTests
     [Fact]
     public async Task A_client_that_resets_its_connection_is_no_failure()
     {
-        var failures = new List<Exception>();
+        var failures = new List<ServerFailure>();
         await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Failed = e => { lock (failures) failures.Add(e); } });
         foreach (string sent in new[] { "", "GET /hel", Hello, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\nabc" })
         {
@@ -363,10 +387,12 @@ public abstract class HttpServerTests
     [Fact]
     public async Task A_handler_that_fails_once_its_response_began_is_told_and_the_response_has_no_end()
     {
-        var failure = new TaskCompletionSource<Exception>();
+        var failure = new TaskCompletionSource<ServerFailure>();
         await using HttpServer server = Started(s_router, new HttpServerOptions { Transport = _transport, Failed = failure.SetResult });
         using Socket client = await ConnectAsync(server, "GET /fails HTTP/1.1\r\nHost: a\r\n\r\n");
-        Assert.IsType<NotSupportedException>(await failure.Task.WaitAsync(s_guard, Cancelled));
+        ServerFailure told = await failure.Task.WaitAsync(s_guard, Cancelled);
+        Assert.IsType<NotSupportedException>(told.Exception);
+        Assert.Equal(("/fails", true, client.LocalEndPoint), (told.Path, told.HasBegun, told.Client));
         string answer = Encoding.Latin1.GetString(await ReadToEndAsync(client));
         Assert.EndsWith("5\r\nbegun\r\n", answer); // and not the last chunk, of no byte
     }

@@ -6,7 +6,7 @@ namespace Evariops.Http;
 /// </summary>
 public sealed class Router
 {
-    private sealed record Route(byte[] Path, Verb Verb, Handler Handler);
+    private sealed record Route(byte[] Path, Verb Verb, Handler Handler, string Name);
 
     private readonly Route[][] _places = [.. Enumerable.Repeat<Route[]>([], 64)];
 
@@ -19,7 +19,7 @@ public sealed class Router
     {
         byte[] bytes = System.Text.Encoding.ASCII.GetBytes(path);
         int place = PlaceOf(FirstSegment(bytes));
-        _places[place] = [.. _places[place], new Route(bytes, verb, handler)];
+        _places[place] = [.. _places[place], new Route(bytes, verb, handler, path)];
         return this;
     }
 
@@ -44,6 +44,8 @@ public sealed class Router
             if (route.Verb != exchange.Verb && !(exchange.Verb == Verb.Head && route.Verb == Verb.Get))
                 continue;
             exchange.RestAt = known.Length;
+            if (exchange.IsWatched)
+                exchange.Route = route.Name;
             return route.Handler(exchange);
         }
 

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Net;
 using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
@@ -74,6 +75,12 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         _pending = null;
         _reads = _writes = default;
     }
+
+    public override IPEndPoint? Client => connection.Client;
+
+    public override Version Version => HttpVersion.Version30;
+
+    internal override bool HasBegun => _started;
 
     /// <summary>Once a second, by the connection's timer: a client that is waited for too long loses this request, and no other.</summary>
     public void Look()
@@ -676,7 +683,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         _quic = null!;
     }
 
-    private static IOException Aborted() => new("The stream was reset.");
+    private static ClientGoneException Aborted() => new("The stream was reset.");
 
     /// <summary>The stream is over, before its response: whoever waits for it learns it.</summary>
     public void Reset(Http3Error error)

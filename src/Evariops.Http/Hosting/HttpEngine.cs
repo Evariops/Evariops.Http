@@ -50,7 +50,7 @@ public static class HttpEngine
     {
         using var late = new CancellationTokenSource(s_forHandshake);
         TlsPipe? tls;
-        await using (late.Token.UnsafeRegister(static w => ((ConnectionWatch)w!).Abort("The TLS handshake took too long."), watch))
+        await using (late.Token.UnsafeRegister(static w => ((ConnectionWatch)w!).Cut("The TLS handshake took too long."), watch))
         {
             try
             {

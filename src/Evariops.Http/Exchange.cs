@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Text;
+using System.Net;
 using Evariops.Http.Compression;
 using Evariops.Http.Protocol;
 using Evariops.Http.WebSockets;
@@ -15,6 +16,21 @@ public abstract class Exchange
     private protected Exchange()
     {
     }
+
+    // For who watches over the server (Observer)
+    internal bool IsWatched, IsActive;
+    internal long BeganAt;
+    internal string? Route;
+    internal System.Diagnostics.Activity? Activity;
+
+    /// <summary>Where the client is, or null: it has left already, or the host does not say.</summary>
+    public abstract IPEndPoint? Client { get; }
+
+    /// <summary>The version of HTTP that it speaks (<see cref="HttpVersion"/>).</summary>
+    public abstract Version Version { get; }
+
+    /// <summary>Whether the response has begun.</summary>
+    internal abstract bool HasBegun { get; }
 
     /// <summary>The method of the request.</summary>
     public Verb Verb { get; private protected set; }

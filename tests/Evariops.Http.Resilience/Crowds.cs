@@ -22,7 +22,7 @@ public abstract class Crowds : IAsyncLifetime
     private static readonly byte[] s_large = new byte[300_000];
 
     private readonly TestIdentity _identity = new();
-    private readonly ConcurrentQueue<Exception> _failures = new();
+    private readonly ConcurrentQueue<ServerFailure> _failures = new();
     private readonly HttpServer _server;
     private readonly long _held = HeldBytes.Now;
     private volatile TaskCompletionSource _all = new();
@@ -109,7 +109,7 @@ public abstract class Crowds : IAsyncLifetime
             await Task.Delay(10, Cancelled);
         Assert.Equal(0, _server.ConnectionCount);
         Assert.Equal(_held, HeldBytes.Now); // nothing of them is counted any more
-        Assert.True(_failures.IsEmpty, _failures.TryPeek(out Exception? first) ? first.ToString() : "");
+        Assert.True(_failures.IsEmpty, _failures.TryPeek(out ServerFailure? first) ? first.ToString() : "");
         await IsServedAsync();
     }
 
@@ -387,7 +387,7 @@ public abstract class Crowds : IAsyncLifetime
         await crowd.WaitAsync(s_guard, Cancelled);
         Assert.Equal(100, none);
         Assert.Equal(0, _server.ConnectionCount);
-        Assert.True(_failures.IsEmpty, _failures.TryPeek(out Exception? first) ? first.ToString() : "");
+        Assert.True(_failures.IsEmpty, _failures.TryPeek(out ServerFailure? first) ? first.ToString() : "");
     }
 
     /// <summary>Three thousand large responses that nobody takes.</summary>
