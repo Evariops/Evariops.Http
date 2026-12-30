@@ -1,10 +1,13 @@
 using System.Buffers;
 using System.Buffers.Text;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Http.Compression;
 using Evariops.Http.Protocol;
+using Evariops.Http.Routing;
 using Evariops.Http.WebSockets;
 using Evariops.IO.Rings.Transport;
 
@@ -23,7 +26,6 @@ public abstract class Exchange
     // For who watches over the server (Observer)
     internal bool IsWatched, IsActive;
     internal long BeganAt;
-    internal string? Route;
     internal System.Diagnostics.Activity? Activity;
 
     /// <summary>The connection that the request came by.</summary>
@@ -116,10 +118,50 @@ public abstract class Exchange
         _authorityLength = length;
     }
 
-    /// <summary>What the route left of the path to its handler.</summary>
+    /// <summary>What a route that ends with <c>{*path}</c> left of the path to its handler, as it is in <see cref="Path"/>: an escaped slash is still escaped. Nothing, for another route.</summary>
     public ReadOnlySpan<byte> Rest => Path[RestAt..];
 
     internal int RestAt;
+
+    /// <summary>What serves the request, once it was found: if it has parameters, or if somebody watches over the server.</summary>
+    internal Route? Route;
+
+    internal RouteValues Values;
+
+    /// <summary>A parameter of the route: of <c>/users/{id}</c>, <c>id</c>.</summary>
+    /// <param name="name">Its name.</param>
+    /// <param name="value">
+    /// What the path has there, in UTF-8 and without escapes, which is never nothing but for <c>{*path}</c>. It may be anything, a slash that was escaped included: it is no name of a file until it was looked at.
+    /// </param>
+    /// <returns>False when the route has no such parameter.</returns>
+    public bool TryGetParameter(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        value = default;
+        if (Route is not { } route)
+            return false;
+        for (int i = 0; i < route.Parameters.Length; i++)
+        {
+            if (!name.SequenceEqual(route.Parameters[i]))
+                continue;
+            value = Path.Slice((int)(Values[i] >> 16), (int)(Values[i] & 0xffff));
+            if (_path != _target && value.Contains((byte)'%')) // one that has escapes was put in its normal form
+                value = Unescape(value);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>A parameter of the route that is a number, a date, a <see cref="Guid"/> or the like.</summary>
+    /// <typeparam name="T">What it is, written as it is in no language.</typeparam>
+    /// <param name="name">Its name.</param>
+    /// <param name="value">Its value.</param>
+    /// <returns>False when it is not that, or the route has no such parameter.</returns>
+    public bool TryGetParameter<T>(ReadOnlySpan<byte> name, [MaybeNullWhen(false)] out T value) where T : IUtf8SpanParsable<T>
+    {
+        value = default;
+        return TryGetParameter(name, out ReadOnlySpan<byte> text) && T.TryParse(text, CultureInfo.InvariantCulture, out value);
+    }
 
     /// <summary>Whether an escape of the path is not whole: it is as it was sent, and is that of nothing.</summary>
     internal bool HasWrongPath { get; private set; }
@@ -388,6 +430,7 @@ public abstract class Exchange
     {
         Status = 200;
         RestAt = 0;
+        Route = null;
         _authorityLength = 0;
     }
 }

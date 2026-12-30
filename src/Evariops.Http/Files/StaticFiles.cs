@@ -15,7 +15,7 @@ public static class StaticFiles
 {
     private const int MostName = 512;
 
-    /// <summary>Serves the files below a directory, for a route that ends with a slash.</summary>
+    /// <summary>Serves the files below a directory, for a route that ends with <c>{*path}</c>. <see cref="Routes.MapFiles"/> makes that route too.</summary>
     /// <param name="directory">The directory: nothing outside of it is served, but what a link in it names.</param>
     /// <param name="cache">What keeps their contents, which may have those of other directories too. Without one, they get one of their own, of 64 MiB.</param>
     public static Handler Of(string directory, FileCache? cache = null)

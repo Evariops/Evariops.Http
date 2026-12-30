@@ -99,7 +99,7 @@ public sealed class FilesOfDisksTests : IDisposable
         Make(Path.Combine(directory, "a.br"), compressed);
         await Task.Delay(150, Cancelled); // left alone for long enough to be kept
         var cache = new FileCache();
-        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/", StaticFiles.Of(directory, cache)), by);
+        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(directory, cache)), by);
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {
             cache.Clear();
@@ -125,7 +125,7 @@ public sealed class FilesOfDisksTests : IDisposable
         byte[] content = Bytes(3_012_345);
         Make(Path.Combine(_onDisk, "a"), content);
         using var identity = new TestIdentity(TlsProfile.Web);
-        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/", StaticFiles.Of(_onDisk)), by, identity.ToCertificate());
+        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk)), by, identity.ToCertificate());
         using var handler = new SocketsHttpHandler();
         handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
         using var client = new HttpClient(handler);
@@ -167,7 +167,7 @@ public sealed class FilesOfDisksTests : IDisposable
         byte[] large = Bytes(2_000_000), small = Bytes(1000);
         Make(Path.Combine(_onDisk, "large"), large);
         Make(Path.Combine(_onDisk, "small"), small);
-        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/", StaticFiles.Of(_onDisk)), by);
+        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk)), by);
         Forget(Path.Combine(_onDisk, "large"));
         using var client = new Socket(SocketType.Stream, ProtocolType.Tcp);
         await client.ConnectAsync(server.Addresses[0], Cancelled);
@@ -198,7 +198,7 @@ public sealed class FilesOfDisksTests : IDisposable
         Make(Path.Combine(_onDisk, "a"), content);
         await Task.Delay(150, Cancelled);
         var cache = new FileCache();
-        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/", StaticFiles.Of(_onDisk, cache)), by);
+        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk, cache)), by);
         Forget(Path.Combine(_onDisk, "a"));
         await Task.WhenAll(Enumerable.Range(0, 60).Select(async n => Same(content, await GetAsync(server, "/files/a", n % 2 == 0 ? HttpVersion.Version11 : HttpVersion.Version20))));
         Assert.Equal((1, 1, 59), (cache.Count, cache.Misses, cache.Hits));
@@ -214,7 +214,7 @@ public sealed class FilesOfDisksTests : IDisposable
         string path = Path.Combine(_onDisk, "a");
         Make(path, Bytes(Size));
         Make(Path.Combine(_onDisk, "small"), Bytes(10));
-        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/", StaticFiles.Of(_onDisk)), by);
+        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk)), by);
         using var client = new Socket(SocketType.Stream, ProtocolType.Tcp);
         await client.ConnectAsync(server.Addresses[0], Cancelled);
         await client.SendAsync("GET /files/a HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray(), Cancelled);

@@ -49,14 +49,20 @@ whatever you tell it. The [whole sample](samples/WebServer/Program.cs) is about 
 
 ## A few more things it does
 
-**Files, parameters and JSON.** A route that ends with a slash takes everything below it, and `exchange.Rest` is what follows. For JSON, bring the serializer
-you like:
+**Files, parameters and JSON.** Routes have `{parameters}`, and `{*path}` takes everything that is left. You can add them in any order, the most precise one wins. For
+JSON, bring the serializer you like:
 
 ```csharp
 using System.Text.Json;
 
 app.MapFiles("/files", "/srv/www");
-app.MapGet("/hello/", exchange => exchange.Text([.. "Hello, "u8, .. exchange.Rest, .. "!"u8]));
+app.MapGet("/users/{id}", exchange =>
+{
+    if (exchange.TryGetParameter("id"u8, out int id))
+        exchange.Text($"This is user {id}");
+    else
+        exchange.Respond(400);
+});
 app.MapGet("/time", exchange => exchange.RespondCompressed("application/json"u8, JsonSerializer.SerializeToUtf8Bytes(DateTimeOffset.UtcNow)));
 ```
 

@@ -88,7 +88,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls)
         if (s_duration.Enabled)
         {
             var tags = new TagList { MethodOf(exchange), _scheme, { "http.response.status_code", exchange.Status }, { "network.protocol.version", VersionOf(exchange) } };
-            if (exchange.Route is { } route)
+            if (exchange.Route?.Name is { } route)
                 tags.Add("http.route", route);
             if (failure is not null)
                 tags.Add("error.type", failure);
@@ -99,7 +99,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls)
         {
             exchange.Activity = null;
             activity.SetTag("http.response.status_code", exchange.Status);
-            if (exchange.Route is { } route)
+            if (exchange.Route?.Name is { } route)
             {
                 activity.SetTag("http.route", route);
                 activity.DisplayName = $"{activity.OperationName} {route}";

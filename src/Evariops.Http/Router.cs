@@ -1,34 +1,36 @@
-using Evariops.Http.Protocol;
+using System.Text;
+using Evariops.Http.Routing;
 
 namespace Evariops.Http;
 
 /// <summary>
-/// Routes by the first segment of the path. One that ends with a slash serves whatever follows (<see cref="Exchange.Rest"/>), any other one the
-/// path itself. When several serve a path, the first that was added does. However a client writes a path, it is the same one here (<see cref="Exchange.Path"/>).
+/// Finds what serves a request, by its path and its method. Of the routes that serve a path, the most precise does, in whatever order they were added: <c>/users/me</c> goes before <c>/users/{id}</c>, and that one
+/// before <c>/users/{*path}</c>. However a client writes a path, it is the same one here (<see cref="Exchange.Path"/>).
 /// </summary>
 public sealed class Router : IRoutes
 {
-    private sealed record Route(byte[] Path, Verb Verb, Handler Handler, string Name);
-
-    private readonly Route[][] _places = [.. Enumerable.Repeat<Route[]>([], 64)];
+    private readonly NameTable<RouteMethods> _names = new(); // the paths without parameters, whole
+    private RouteTree? _patterns; // the others
 
     /// <inheritdoc/>
     void IRoutes.Add(Verb verb, string path, Handler handler)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(handler);
-        byte[] bytes = path == "*" ? [(byte)'*'] : UriText.PathOf(path) ?? throw new ArgumentException($"'{path}' is no path.", nameof(path));
-        int place = PlaceOf(FirstSegment(bytes));
-        _places[place] = [.. _places[place], new Route(bytes, verb, handler, path)];
-    }
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((int)verb, (int)Verb.Trace, nameof(verb));
+        RoutePath parsed = RoutePath.Parse(path);
+        var route = new Route(path, parsed.Parameters, handler);
+        if (parsed.Name is not { } name)
+        {
+            (_patterns ??= new RouteTree()).Add(parsed, verb, route);
+            return;
+        }
 
-    private static ReadOnlySpan<byte> FirstSegment(ReadOnlySpan<byte> path)
-    {
-        int end = path.Length > 1 ? path[1..].IndexOf((byte)'/') : -1;
-        return end < 0 ? path : path[..(end + 1)];
+        RouteMethods? methods = _names.Find(name);
+        if (methods is null)
+            _names.Add(name, methods = new RouteMethods());
+        methods.Add(verb, route);
     }
-
-    private static int PlaceOf(ReadOnlySpan<byte> segment) => (segment.Length * 7 + segment[^1] * 3 + segment[segment.Length / 2]) & 63;
 
     internal ValueTask Serve(Exchange exchange)
     {
@@ -39,58 +41,49 @@ public sealed class Router : IRoutes
         }
 
         ReadOnlySpan<byte> path = exchange.Path;
-        bool isPathKnown = false;
-        foreach (Route route in _places[PlaceOf(FirstSegment(path))])
+        if (_names.Find(path)?.Of(exchange.Verb) is { } route)
         {
-            ReadOnlySpan<byte> known = route.Path;
-            if (known[^1] == '/' && known.Length > 1 ? !path.StartsWith(known) : !path.SequenceEqual(known))
-                continue;
-            isPathKnown = true;
-            if (route.Verb != exchange.Verb && !(exchange.Verb == Verb.Head && route.Verb == Verb.Get))
-                continue;
-            exchange.RestAt = known.Length;
+            exchange.RestAt = path.Length;
             if (exchange.IsWatched)
-                exchange.Route = route.Name;
+                exchange.Route = route;
             return route.Handler(exchange);
         }
 
-        if (exchange.Verb == Verb.Other)
-            exchange.Respond(501); // known neither here nor anywhere in this server
-        else if (isPathKnown)
-            RefuseVerb(exchange, path);
-        else if (exchange.Verb == Verb.Options && path.SequenceEqual("*"u8))
-            exchange.Respond(204); // of the server as a whole, which answers
-        else
-            exchange.Respond(404);
+        if (path is [(byte)'/', ..] && _patterns?.Find(exchange, path, 0, 0) is { } found)
+        {
+            exchange.Route = found;
+            return found.Handler(exchange);
+        }
+
+        Refuse(exchange, path);
         return default;
     }
 
-    /// <summary>The path is known, and not by this method: the client is told those it has (RFC 9110, 15.5.6).</summary>
-    private void RefuseVerb(Exchange exchange, ReadOnlySpan<byte> path)
+    private void Refuse(Exchange exchange, ReadOnlySpan<byte> path)
     {
-        var allowed = new List<Verb>();
-        foreach (Route route in _places[PlaceOf(FirstSegment(path))])
+        exchange.RestAt = 0;
+        if (exchange.Verb == Verb.Other)
         {
-            if (!IsOf(route, path))
-                continue;
-            Add(route.Verb);
-            if (route.Verb == Verb.Get)
-                Add(Verb.Head);
+            exchange.Respond(501); // known neither here nor anywhere in this server
+            return;
         }
 
-        exchange.AddHeader("allow"u8, System.Text.Encoding.ASCII.GetBytes(string.Join(", ", allowed.Select(static v => v.ToString().ToUpperInvariant()))));
-        exchange.Respond(405);
-
-        void Add(Verb verb)
+        uint allowed = _names.Find(path)?.Verbs ?? 0;
+        if (path is [(byte)'/', ..])
+            allowed |= _patterns?.VerbsOf(path) ?? 0;
+        if (allowed != 0)
         {
-            if (!allowed.Contains(verb))
-                allowed.Add(verb);
+            // The path is known, and not by this method: the client is told those it has (RFC 9110, 15.5.6)
+            exchange.AddHeader("allow"u8, Encoding.ASCII.GetBytes(string.Join(", ", Enum.GetValues<Verb>().Where(v => (allowed & 1u << (int)v) != 0).Select(static v => v.ToString().ToUpperInvariant()))));
+            exchange.Respond(405);
         }
-    }
-
-    private static bool IsOf(Route route, ReadOnlySpan<byte> path)
-    {
-        ReadOnlySpan<byte> known = route.Path;
-        return known[^1] == '/' && known.Length > 1 ? path.StartsWith(known) : path.SequenceEqual(known);
+        else if (exchange.Verb == Verb.Options && path.SequenceEqual("*"u8))
+        {
+            exchange.Respond(204); // of the server as a whole, which answers
+        }
+        else
+        {
+            exchange.Respond(404);
+        }
     }
 }

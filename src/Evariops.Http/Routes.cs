@@ -12,10 +12,10 @@ public static class Routes
     /// <typeparam name="T">What it is added to.</typeparam>
     /// <param name="routes">A server, or a router.</param>
     /// <param name="verb">The method it serves. One of GET serves HEAD too.</param>
-    /// <param name="path">The path it serves, or what the path starts with when this ends with a slash (<see cref="IRoutes.Add"/>).</param>
+    /// <param name="path">The path it serves, and its parameters: <c>/users/{id}</c>, <c>/files/{*path}</c> (<see cref="IRoutes.Add"/>).</param>
     /// <param name="handler">What serves it.</param>
     /// <returns>What it was added to.</returns>
-    /// <exception cref="ArgumentException">It is no path: it does not begin with a slash, it has a query, or an escape that is not whole.</exception>
+    /// <exception cref="ArgumentException">It is no path: it does not begin with a slash, it has a query, an escape that is not whole, or braces that are no parameter. Or the method has it already.</exception>
     public static T Map<T>(this T routes, Verb verb, string path, Handler handler) where T : IRoutes
     {
         ArgumentNullException.ThrowIfNull(routes);
@@ -88,6 +88,31 @@ public static class Routes
     public static T MapFiles<T>(this T routes, string path, string directory, FileCache? cache = null) where T : IRoutes
     {
         ArgumentNullException.ThrowIfNull(path);
-        return routes.Map(Verb.Get, path.EndsWith('/') ? path : path + "/", StaticFiles.Of(directory, cache));
+        return routes.Map(Verb.Get, path.TrimEnd('/') + "/{*path}", StaticFiles.Of(directory, cache));
+    }
+
+    /// <summary>Gives routes that share the beginning of their paths: those of <c>MapGroup("/api")</c> are below <c>/api</c>, and <c>/</c> is that path itself.</summary>
+    /// <param name="routes">A server, a router, or another group.</param>
+    /// <param name="path">What their paths begin with. It may have parameters: <c>/users/{id}</c>.</param>
+    /// <returns>Where to add them.</returns>
+    /// <exception cref="ArgumentException">It does not begin with a slash.</exception>
+    public static IRoutes MapGroup(this IRoutes routes, string path)
+    {
+        ArgumentNullException.ThrowIfNull(routes);
+        ArgumentNullException.ThrowIfNull(path);
+        if (!path.StartsWith('/'))
+            throw new ArgumentException($"'{path}' is no path: it begins with a slash.", nameof(path));
+        return new Group(routes, path.TrimEnd('/'));
+    }
+
+    private sealed class Group(IRoutes routes, string beginning) : IRoutes
+    {
+        public void Add(Verb verb, string path, Handler handler)
+        {
+            ArgumentNullException.ThrowIfNull(path);
+            if (path.Length > 0 && !path.StartsWith('/'))
+                throw new ArgumentException($"'{path}' is no path: it begins with a slash.", nameof(path));
+            routes.Add(verb, path is "" or "/" && beginning.Length > 0 ? beginning : beginning + path, handler);
+        }
     }
 }

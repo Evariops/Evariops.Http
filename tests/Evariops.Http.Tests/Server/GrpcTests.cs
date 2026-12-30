@@ -24,7 +24,7 @@ public abstract class GrpcTests : IAsyncDisposable
     {
         Assert.SkipUnless(transport != HttpTransport.Rings || RingTransport.IsAvailable(), "io_uring is not available here.");
         _server = new HttpServer(new Router()
-            .Map(Verb.Post, "/test.Echo/", static exchange => Encoding.ASCII.GetString(exchange.Rest) switch
+            .Map(Verb.Post, "/test.Echo/{*rest}", static exchange => Encoding.ASCII.GetString(exchange.Rest) switch
             {
                 "Fail" => Fail(exchange),
                 _ => Echo(exchange),

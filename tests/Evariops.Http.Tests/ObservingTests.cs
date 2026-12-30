@@ -35,7 +35,7 @@ public sealed class ObservingTests
                 exchange.Respond("text/plain"u8, "hello"u8);
                 return default;
             })
-            .Map(Verb.Get, _root + "/later/", async exchange =>
+            .Map(Verb.Get, _root + "/later/{*rest}", async exchange =>
             {
                 await Task.Yield();
                 _within = Activity.Current;
@@ -196,7 +196,7 @@ public sealed class ObservingTests
 
     [Theory]
     [InlineData(1, "/hello", 200, "/hello", null)]
-    [InlineData(2, "/later/some/thing", 202, "/later/", null)]
+    [InlineData(2, "/later/some/thing", 202, "/later/{*rest}", null)]
     [InlineData(3, "/hello", 200, "/hello", null)]
     [InlineData(1, "/none", 404, null, null)]
     [InlineData(1, "/fails", 500, "/fails", "System.IO.InvalidDataException")]
@@ -244,7 +244,7 @@ public sealed class ObservingTests
         await AskAsync(version, "/later/x", parent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
         Activity mine = Assert.Single(traced, a => (string?)a.GetTagItem("url.path") == _root + "/later/x");
         Assert.Equal(("0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331", ActivityKind.Server), (mine.TraceId.ToString(), mine.ParentSpanId.ToString(), mine.Kind));
-        Assert.Equal(($"GET {_root}/later/", (object?)202, (object?)(_root + "/later/")), (mine.DisplayName, mine.GetTagItem("http.response.status_code"), mine.GetTagItem("http.route")));
+        Assert.Equal(($"GET {_root}/later/{{*rest}}", (object?)202, (object?)(_root + "/later/{*rest}")), (mine.DisplayName, mine.GetTagItem("http.response.status_code"), mine.GetTagItem("http.route")));
         Assert.Same(mine, _within);
         Assert.Null(Activity.Current);
     }

@@ -75,7 +75,7 @@ public sealed class HeldMemory
         try
         {
             await File.WriteAllBytesAsync(Path.Combine(directory.FullName, "large"), new byte[4 * Megabyte], TestContext.Current.CancellationToken);
-            Router router = new Router().Map(Verb.Get, "/files/", StaticFiles.Of(directory.FullName));
+            Router router = new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(directory.FullName));
             long held = await HeldByAsync(async () =>
             {
                 var all = new List<EngineConnection>();

@@ -16,8 +16,8 @@ public sealed class Paths
     }
 
     private static readonly Router s_router = new Router()
-        .Map(Verb.Get, "/", Tell).Map(Verb.Get, "/a", Tell).Map(Verb.Get, "/a/", Tell).Map(Verb.Get, "/a/g/", Tell).Map(Verb.Get, "/été/", Tell)
-        .Map(Verb.Get, "/a b", Tell).Map(Verb.Get, "/%3a%62", Tell).Map(Verb.Get, "/.well-known/", Tell);
+        .Map(Verb.Get, "/", Tell).Map(Verb.Get, "/a", Tell).Map(Verb.Get, "/a/{*rest}", Tell).Map(Verb.Get, "/a/g/{*rest}", Tell).Map(Verb.Get, "/été/{*rest}", Tell)
+        .Map(Verb.Get, "/a b", Tell).Map(Verb.Get, "/%3a%62", Tell).Map(Verb.Get, "/.well-known/{*rest}", Tell);
 
     public enum Version
     {
@@ -75,7 +75,7 @@ public sealed class Paths
             ("/a/..", "/", ""),
             ("/..", "/", ""),
             ("/.", "/", ""),
-            ("/a/g/../../a/g/x", "/a/g/x", "g/x"),
+            ("/a/g/../../a/g/x", "/a/g/x", "x"),
             ("/a/b//../c", "/a/b/c", "b/c"),
             // which are no such segments
             ("/a/...", "/a/...", "..."),

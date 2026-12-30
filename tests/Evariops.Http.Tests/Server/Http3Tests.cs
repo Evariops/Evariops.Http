@@ -74,7 +74,7 @@ public abstract class Http3Tests : IAsyncDisposable
                 exchange.Respond("text/plain"u8, "no thanks"u8);
                 return default;
             })
-            .Map(Verb.Post, "/test.Echo/", Echo)
+            .Map(Verb.Post, "/test.Echo/{*rest}", Echo)
             .Map(Verb.Get, "/ws", static async exchange =>
             {
                 using WebSocketLink? socket = exchange.AcceptWebSocket();

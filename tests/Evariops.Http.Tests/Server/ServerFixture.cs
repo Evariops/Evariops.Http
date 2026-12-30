@@ -61,7 +61,7 @@ public abstract class ServerFixture(HttpTransport transport) : IAsyncLifetime
                 exchange.Respond("text/plain"u8, "hello"u8);
                 return default;
             })
-            .Map(Verb.Get, "/files/", StaticFiles.Of(files))
+            .Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(files))
             .Map(Verb.Get, "/ws", Echo);
 
         var any = new IPEndPoint(IPAddress.Loopback, 0);

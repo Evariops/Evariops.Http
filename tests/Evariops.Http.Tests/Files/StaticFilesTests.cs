@@ -18,12 +18,12 @@ public sealed class StaticFilesTests : IDisposable
         foreach (string name in (string[])["page", "a b", "é", "100%", ".hidden", "private/secret"])
             File.WriteAllText(Path.Combine(files, name), name);
         _router = new Router()
-            .Map(Verb.Get, "/files/private/", static exchange =>
+            .Map(Verb.Get, "/files/private/{*rest}", static exchange =>
             {
                 exchange.Respond(403);
                 return default;
             })
-            .Map(Verb.Get, "/files/", StaticFiles.Of(files));
+            .Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(files));
     }
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
@@ -66,7 +66,7 @@ public sealed class StaticFilesTests : IDisposable
     public async Task What_names_no_file_is_not_found(string path) => Assert.Equal(404, await StatusOfAsync(path));
 
     private static Task<string> AnswerAsync(Handler files, string path, string fields = "") =>
-        EngineConnection.AnswerAsync(new Router().Map(Verb.Get, "/f/", files), $"GET /f/{path} HTTP/1.1\r\nHost: a\r\n{fields}\r\n");
+        EngineConnection.AnswerAsync(new Router().Map(Verb.Get, "/f/{*rest}", files), $"GET /f/{path} HTTP/1.1\r\nHost: a\r\n{fields}\r\n");
 
     [Fact]
     public async Task Directories_may_share_a_cache_that_was_filled_before()

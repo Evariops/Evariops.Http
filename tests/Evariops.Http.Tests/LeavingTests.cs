@@ -26,7 +26,7 @@ public sealed class LeavingTests
         _observer = new Observer(new HttpServerOptions { Served = (exchange, _) => _served.Enqueue(Encoding.ASCII.GetString(exchange.Rest)), Failed = _failed.Enqueue }, isTls: false);
         _router = new Router()
             // Waits for something that never comes, for as long as its client does
-            .Map(Verb.Get, "/waits/", async exchange =>
+            .Map(Verb.Get, "/waits/{*rest}", async exchange =>
             {
                 string name = Encoding.ASCII.GetString(exchange.Rest);
                 try
@@ -40,32 +40,32 @@ public sealed class LeavingTests
                     _stopped.Enqueue(name);
                 }
             })
-            .Map(Verb.Post, "/waits/", async exchange =>
+            .Map(Verb.Post, "/waits/{*rest}", async exchange =>
             {
                 Begun("post").SetResult(exchange.ClientLeft);
                 await Task.Delay(Timeout.Infinite, exchange.ClientLeft);
             })
             // Asks once it has something to tell, and tells it
-            .Map(Verb.Get, "/asks-later/", async exchange =>
+            .Map(Verb.Get, "/asks-later/{*rest}", async exchange =>
             {
                 Begun("later").SetResult(default);
                 await _goesOn.Task;
                 _stopped.Enqueue(exchange.ClientLeft.IsCancellationRequested.ToString());
                 exchange.Respond("text/plain"u8, "done"u8);
             })
-            .Map(Verb.Get, "/quick/", exchange =>
+            .Map(Verb.Get, "/quick/{*rest}", exchange =>
             {
                 Begun(Encoding.ASCII.GetString(exchange.Rest)).SetResult(exchange.ClientLeft);
                 exchange.Respond("text/plain"u8, "quick"u8);
                 return default;
             })
-            .Map(Verb.Get, "/times-out/", static async exchange =>
+            .Map(Verb.Get, "/times-out/{*rest}", static async exchange =>
             {
                 CancellationToken left = exchange.ClientLeft;
                 await Task.Yield();
                 throw new OperationCanceledException($"It took too long, and the client is there: {!left.IsCancellationRequested}.");
             })
-            .Map(Verb.Get, "/ws/", async exchange =>
+            .Map(Verb.Get, "/ws/{*rest}", async exchange =>
             {
                 using WebSocketLink socket = exchange.AcceptWebSocket()!;
                 Begun("ws").SetResult(exchange.ClientLeft);

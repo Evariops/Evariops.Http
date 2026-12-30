@@ -23,6 +23,25 @@ await app.RunAsync("http://*:8080");
 
 Everything else is internal: `Http1`, `Http2`, `Http3`, `Compression`, `Protocol` (what the versions of HTTP share) and `Buffers`.
 
+## Routes
+
+```csharp
+app.MapGet("/users/me", exchange => exchange.Text("you"u8));
+app.MapGet("/users/{id}", exchange => ...);          // exchange.TryGetParameter("id"u8, out int id)
+app.MapPost("/users/{id}/posts", async exchange => ...);
+app.MapGet("/pages/{*path}", exchange => ...);       // all that is left of the path, slashes included, or nothing: exchange.Rest
+
+IRoutes api = app.MapGroup("/api/v1");
+api.MapGet("/", exchange => ...);                    // /api/v1
+api.MapGet("/time", exchange => ...);                // /api/v1/time
+```
+
+Of the routes that serve a path, the most precise does, in whatever order they were added: a name goes before a parameter, and that before the rest, from the first segment on. If it does not have the method, the
+next one may. Two routes of the same paths and the same method are refused as they are added.
+
+A path is what it is written: `/users/` is not `/users`. A parameter has a segment for itself, and may be anything: what it has to be is for its handler to say. It comes without its escapes, and a slash may
+have been one of them. So it is no name of a file until somebody has looked at it; `MapFiles` does.
+
 ## Where it listens
 
 ```csharp
