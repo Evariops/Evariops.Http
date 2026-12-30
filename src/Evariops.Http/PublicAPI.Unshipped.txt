@@ -21,6 +21,19 @@ Evariops.Http.Exchange.TryGetHeader(System.ReadOnlySpan<byte> name, out System.R
 Evariops.Http.Exchange.TryGetQuery(System.ReadOnlySpan<byte> name, out long value) -> bool
 Evariops.Http.Exchange.TryGetTrailer(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
 Evariops.Http.Exchange.Verb.get -> Evariops.Http.Verb
+Evariops.Http.Files.FileCache
+Evariops.Http.Files.FileCache.Capacity.get -> long
+Evariops.Http.Files.FileCache.Capacity.set -> void
+Evariops.Http.Files.FileCache.Clear() -> void
+Evariops.Http.Files.FileCache.Count.get -> int
+Evariops.Http.Files.FileCache.Evictions.get -> long
+Evariops.Http.Files.FileCache.FileCache(long capacity = 67108864, int mostPerFile = 1048576) -> void
+Evariops.Http.Files.FileCache.HeldBytes.get -> long
+Evariops.Http.Files.FileCache.Hits.get -> long
+Evariops.Http.Files.FileCache.Misses.get -> long
+Evariops.Http.Files.FileCache.MostPerFile.get -> int
+Evariops.Http.Files.FileCache.Preload(string! path) -> int
+Evariops.Http.Files.FileCache.Remove(string! path) -> bool
 Evariops.Http.Files.StaticFiles
 Evariops.Http.Handler
 Evariops.Http.Hosting.ConnectionWatch
@@ -112,7 +125,7 @@ abstract Evariops.Http.Exchange.Version.get -> System.Version!
 abstract Evariops.Http.Exchange.WriteAsync(System.Buffers.ReadOnlySequence<byte> piece) -> System.Threading.Tasks.ValueTask
 abstract Evariops.Http.Hosting.ConnectionWatch.Abort(string! reason) -> void
 override Evariops.Http.ServerFailure.ToString() -> string!
-static Evariops.Http.Files.StaticFiles.Of(string! directory) -> Evariops.Http.Handler!
+static Evariops.Http.Files.StaticFiles.Of(string! directory, Evariops.Http.Files.FileCache? cache = null) -> Evariops.Http.Handler!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, System.Collections.Generic.IReadOnlyList<Evariops.Http.Tls.TlsCertificate!>! tls) -> System.Threading.Tasks.Task!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
 static Evariops.Http.Tls.TlsProfile.Strict.get -> Evariops.Http.Tls.TlsProfile!

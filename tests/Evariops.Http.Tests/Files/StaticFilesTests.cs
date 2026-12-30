@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Evariops.Http.Files;
 
 namespace Evariops.Http.Tests.Files;
@@ -63,4 +64,68 @@ public sealed class StaticFilesTests : IDisposable
     [InlineData("/files/page%00")]
     [InlineData("/files/")]
     public async Task What_names_no_file_is_not_found(string path) => Assert.Equal(404, await StatusOfAsync(path));
+
+    private static Task<string> AnswerAsync(Handler files, string path, string fields = "") =>
+        EngineConnection.AnswerAsync(new Router().Map(Verb.Get, "/f/", files), $"GET /f/{path} HTTP/1.1\r\nHost: a\r\n{fields}\r\n");
+
+    [Fact]
+    public async Task Directories_may_share_a_cache_that_was_filled_before()
+    {
+        string one = Path.Combine(_directory, "files"), other = Path.Combine(_directory, "files", "private");
+        await Task.Delay(250, TestContext.Current.CancellationToken);
+        var cache = new FileCache();
+        Assert.Equal(6, cache.Preload(one));
+        Assert.EndsWith("page", await AnswerAsync(StaticFiles.Of(one, cache), "page"), StringComparison.Ordinal);
+        Assert.EndsWith("private/secret", await AnswerAsync(StaticFiles.Of(other + "/", cache), "secret"), StringComparison.Ordinal);
+        Assert.Equal((2, 0, 6), (cache.Hits, cache.Misses, cache.Count));
+    }
+
+    [Theory]
+    [InlineData(1 << 20)]
+    [InlineData(0)]
+    public async Task A_variant_goes_to_who_takes_it_whether_it_is_kept_or_not(long capacity)
+    {
+        await File.WriteAllTextAsync(Path.Combine(_directory, "app.js"), "plain", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(_directory, "app.js.br"), "short", TestContext.Current.CancellationToken);
+        Handler files = StaticFiles.Of(_directory, new FileCache(capacity));
+        string compressed = await AnswerAsync(files, "app.js", "Accept-Encoding: gzip, br\r\n"), plain = await AnswerAsync(files, "app.js");
+        Assert.EndsWith("short", compressed, StringComparison.Ordinal);
+        Assert.Contains("content-encoding: br", compressed, StringComparison.Ordinal);
+        Assert.EndsWith("plain", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("content-encoding", plain, StringComparison.Ordinal);
+        foreach (string answer in (string[])[compressed, plain])
+        {
+            Assert.Contains("vary: accept-encoding", answer, StringComparison.Ordinal);
+            Assert.Contains("Content-Type: text/javascript", answer, StringComparison.Ordinal);
+        }
+
+        Assert.StartsWith("HTTP/1.1 404", await AnswerAsync(files, "none.js", "Accept-Encoding: br\r\n"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_variant_that_cannot_be_read_is_done_without()
+    {
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "Whoever is root reads everything.");
+        await File.WriteAllTextAsync(Path.Combine(_directory, "app.js"), "plain", TestContext.Current.CancellationToken);
+        string variant = Path.Combine(_directory, "app.js.br");
+        await File.WriteAllTextAsync(variant, "short", TestContext.Current.CancellationToken);
+        File.SetUnixFileMode(variant, UnixFileMode.None);
+        string answer = await AnswerAsync(StaticFiles.Of(_directory), "app.js", "Accept-Encoding: br\r\n");
+        Assert.StartsWith("HTTP/1.1 200", answer, StringComparison.Ordinal);
+        Assert.EndsWith("plain", answer, StringComparison.Ordinal);
+        Assert.DoesNotContain("content-encoding", answer, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task What_was_removed_or_replaced_is_not_served_as_it_was()
+    {
+        string path = Path.Combine(_directory, "files", "page");
+        await Task.Delay(250, TestContext.Current.CancellationToken);
+        Handler files = StaticFiles.Of(Path.Combine(_directory, "files"));
+        Assert.EndsWith("page", await AnswerAsync(files, "page"), StringComparison.Ordinal);
+        await File.WriteAllBytesAsync(path, Encoding.ASCII.GetBytes("other"), TestContext.Current.CancellationToken);
+        Assert.EndsWith("other", await AnswerAsync(files, "page"), StringComparison.Ordinal);
+        File.Delete(path);
+        Assert.StartsWith("HTTP/1.1 404", await AnswerAsync(files, "page"), StringComparison.Ordinal);
+    }
 }

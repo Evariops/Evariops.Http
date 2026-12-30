@@ -7,7 +7,7 @@ using Microsoft.Win32.SafeHandles;
 namespace Evariops.Http.Files;
 
 /// <summary>
-/// The files of a directory. Of one that has it beside it, the variant compressed with Brotli goes to who accepts it. What was read is kept by
+/// The files of a directory. Of one that has it beside it, the variant compressed with Brotli goes to who accepts it. What was read is kept by a
 /// <see cref="FileCache"/>, which looks at the disk on each request; a larger file is read each time, piece by piece as its client takes it.
 /// </summary>
 public static class StaticFiles
@@ -16,10 +16,12 @@ public static class StaticFiles
 
     /// <summary>Serves the files below a directory, for a route that ends with a slash.</summary>
     /// <param name="directory">The directory: nothing outside of it is served, but what a link in it names.</param>
-    public static Handler Of(string directory)
+    /// <param name="cache">What keeps their contents, which may have those of other directories too. Without one, they get one of their own, of 64 MiB.</param>
+    public static Handler Of(string directory, FileCache? cache = null)
     {
-        byte[] root = Encoding.UTF8.GetBytes(Path.GetFullPath(directory) + Path.DirectorySeparatorChar);
-        var cache = new FileCache();
+        directory = Path.GetFullPath(directory);
+        byte[] root = Encoding.UTF8.GetBytes(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar);
+        cache ??= new FileCache();
         return exchange => Serve(exchange, root, cache);
     }
 
@@ -39,33 +41,52 @@ public static class StaticFiles
         if (exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) && Grammar.Accepts(accepted, "br"u8))
         {
             ".br"u8.CopyTo(path[length..]);
-            if (cache.TryRead(path[..(length + 3)], out ReadOnlyMemory<byte> compressed))
-            {
-                exchange.AddHeader("content-encoding"u8, "br"u8);
-                exchange.RespondWith(type, compressed);
-                return default;
-            }
+            if (TryRespond(exchange, cache, path[..(length + 3)], type, "br"u8, out ValueTask compressed))
+                return compressed;
         }
 
-        if (cache.TryRead(path[..length], out ReadOnlyMemory<byte> contents))
-        {
-            exchange.RespondWith(type, contents);
-            return default;
-        }
-
-        return Read(exchange, type, Encoding.UTF8.GetString(path[..length]));
+        if (!TryRespond(exchange, cache, path[..length], type, default, out ValueTask sent))
+            exchange.Respond(404);
+        return sent;
     }
 
-    /// <summary>One that is not kept, or is not there.</summary>
-    private static ValueTask Read(Exchange exchange, ReadOnlySpan<byte> type, string path)
+    /// <summary>False when there is no such file.</summary>
+    private static bool TryRespond(Exchange exchange, FileCache cache, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, ReadOnlySpan<byte> coding, out ValueTask sent)
     {
-        if (!File.Exists(path))
+        sent = default;
+        SafeFileHandle? file = null;
+        switch (cache.Find(path, out ReadOnlyMemory<byte> contents))
         {
-            exchange.Respond(404);
-            return default;
+            case FileCache.Found.Nothing:
+            case FileCache.Found.File when (file = Open(path, isVariant: !coding.IsEmpty)) is null:
+                return false;
         }
 
-        SafeFileHandle file = File.OpenHandle(path, options: FileOptions.SequentialScan);
+        if (!coding.IsEmpty)
+            exchange.AddHeader("content-encoding"u8, coding);
+        if (file is null)
+            exchange.RespondWith(type, contents);
+        else
+            sent = Read(exchange, type, file);
+        return true;
+    }
+
+    /// <summary>Null when it was removed since it was found. A variant that cannot be opened is done without: the file itself is there.</summary>
+    private static SafeFileHandle? Open(ReadOnlySpan<byte> path, bool isVariant)
+    {
+        try
+        {
+            return File.OpenHandle(Encoding.UTF8.GetString(path), options: FileOptions.SequentialScan);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException || (isVariant && e is (IOException or UnauthorizedAccessException)))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>One that is not kept.</summary>
+    private static ValueTask Read(Exchange exchange, ReadOnlySpan<byte> type, SafeFileHandle file)
+    {
         long length;
         try
         {

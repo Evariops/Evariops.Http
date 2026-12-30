@@ -25,7 +25,8 @@ server slower than it was is not taken.
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method | there, minimal. A path is one however its client writes it (RFC 3986, 6.2.2): needless escapes and segments of dots are gone before a route is looked for, and an escaped slash ends no segment. Empty segments stay, and a proxy in front may see that otherwise |
-| Static files, with precompressed Brotli variants | there, those above 1 MB read piece by piece as their client takes them; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
+| Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them; no `ETag`, `Last-Modified`, `Range` nor conditional requests, no index of a directory, and few types |
+| A cache of these files (`FileCache`), bounded, that the application drives | there (see below). It keeps those asked for last, not yet those asked for most |
 | Compression of responses, Brotli and gzip | there, for whole responses; not for those written piece by piece |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
 | Telling a handler that its client has left, or was cut (`Exchange.ClientLeft`) | there, over each version. Over HTTP/1.1, a client that ends its side is taken to have left, and answered all the same if the handler goes on |
@@ -61,6 +62,29 @@ server slower than it was is not taken.
 |:--|:--|:--|
 | OpenSSL 3.5, by `System.Security.Cryptography` | the algorithms of TLS | Those in C#, which is another project |
 | libc (`statx`) | the cache of files, and those of the certificates | nothing: it is Linux itself |
+
+## The cache of files
+
+`StaticFiles` keeps the small files that it reads in a `FileCache`: 64 MiB of them for each directory, none above 1 MiB, unless the application gives it one of its own.
+
+```csharp
+var cache = new FileCache(capacity: 256 << 20, mostPerFile: 4 << 20);
+cache.Preload("/srv/www");
+Router router = new Router()
+    .Map(Verb.Get, "/files/", StaticFiles.Of("/srv/www", cache))
+    .Map(Verb.Get, "/images/", StaticFiles.Of("/srv/images", cache)); // the same room for both
+```
+
+- **It is never larger than it was told to be.** What it counts is what it takes: the bytes of the files, their names, and 256 bytes for each. What is being read, or sent after it left, is not in it.
+- **The file that nobody has asked for since the longest time leaves first**, and only as many as the next one needs. Who reads a file takes no lock and moves nothing: it writes on it when that was, by the
+  second and by the files kept since. The order is made when a file has to leave, of 64 files at most each time: when more than those were asked for since the last one left, the oldest of these 64 leaves, which may not be the oldest
+  of all.
+- **It is driven while it serves**: `Capacity` may be changed, and what is too much leaves at once; `Preload` reads a file or a directory, and makes no other leave; `Remove` and `Clear` give memory back.
+- **It says how it does**: `HeldBytes`, `Count`, `Hits`, `Misses` and `Evictions`. When as many leave as are read, what is asked for does not fit.
+- **It is never behind the disk.** Each request asks the kernel whether the file is still the one that was read. Nothing has to be removed because it changed.
+
+What it does not do yet: weigh how often a file is asked for. A client that asks for every file once makes those leave that all the others want. Which file leaves is decided in one place (`RecencyOrder`), for that. And a file
+is still read on the thread that asks for it, that of a ring: the connections beside it wait for the disk.
 
 ## The TLS in C#
 
