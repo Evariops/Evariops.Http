@@ -12,6 +12,7 @@ internal sealed class UdpRelay : IDisposable
     private readonly Random _random = new(1);
     private Socket? _moved;
     private EndPoint? _client;
+    private volatile bool _isOver;
 
     public UdpRelay(IPEndPoint server)
     {
@@ -30,17 +31,22 @@ internal sealed class UdpRelay : IDisposable
     /// <summary>Where the server's datagrams have come from.</summary>
     public ConcurrentDictionary<EndPoint, int> Heard { get; } = new();
 
-    /// <summary>From now on, the client seems to be elsewhere.</summary>
-    public void Move()
+    /// <summary>Where the client is as soon as the server has answered it, which it does not hear.</summary>
+    public IPAddress? MovesOnceAnswered { get; set; }
+
+    /// <summary>From now on, the client seems to be elsewhere, and is no more where it was.</summary>
+    public void Move(IPAddress address)
     {
-        _moved = New();
+        Socket before = _moved ?? _forServer;
+        _moved = New(address);
+        before.Dispose();
         _ = GoAsync(_moved, fromClient: false);
     }
 
-    private static Socket New()
+    private static Socket New(IPAddress? address = null)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 4 * 1024 * 1024, SendBufferSize = 4 * 1024 * 1024 };
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        socket.Bind(new IPEndPoint(address ?? IPAddress.Loopback, 0));
         return socket;
     }
 
@@ -56,6 +62,13 @@ internal sealed class UdpRelay : IDisposable
                     _client = came.RemoteEndPoint;
                 else
                     Heard.AddOrUpdate(came.RemoteEndPoint, 1, static (_, n) => n + 1);
+                if (!fromClient && MovesOnceAnswered is { } address)
+                {
+                    MovesOnceAnswered = null;
+                    Move(address);
+                    return;
+                }
+
                 Interlocked.Increment(ref Carried);
                 bool isLost;
                 lock (_random)
@@ -65,13 +78,15 @@ internal sealed class UdpRelay : IDisposable
             }
             catch (Exception e) when (e is SocketException or ObjectDisposedException)
             {
-                return;
+                if (!fromClient || _isOver)
+                    return; // else the client was elsewhere just then
             }
         }
     }
 
     public void Dispose()
     {
+        _isOver = true;
         _forClient.Dispose();
         _forServer.Dispose();
         _moved?.Dispose();

@@ -193,6 +193,8 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         ["19.3: packets below 0"] = (QuicError.FrameEncoding, static _ => Frame(2, 0, 0, 0, 1)),
         ["19.3.1: more packets below 0"] = (QuicError.FrameEncoding, static _ => Frame(2, 0, 0, 1, 0, 0, 0)),
         ["19.3.1: numbers that are far below 0"] = (QuicError.FrameEncoding, static _ => Frame(2, 0, 0, 1, 0, (1L << 62) - 1, (1L << 62) - 1)),
+        ["19.3.1: packets below 0, and that were not sent"] = (QuicError.FrameEncoding, static _ => Frame(2, 1_000_000, 0, 0, 1_000_001)),
+        ["19.3.1: more packets below 0, and that were not sent"] = (QuicError.FrameEncoding, static _ => Frame(2, 1_000_000, 0, 2, 0, 0, 0, 1_000_000, 0)),
         ["19.4: the end of what the server sends"] = (QuicError.StreamState, static _ => Frame(FrameType.ResetStream, 3, 0, 0)),
         ["19.5: a stop to what the client sends"] = (QuicError.StreamState, static _ => Frame(FrameType.StopSending, 2, 0)),
         ["19.5: a stop to a stream that is not there"] = (QuicError.StreamState, static _ => Frame(FrameType.StopSending, 3, 0)),
@@ -327,7 +329,8 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
             longest = Math.Max(longest, frames);
             wrong += client.Link.IsOver ? 1 : 0;
             await client.Link.CloseAsync(0);
-            Assert.Null(await next);
+            for (; await next is { } stream; next = client.Link.AcceptAsync().AsTask()) // that came last
+                served.Add(ServeAsync(stream, 5));
             await Task.WhenAll(served).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); // nobody waits for ever
         }
 
@@ -469,7 +472,10 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         Assert.Equal([70_000], Assert.Single(client.Heard, static h => h.Type == FrameType.MaxData).Numbers); // what will never come is read
     }
 
-    /// <summary>4.6: when a request is over for both, the client may begin another; it is told of several at a time.</summary>
+    /// <summary>
+    /// 4.6: when a request is over for both, the client may begin another. It is told so with the next response, one by one: a client that is told of many at once begins them all
+    /// at once, and fills the queue of a narrow place.
+    /// </summary>
     [Fact]
     public async Task The_client_may_begin_other_streams_when_some_are_over()
     {
@@ -486,7 +492,41 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
             Assert.Empty(client.Ends);
         }
 
-        Assert.Equal([10, 12, 14, 16, 18, 20, 22, 24, 26, 28], client.Heard.Where(static h => h.Type == FrameType.MaxStreams).Select(static h => h.Numbers[0]));
+        Assert.Equal(Enumerable.Range(9, 19).Select(static i => (long)i), client.Heard.Where(static h => h.Type == FrameType.MaxStreams).Select(static h => h.Numbers[0]));
+    }
+
+    /// <summary>And where nothing else is to be told, by itself, when a quarter of them are over.</summary>
+    [Fact]
+    public async Task The_client_may_begin_other_streams_when_nothing_else_is_told()
+    {
+        QuicClient client = Client().Connect();
+        for (int i = 0; i < 8; i++)
+        {
+            client.Say(Stream(4 * i, 0, [1], isLast: true));
+            IQuicStream stream = await AcceptAsync(client);
+            await ReadAsync(stream, 1);
+            await stream.WriteAsync(new byte[] { 2 }, isLast: true);
+            await stream.DisposeAsync();
+            client.Hear();
+        }
+
+        Assert.DoesNotContain(client.Heard, static h => h.Type == FrameType.MaxStreams);
+        client.AcknowledgeAll();
+        client.HearAll();
+        Assert.Equal([16], client.Heard.Where(static h => h.Type == FrameType.MaxStreams).Select(static h => h.Numbers[0]));
+        for (int i = 8; i < 10; i++)
+        {
+            client.Say(Stream(4 * i, 0, [1], isLast: true));
+            IQuicStream stream = await AcceptAsync(client);
+            await ReadAsync(stream, 1);
+            await stream.WriteAsync(new byte[] { 2 }, isLast: true);
+            await stream.DisposeAsync();
+            client.Hear();
+        }
+
+        client.AcknowledgeAll();
+        client.HearAll();
+        Assert.Equal([16, 18], client.Heard.Where(static h => h.Type == FrameType.MaxStreams).Select(static h => h.Numbers[0]));
     }
 
     // ---- What the server sends -----------------------------------------------------------------------------------------------
@@ -691,7 +731,7 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         client.Say(New(1, 0, 91)); // twice
         client.Send(client.Packet(Application, New(2, 1, 92)));
         var datagram = new byte[1200];
-        int length = client.Link.Write(datagram, client.Now);
+        int length = client.Link.Write(datagram, client.Now, out _, out _);
         Assert.Equal([91, 2, 2, 2], datagram[1..5]);
         Assert.True(client.Keys!.TryOpen(datagram.AsSpan(0, length), 5, client.Numbers[Application][^1], out _, out ReadOnlySpan<byte> payload));
         Assert.True(payload.IndexOf((ReadOnlySpan<byte>)[FrameType.RetireConnectionId, 0]) >= 0);

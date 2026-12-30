@@ -10,19 +10,21 @@ internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
     {
         public override IMemoryOwner<byte> Rent() => port.Rent();
 
-        public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to)
+        public override bool CanMark => true;
+
+        public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to, Mark mark = Mark.None)
         {
-            port.Send((RingDatagrams)room, length, QuicLink.LeastDatagram, to.Path);
+            port.Send((RingDatagrams)room, length, QuicLink.LeastDatagram, to.Path, (RingDatagramMark)mark);
             return default;
         }
     }
 
-    public void Receive(RingDatagramPort port, Span<byte> datagrams, int size, in RingDatagramPath from)
+    public void Receive(RingDatagramPort port, Span<byte> datagrams, int size, RingDatagramMark mark, in RingDatagramPath from)
     {
         var ours = (Port)(port.State ??= new Port(port));
         for (; datagrams.Length > size; datagrams = datagrams[size..])
-            endpoint.Take(ours, datagrams[..size], from);
-        endpoint.Take(ours, datagrams, from);
+            endpoint.Take(ours, datagrams[..size], from, (Mark)mark);
+        endpoint.Take(ours, datagrams, from, (Mark)mark);
     }
 
     public void EndReceive(RingDatagramPort port) => QuicEndpoint.Answer((Port)port.State!);

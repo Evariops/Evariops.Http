@@ -17,10 +17,12 @@ internal interface ITeller
 /// The packets that are on their way to the client, of the three rows of numbers, and what becomes of them (RFC 9002): one that it does not have though it has later ones is
 /// lost, and when it says nothing at all it is asked, less and less often.
 /// </summary>
-internal sealed class Recovery(ITeller teller)
+internal sealed class Recovery(ITeller teller, bool canMark = false)
 {
     private const int MostReordered = 3;       // packets that overtake one before it is lost
     private const int MostProbes = 2;          // datagrams at a time
+    private const int MostHurried = 3;         // times that something is told again before its time: it may be on its way
+    private const int LeastSince = 20_000;     // microseconds since it was told: before that, what the client asks has crossed it
     private const int MostDoublings = 16;      // of its patience: it will have ended long before
     private const int Persistent = 3;          // times its patience, without anything that came: the path is another
 
@@ -36,13 +38,21 @@ internal sealed class Recovery(ITeller teller)
     private readonly Space[] _spaces = [new(), new(), new()];
     private readonly List<(int Size, long SentAt)> _arrived = []; // by the acknowledgment that is being read
     private bool _isLargestNew;
+    private int _arrivedMarked;
     private long _largestSentAt;
-    private int _doublings, _probes;
+    private int _doublings, _probes, _hurried;
     private long _askedAt = long.MinValue;     // when the client was last asked, of whatever row
 
-    public RoundTrip Path { get; } = new();
+    public RoundTrip Path { get; private set; } = new();
 
-    public Congestion Congestion => field ??= new Congestion(Path);
+    public Congestion Congestion
+    {
+        get => field ??= new Congestion(Path);
+        private set;
+    }
+
+    /// <summary>Whether routers may say that they fill up, in the place of dropping packets.</summary>
+    public Marks Marks { get; } = new(canMark);
 
     /// <summary>How long the client may wait before it says what it has, once the handshake is over.</summary>
     public long MostDelay { get; set; } = 25_000;
@@ -65,9 +75,12 @@ internal sealed class Recovery(ITeller teller)
     /// <param name="size">Its bytes.</param>
     /// <param name="isEliciting">Whether it does anything but to acknowledge others: if not, nobody misses it.</param>
     /// <param name="now">The time.</param>
-    public void Send(int space, int size, bool isEliciting, long now)
+    /// <param name="isMarked">Whether its datagram says that routers may mark it.</param>
+    public void Send(int space, int size, bool isEliciting, long now, bool isMarked = false)
     {
-        _spaces[space].Sent.Close(now, size, isEliciting);
+        _spaces[space].Sent.Close(now, size, isEliciting, isMarked);
+        if (isMarked)
+            Marks.Send(space);
         if (isEliciting)
             Congestion.Send(size, now);
     }
@@ -107,6 +120,31 @@ internal sealed class Recovery(ITeller teller)
         _doublings = 0;
     }
 
+    /// <summary>The connection goes on by another way (RFC 9000, 9.4).</summary>
+    /// <param name="isElsewhere">Whether nothing that is known holds there. What was on its way is told again, for it went where the client is no more.</param>
+    /// <param name="now">The time.</param>
+    public void Move(bool isElsewhere, long now)
+    {
+        if (isElsewhere)
+        {
+            Space space = _spaces[^1];
+            for (long number = space.Sent.First; number < space.Sent.Next; number++)
+            {
+                if (space.Sent.TryGet(number, out SentPacket packet) && packet.IsEliciting)
+                    Lose(_spaces.Length - 1, packet);
+            }
+
+            space.Sent.Clear();
+            space.LostAt = long.MaxValue;
+            Path = new RoundTrip();
+            Congestion = new Congestion(Path);
+        }
+
+        Marks.Restart();
+        _doublings = 0;
+        Ask(now);
+    }
+
     // ---- What the client says that it has ------------------------------------------------------------------------------
 
     /// <summary>It has the packets from this one to that one. Any number of these make an acknowledgment, that <see cref="EndAcknowledgment"/> ends.</summary>
@@ -120,6 +158,7 @@ internal sealed class Recovery(ITeller teller)
             sent.Remove(number);
             if (number == largest)
                 (_isLargestNew, _largestSentAt) = (true, packet.Time);
+            _arrivedMarked += packet.IsMarked ? 1 : 0;
             if (packet.IsEliciting)
                 _arrived.Add((packet.Size, packet.Time));
             for (long told = packet.First; told < packet.First + packet.Count; told++)
@@ -132,9 +171,11 @@ internal sealed class Recovery(ITeller teller)
     /// <param name="largest">The largest number in it.</param>
     /// <param name="delay">How long the client says that it kept it.</param>
     /// <param name="now">The time.</param>
-    public void EndAcknowledgment(int space, long largest, long delay, long now)
+    /// <param name="told">What it tells of their marks, if it does.</param>
+    public void EndAcknowledgment(int space, long largest, long delay, long now, MarksTold? told = null)
     {
         Space of = _spaces[space];
+        bool isCongested = largest > of.Heard && Marks.Take(space, _arrivedMarked, told); // one that comes late tells of a time that is over
         of.Heard = Math.Max(of.Heard, largest);
         if (_isLargestNew && _arrived.Count > 0)
         {
@@ -151,8 +192,10 @@ internal sealed class Recovery(ITeller teller)
             Congestion.Arrive(size, sentAt, now);
         }
 
+        if (isCongested && _isLargestNew)
+            Congestion.Lose(_largestSentAt, now); // as if some had not come (RFC 9002, 7.1): they would not have, for long
         _arrived.Clear();
-        _isLargestNew = false;
+        (_isLargestNew, _arrivedMarked) = (false, 0);
     }
 
     /// <summary>Those that the client does not have, and has later ones: enough of them, or for long enough (6.1).</summary>
@@ -236,7 +279,27 @@ internal sealed class Recovery(ITeller teller)
 
         if (wereLost)
             return;
+        Marks.Doubt(isAgain: _doublings > 0);
         _doublings = Math.Min(_doublings + 1, MostDoublings);
+        Ask(now);
+    }
+
+    /// <summary>
+    /// The client says something again during the handshake, or asks whether anybody is there: it lacks some of what it was told. It is told again at once, where it would take a
+    /// second, for nothing is known of the path yet (RFC 9002, 6.2.3).
+    /// </summary>
+    public void Hurry(long now)
+    {
+        SentPackets hellos = _spaces[0].Sent, rest = _spaces[1].Sent;
+        if (_hurried >= MostHurried || hellos.Flying + rest.Flying == 0 || now - Math.Max(hellos.LastEliciting, rest.LastEliciting) < LeastSince)
+            return;
+        Marks.Doubt(isAgain: _hurried++ > 0);
+        Ask(now);
+    }
+
+    /// <summary>The next datagrams leave whatever else holds, and tell again what the client may lack.</summary>
+    private void Ask(long now)
+    {
         (_probes, _askedAt) = (MostProbes, now);
         for (int at = 0; at < _spaces.Length; at++)
         {

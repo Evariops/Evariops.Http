@@ -181,8 +181,10 @@ public sealed class QuicLosses(StrictIdentity strict) : IClassFixture<StrictIden
     public void The_client_is_asked_though_there_is_nothing_to_tell()
     {
         QuicClient client = Connect();
-        Lose(client);
-        client.Say(FrameType.PathChallenge, 1, 2, 3, 4, 5, 6, 7, 8); // the answer to which is sent once
+        client.IsLost = static _ => true;
+        for (int i = 0; i < 100; i++) // so many that the server wants to know whether its acknowledgments come
+            client.Say(FrameType.Ping);
+        client.IsLost = static _ => false;
         Wait(client);
         Assert.Equal([FrameType.Ping, FrameType.Ping], client.Heard.Where(static h => h.Type != FrameType.Ack).Select(static h => h.Type));
     }
@@ -287,6 +289,68 @@ public sealed class QuicLosses(StrictIdentity strict) : IClassFixture<StrictIden
         client.HearAll();
         Assert.Equal([[0, 50_000]], client.Heard.Where(static h => h.Type == FrameType.MaxStreamData).Select(static h => h.Numbers));
         Assert.Equal([[80_000]], client.Heard.Where(static h => h.Type == FrameType.MaxData).Select(static h => h.Numbers));
+    }
+
+    /// <summary>
+    /// 6.2.3: a client that says its hello again, or asks whether anybody is there, has not had the answer. It gets it at once, and not a second later, which is how long the
+    /// server waits for one that it knows nothing of. That is a few times only, for the answer may be on its way.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_client_that_asks_again_is_answered_at_once(bool saysHello)
+    {
+        QuicClient client = Client();
+        byte[] hello = client.Tls.SayHello()[5..];
+        client.SayCrypto(Initial, hello);
+        client.Hear();
+        void Ask(int after)
+        {
+            client.Now += after;
+            client.Say(Initial, saysHello ? Crypto(0, hello[..1000]) : [FrameType.Ping]);
+        }
+
+        int Told() => client.Heard.Count(static h => h is { Space: Initial, Type: FrameType.Crypto } && h.Numbers[0] == 0); // and the client says nothing of it
+
+        Assert.Equal(1, Told());
+        Ask(1000); // which may have crossed the answer
+        Assert.Equal(1, Told());
+        for (int i = 1; i <= 3; i++)
+        {
+            Ask(100_000);
+            Assert.Equal(1 + i, Told());
+        }
+
+        Ask(100_000);
+        Assert.Equal(4, Told());
+        Assert.InRange(Wait(client), 100_000, Second); // and from then on when it is time
+        Assert.Equal(5, Told());
+    }
+
+    /// <summary>The same behind the hello, once all was told and nothing of it was acknowledged.</summary>
+    [Fact]
+    public void A_client_that_asks_for_the_rest_of_a_handshake_gets_it_at_once()
+    {
+        QuicClient client = Client();
+        client.SayCrypto(Initial, client.Tls.SayHello()[5..]);
+        client.Hear();
+        client.Now += Trip;
+        client.Say(Initial, client.Acknowledgment(Initial));
+        int Told() => client.Heard.Count(static h => h is { Space: Handshake, Type: FrameType.Crypto } && h.Numbers[0] == 0);
+        client.Now += Trip;
+        client.Say(Handshake, FrameType.Ping); // it is there, and gets the rest
+        Assert.Equal(1, Told());
+        for (int i = 0; i < 2; i++) // what waited for room goes first
+        {
+            client.Now += 30_000;
+            client.Say(Handshake, FrameType.Ping);
+        }
+
+        Assert.Equal(2, Told());
+        client.Say(Handshake, client.Acknowledgment(Handshake)); // which asks nothing
+        client.Now += 30_000;
+        client.Say(Handshake, FrameType.Ping); // nor is anything lacking now
+        Assert.Equal(2, Told());
     }
 
     /// <summary>The end of the handshake is told again too, and so are the sessions that TLS gives.</summary>

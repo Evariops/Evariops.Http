@@ -45,7 +45,7 @@ public sealed class UdpPortTests : IAsyncDisposable
             return new Room(this);
         }
 
-        public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to)
+        public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to, Mark mark = Mark.None)
         {
             Interlocked.Increment(ref Sent);
             if (Volatile.Read(ref _answering) == Environment.CurrentManagedThreadId)
@@ -136,6 +136,22 @@ public sealed class UdpPortTests : IAsyncDisposable
         for (int i = 0; i < 1000 && Volatile.Read(ref _port.Lent) != 0; i++)
             await Task.Delay(1, TestContext.Current.CancellationToken);
         Assert.Equal(0, _port.Lent);
+    }
+
+    /// <summary>A client whose port is another is where it was, for all that is known; and one that has another address is not.</summary>
+    [Theory]
+    [InlineData("10.1.2.3", 1000, "10.1.2.3", 1000, true, true)]
+    [InlineData("10.1.2.3", 1000, "10.1.2.3", 2000, false, true)]
+    [InlineData("10.1.2.3", 1000, "10.1.2.4", 1000, false, false)]
+    [InlineData("2001:db8::1", 1000, "2001:db8::1", 2000, false, true)]
+    [InlineData("2001:db8::1", 1000, "2001:db8::2", 1000, false, false)]
+    [InlineData("::ffff:10.1.2.3", 1000, "::ffff:10.1.2.3", 2000, false, true)]
+    [InlineData("10.1.2.3", 1000, "::ffff:10.1.2.3", 1000, false, false)]
+    public void A_client_is_known_by_its_address(string one, int onePort, string other, int otherPort, bool isSame, bool isSameHost)
+    {
+        static UdpPeer Peer(string address, int port) => new(new RingDatagramPath(new IPEndPoint(IPAddress.Parse(address), port).Serialize()));
+        Assert.Equal((isSame, isSameHost), (Peer(one, onePort).IsSame(Peer(other, otherPort)), Peer(one, onePort).IsSameHost(Peer(other, otherPort))));
+        Assert.Equal(new IPEndPoint(IPAddress.Parse(one), onePort).Serialize(), Peer(one, onePort).Address);
     }
 
     /// <summary>What is said to those who have no connection takes room as well, and what is not said gives it back.</summary>

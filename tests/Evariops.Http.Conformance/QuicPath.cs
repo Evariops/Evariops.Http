@@ -3,21 +3,36 @@ using static Evariops.Http.Conformance.QuicClient;
 
 namespace Evariops.Http.Conformance;
 
+/// <summary>Where a client is, or whoever says that he is the client.</summary>
+internal sealed record Place(string Host, int Port) : IPath
+{
+    public bool IsSame(IPath other) => Equals(other);
+
+    public bool IsSameHost(IPath other) => ((Place)other).Host == Host;
+}
+
 /// <summary>
 /// The path between a client and the server, that takes time, loses some of what it carries, and carries only so much of it. Its time is made up: what a connection does over
-/// it is the same each time, however busy the machine is. The client sends again what the server does not acknowledge, after a while.
+/// it is the same each time, however busy the machine is. The client sends again what the server does not acknowledge, after a while. It may be given another address on the way,
+/// at any time and without being told: what still goes to the one before is lost. Wherever the server is not sure that the client is, it is to send three times what came from
+/// there at the most (RFC 9000, 8), and that is looked at with each datagram.
 /// </summary>
 internal sealed class QuicPath(QuicClient client, int seed)
 {
     private const int AckDelay = 5_000, MostOfAcknowledgment = 200;
+    private static readonly Place s_thief = new("z", 1);
 
     private readonly Random _random = new(seed);
-    private readonly PriorityQueue<(bool ToServer, byte[] Datagram), (long At, long Order)> _carried = new();
+    private readonly PriorityQueue<(bool ToServer, byte[] Datagram, IPath? Place, Mark Mark, byte[]? Answer), (long At, long Order)> _carried = new();
     private readonly Dictionary<(int Space, long Number), (byte[] Payload, long SentAt)> _unheard = [];
     private long _order;
     private double _freeAt;
     private int _heard, _toAcknowledge;
-    private long _acknowledgeBy = long.MaxValue, _askBy = long.MaxValue, _lookAt, _until = long.MaxValue;
+    private long _acknowledgeBy = long.MaxValue, _askBy = long.MaxValue, _lookAt, _until = long.MaxValue, _moveAt = long.MaxValue, _heardAt;
+    private readonly Dictionary<IPath, (long Came, long Sent, bool IsSure)> _places = [];
+    private readonly Dictionary<string, IPath> _asked = []; // where each value has gone that the client is to give back
+    private int _ports = 1;
+    private bool _isUnmarked;
 
     /// <summary>One way, in microseconds, and how much more it may take.</summary>
     public int Delay { get; init; } = 10_000;
@@ -36,6 +51,19 @@ internal sealed class QuicPath(QuicClient client, int seed)
 
     /// <summary>Called when something of a stream has come to the server: who serves it goes on by itself, and is to be waited for before the time goes on.</summary>
     public Action Served { get; init; } = static () => { };
+
+    /// <summary>How long the client keeps an address in the mean, in microseconds, or 0: as long as it lives.</summary>
+    public int Stays { get; init; }
+
+    /// <summary>The part of the datagrams of the client that somebody else sends too, from where he is, and before they come from the client.</summary>
+    public double Stolen { get; init; }
+
+    /// <summary>What part of the datagrams that may be marked is, on either way; and of the addresses, behind which the marks are lost.</summary>
+    public double Congested { get; init; }
+
+    public double Unmarked { get; init; }
+
+    public int Moves { get; private set; }
 
     public int Carried { get; private set; }
 
@@ -71,6 +99,26 @@ internal sealed class QuicPath(QuicClient client, int seed)
         Send(Handshake, Crypto(0, client.Tls.FinishMessage));
         client.Tls.Finish();
         Run(() => client.Heard.Any(static h => h.Type == FrameType.HandshakeDone), most);
+        if (Stays > 0)
+            _moveAt = client.Now + Stay();
+    }
+
+    private long Stay() => 1 + (long)(-Math.Log(1 - _random.NextDouble()) * Stays);
+
+    /// <summary>The client has another address from now on: most often another port alone, and sometimes one that it had before.</summary>
+    private void Move()
+    {
+        var at = (Place)client.At!;
+        IPath[] before = [.. _places.Keys.Where(p => !p.Equals(at) && !p.Equals(s_thief))];
+        client.At = _random.Next(4) switch
+        {
+            0 => new Place(at.Host + "+", at.Port),
+            1 when before.Length > 0 => before[_random.Next(before.Length)],
+            _ => new Place(at.Host, ++_ports),
+        };
+        _isUnmarked = _random.NextDouble() < Unmarked;
+        Moves++;
+        _moveAt = client.Now + Stay();
     }
 
     private void Hear()
@@ -78,7 +126,14 @@ internal sealed class QuicPath(QuicClient client, int seed)
         for (; _heard < client.Heard.Count; _heard++)
         {
             Heard one = client.Heard[_heard];
-            if (one.Type != FrameType.Ack)
+            _heardAt = client.Now;
+            if (one.Type == FrameType.PathChallenge)
+            {
+                _asked[Convert.ToHexString(one.Bytes)] = client.At!;
+                Carry(toServer: true, client.Packet(Application, [FrameType.PathResponse, .. one.Bytes], length: 1200), answer: one.Bytes);
+            }
+
+            if (one.Type is not (FrameType.Ack or FrameType.AckWithEcn))
             {
                 _toAcknowledge++;
                 _acknowledgeBy = _toAcknowledge >= 2 || one.Space != Application ? client.Now : Math.Min(_acknowledgeBy, client.Now + AckDelay);
@@ -127,7 +182,7 @@ internal sealed class QuicPath(QuicClient client, int seed)
             Look();
             if (isOver())
                 return;
-            long next = Math.Min(Math.Min(_lookAt, _until), Math.Min(_acknowledgeBy, _askBy));
+            long next = Math.Min(Math.Min(Math.Min(_lookAt, _until), Math.Min(_acknowledgeBy, _askBy)), Math.Min(_moveAt, SpeaksAt));
             if (_unheard.Count > 0)
                 next = Math.Min(next, _unheard.Values.Min(static u => u.SentAt) + Patience);
             bool isCarried = _carried.TryPeek(out _, out (long At, long Order) first) && first.At <= next;
@@ -136,15 +191,27 @@ internal sealed class QuicPath(QuicClient client, int seed)
             Assert.False(client.Link.IsGone);
             if (!isCarried)
                 continue;
-            (bool toServer, byte[] datagram) = _carried.Dequeue();
+            (bool toServer, byte[] datagram, IPath? place, Mark mark, byte[]? answer) = _carried.Dequeue();
             if (!toServer)
             {
-                client.Take(datagram);
+                if (Equals(place, client.At)) // or it goes where the client is no more
+                    client.Take(datagram, mark);
                 continue;
             }
 
             int length = datagram.Length;
-            client.Link.Receive(datagram, client.Now);
+            if (place is not null)
+            {
+                (long came, long sent, bool isSure) = _places.GetValueOrDefault(place);
+                _places[place] = (came + length, sent, isSure || (_moveAt == long.MaxValue && Space != Initial)); // 8.1: who has the keys of the handshake has heard the server
+                if (answer is not null)
+                {
+                    IPath asked = _asked[Convert.ToHexString(answer)]; // whose address that is, wherever the answer comes from (8.2.3)
+                    _places[asked] = _places[asked] with { IsSure = true };
+                }
+            }
+
+            client.Link.Receive(datagram, client.Now, place, mark);
             if (length > MostOfAcknowledgment && client.Link.IsAgreed)
                 Served();
         }
@@ -156,6 +223,8 @@ internal sealed class QuicPath(QuicClient client, int seed)
     private void Look()
     {
         Hear();
+        if (_moveAt <= client.Now)
+            Move();
         if (_acknowledgeBy <= client.Now)
         {
             for (int space = Initial; space <= Space; space++)
@@ -175,17 +244,45 @@ internal sealed class QuicPath(QuicClient client, int seed)
 
         if (_askBy <= client.Now) // the server may wait to hear more of it before it sends any more (RFC 9002, 6.2.2.1)
             Send(Space, [FrameType.Ping]);
+        if (SpeaksAt <= client.Now) // it may be elsewhere, for all that it knows
+        {
+            _heardAt = client.Now;
+            Send(Application, [FrameType.Ping]);
+        }
+
         var room = new byte[1200];
-        for (int length; (length = client.Link.Write(room, client.Now)) > 0;)
-            Carry(toServer: false, room[..length]);
+        for (int length; (length = client.Link.Write(room, client.Now, out IPath? to, out Mark mark)) > 0;)
+        {
+            Went(to, room.AsSpan(0, length));
+            Carry(toServer: false, room[..length], to, mark);
+        }
+
         _lookAt = client.Link.LookAt;
         Assert.True(_lookAt > client.Now); // or it would be asked for ever
     }
 
-    private void Carry(bool toServer, byte[] datagram)
+    /// <summary>When a client that hears nothing says something, for it may be elsewhere than where the server sends.</summary>
+    private long SpeaksAt => _moveAt == long.MaxValue ? long.MaxValue : _heardAt + Patience;
+
+    private void Went(IPath? to, ReadOnlySpan<byte> datagram)
+    {
+        if (to is null)
+            return;
+        (long came, long sent, bool isSure) = _places[to]; // nothing goes where nothing came from
+        Assert.True(isSure || sent + datagram.Length <= 3 * came, $"{sent + datagram.Length} bytes went to {to}, and {came} came from there.");
+        _places[to] = (came, sent + datagram.Length, isSure);
+    }
+
+    private void Carry(bool toServer, byte[] datagram, IPath? to = null, Mark mark = Mark.None, byte[]? answer = null)
     {
         if (_random.NextDouble() < Lost)
             return;
+        if (toServer)
+            (to, mark) = (client.At, Congested > 0 ? Mark.Capable : Mark.None);
+        if (_isUnmarked)
+            mark = Mark.None;
+        else if (mark != Mark.None && _random.NextDouble() < Congested)
+            mark = Mark.Congested;
         long at = client.Now + Delay + (Jitter > 0 ? _random.Next(Jitter) : 0);
         if (!toServer)
         {
@@ -202,8 +299,10 @@ internal sealed class QuicPath(QuicClient client, int seed)
             at += (long)Math.Ceiling(Math.Max(_freeAt, client.Now)) - client.Now;
         }
 
-        _carried.Enqueue((toServer, datagram), (at, _order++));
+        if (toServer && _moveAt != long.MaxValue && _random.NextDouble() < Stolen)
+            _carried.Enqueue((true, [.. datagram], s_thief, mark, answer), (at - 1, _order++));
+        _carried.Enqueue((toServer, datagram, to, mark, answer), (at, _order++));
         if (toServer && _random.NextDouble() < Doubled)
-            _carried.Enqueue((true, [.. datagram]), (at + Delay, _order++));
+            _carried.Enqueue((true, [.. datagram], to, mark, answer), (at + Delay, _order++));
     }
 }

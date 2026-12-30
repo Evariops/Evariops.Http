@@ -41,8 +41,10 @@ internal sealed class QuicClient : IDisposable
     private readonly long[] _cryptoTaken = new long[3];
     private readonly long[] _cryptoSaid = new long[3];
 
-    public QuicClient(TestIdentity identity, QuicLimits? limits = null, byte[]? parameters = null, byte[]? name = null)
+    public QuicClient(TestIdentity identity, QuicLimits? limits = null, byte[]? parameters = null, byte[]? name = null, IPath? at = null, bool marks = false)
     {
+        _marks = marks;
+        At = at;
         Name = name ?? [21, 22, 23, 24];
         Tls = new TlsClient(identity.Server.Profile == TlsProfile.Strict);
         Tls.Hello.Also(Protocols, Vector(ShortVector("h3"u8.ToArray()))).Also(PskModes, 1, 1).Also(QuicParameters, parameters ?? Parameters());
@@ -50,7 +52,7 @@ internal sealed class QuicClient : IDisposable
         PacketHeader.WriteLong(first, PacketKind.Initial, s_firstDestination, Name, 4);
         (first[^1], first[7 + 8 + Name.Length + 1], first[7 + 8 + Name.Length + 2]) = (0, 0x40, 0x20);
         Assert.True(PacketHeader.TryRead(first, 8, out PacketHeader header));
-        Link = new QuicLink(new TlsOffer([identity.Server], ["h3"u8.ToArray()]), header, s_server, new byte[16], limits ?? Limits, default, Now, () => Wakes++);
+        Link = new QuicLink(new TlsOffer([identity.Server], ["h3"u8.ToArray()]), header, s_server, new byte[16], limits ?? Limits, default, Now, () => Wakes++, at, marks);
     }
 
     public TlsClient Tls { get; }
@@ -125,7 +127,30 @@ internal sealed class QuicClient : IDisposable
         return packet;
     }
 
-    public void Send(params byte[] datagram) => Link.Receive(datagram, Now);
+    /// <summary>Where it is, or null: where it was at first.</summary>
+    public IPath? At { get; set; }
+
+    /// <summary>Where the datagrams of the server have gone, one after the other.</summary>
+    public List<IPath?> Went { get; } = [];
+
+    /// <summary>What routers say on what it sends.</summary>
+    public Mark Says { get; set; }
+
+    /// <summary>What the datagrams of the server have said to routers, one after the other.</summary>
+    public List<Mark> Said { get; } = [];
+
+    /// <summary>What routers have said on those that came, by the packets of each row; and whether it tells.</summary>
+    public MarksTold[] Marked { get; } = new MarksTold[3];
+
+    public bool TellsMarks { get; set; } = true;
+
+    /// <summary>What routers do to the marks of the server.</summary>
+    public Func<Mark, Mark> Routers { get; set; } = static mark => mark;
+
+    private readonly bool _marks;
+    private Mark _heard; // on the datagram that is being read
+
+    public void Send(params byte[] datagram) => Link.Receive(datagram, Now, At, Says);
 
     /// <summary>Sends a packet that holds this, and hears what the server answers.</summary>
     public void Say(int space, params byte[] payload)
@@ -171,7 +196,7 @@ internal sealed class QuicClient : IDisposable
         {
             Now += Trip;
             int space = _largest[Handshake] < 0 ? Initial : Handshake;
-            Say(space, Ack(_largest[space]));
+            Say(space, _marks ? Acknowledgment(space) : Ack(_largest[space]));
         }
 
         Assert.NotNull(Keys);
@@ -213,7 +238,7 @@ internal sealed class QuicClient : IDisposable
             start = came[i].Start;
         }
 
-        return Frame(FrameType.Ack, [.. numbers]);
+        return _marks && TellsMarks ? Frame(FrameType.AckWithEcn, [.. numbers, Marked[space].Capable, Marked[space].Capable1, Marked[space].Congested]) : Frame(FrameType.Ack, [.. numbers]);
     }
 
     // ---- What it hears -------------------------------------------------------------------------------------------------
@@ -222,12 +247,14 @@ internal sealed class QuicClient : IDisposable
     public void Hear()
     {
         var datagram = new byte[1500];
-        for (int length; (length = Link.Write(datagram, Now)) > 0;)
+        for (int length; (length = Link.Write(datagram, Now, out IPath? to, out Mark mark)) > 0;)
         {
             Datagrams.Add(length);
+            Said.Add(mark);
+            Went.Add(to);
             Assert.InRange(length, 1, 1200);
             if (!IsLost(Datagrams.Count - 1))
-                Take(datagram.AsSpan(0, length).ToArray());
+                Take(datagram.AsSpan(0, length).ToArray(), Routers(mark));
         }
     }
 
@@ -235,13 +262,14 @@ internal sealed class QuicClient : IDisposable
     public void Drop()
     {
         var datagram = new byte[1200];
-        while (Link.Write(datagram, Now) > 0)
+        while (Link.Write(datagram, Now, out _, out _) > 0)
         {
         }
     }
 
-    public void Take(byte[] datagram)
+    public void Take(byte[] datagram, Mark mark = Mark.None)
     {
+        _heard = mark;
         for (Span<byte> rest = datagram; !rest.IsEmpty;)
         {
             Assert.True(PacketHeader.TryRead(rest, Name.Length, out PacketHeader header));
@@ -269,6 +297,7 @@ internal sealed class QuicClient : IDisposable
             _numbers[space].Add(number, number + 1);
             _largest[space] = Math.Max(_largest[space], number);
             Numbers[space].Add(number);
+            Marked[space] = new MarksTold(Marked[space].Capable + (_heard == Mark.Capable ? 1 : 0), Marked[space].Capable1 + (_heard == Mark.Capable1 ? 1 : 0), Marked[space].Congested + (_heard == Mark.Congested ? 1 : 0));
             int before = Heard.Count;
             TakeFrames(space, payload);
             if (space == Initial && Heard.Skip(before).Any(static h => h.Type == 6))
@@ -288,22 +317,23 @@ internal sealed class QuicClient : IDisposable
                 continue;
             }
 
-            if (type == 2)
+            if (type is 2 or 3)
             {
                 var ranges = new List<long> { reader.Number(), reader.Number(), reader.Number(), reader.Number() };
                 for (long i = 2 * ranges[2]; i > 0; i--)
                     ranges.Add(reader.Number());
-                Heard.Add(new Heard(space, type, [.. ranges], []));
+                byte[] marks = type == 2 ? [] : [(byte)reader.Number(), (byte)reader.Number(), (byte)reader.Number()];
+                Heard.Add(new Heard(space, type, [.. ranges], marks));
                 if (space == Application)
                     Keys!.Acknowledge(ranges[0]);
                 continue;
             }
 
-            int count = type switch { 1 or 0x1E or 0x1B => 0, 6 or 0x10 or 0x12 or 0x13 or 0x19 => 1, 4 => 3, 5 or 0x11 or 0x1D => 2, 0x1C => 2, >= 8 and < 16 => 2, _ => throw new InvalidOperationException($"A frame of type {type:x}.") };
+            int count = type switch { 1 or 0x1E or 0x1A or 0x1B => 0, 6 or 0x10 or 0x12 or 0x13 or 0x19 => 1, 4 => 3, 5 or 0x11 or 0x1D => 2, 0x1C => 2, >= 8 and < 16 => 2, _ => throw new InvalidOperationException($"A frame of type {type:x}.") };
             var numbers = new long[count];
             for (int i = 0; i < count; i++)
                 numbers[i] = reader.Number();
-            byte[] bytes = type == 0x1B ? reader.Take(8).ToArray() : type is 6 or 0x1C or (>= 8 and < 16) ? reader.Take(reader.Number()).ToArray() : [];
+            byte[] bytes = type is 0x1A or 0x1B ? reader.Take(8).ToArray() : type is 6 or 0x1C or (>= 8 and < 16) ? reader.Take(reader.Number()).ToArray() : [];
             if (type == 0x1D)
                 Assert.Equal(0, numbers[1]);
             Heard.Add(new Heard(space, type, numbers, bytes));

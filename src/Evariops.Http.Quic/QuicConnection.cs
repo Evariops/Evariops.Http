@@ -22,16 +22,18 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     private const int Most = UdpPort.MostTogether * QuicLink.LeastDatagram; // bytes that leave together
 
     private QuicLink _link = null!;
+    private volatile UdpPeer _client = client; // where it was lately: the link knows better
     private Timer _timer = null!;
 
     // Until the handshake is over
-    private readonly Queue<byte[]> _waiting = new();
+    private readonly Queue<(byte[] Datagram, Mark Mark)> _waiting = new();
     private volatile bool _isOpen;
     private int _isShaking = 1;
 
     // Who answers, and whether there is more to do since
     private int _isBusy, _isWanted;
     private int _sendsHere; // calls, by the thread that receives since it began to answer
+    private (IMemoryOwner<byte> Room, int Length, UdpPeer To, Mark Mark)? _apart; // a datagram that goes elsewhere than those before it, or says something else to routers
     private long _ringsAt = long.MaxValue;
     private volatile bool _hasRung;
     private bool _hasFailed;
@@ -46,21 +48,29 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         _timer = new Timer(static c => ((QuicConnection)c!).Ring(), this, Timeout.Infinite, Timeout.Infinite);
     }
 
-    public bool IsOf(in RingDatagramPath from) => client.Path.HasSameRemote(from);
+    /// <summary>What routers have said of what comes.</summary>
+    public MarksTold Marked => _link.Marked;
 
     // ---- What comes -------------------------------------------------------------------------------------------------------
 
-    /// <summary>Takes a datagram. Gives whether <see cref="Answer"/> is to be called: if not, somebody else sees to it.</summary>
-    public bool Take(Span<byte> datagram, long now)
+    /// <summary>
+    /// Takes a datagram, wherever its client is now. It comes by another port of the endpoint when that is elsewhere than before, but any of them may send there. Gives whether
+    /// <see cref="Answer"/> is to be called: if not, somebody else sees to it.
+    /// </summary>
+    public bool Take(Span<byte> datagram, in RingDatagramPath from, Mark mark, long now)
     {
+        UdpPeer client = _client;
+        bool isHere = client.Path.HasSameRemote(from);
         if (!_isOpen)
         {
+            if (!isHere)
+                return false; // nobody goes elsewhere before the handshake is over
             lock (_waiting)
             {
                 if (!_isOpen)
                 {
                     if (_waiting.Count < MostWaiting)
-                        _waiting.Enqueue(datagram.ToArray());
+                        _waiting.Enqueue((datagram.ToArray(), mark));
                     datagram = default;
                 }
             }
@@ -72,7 +82,9 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             }
         }
 
-        _link.Receive(datagram, now);
+        _link.Receive(datagram, now, isHere ? client : new UdpPeer(from), mark);
+        if (!isHere)
+            _client = (UdpPeer)_link.Path!;
         return true;
     }
 
@@ -80,10 +92,10 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     {
         while (true)
         {
-            byte[]? datagram;
+            (byte[] Datagram, Mark Mark) next;
             lock (_waiting)
             {
-                if (!_waiting.TryDequeue(out datagram))
+                if (!_waiting.TryDequeue(out next))
                 {
                     _isOpen = _link.IsAgreed;
                     return;
@@ -91,7 +103,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             }
 
             bool wasAgreed = _link.IsAgreed;
-            _link.Receive(datagram, QuicEndpoint.Now);
+            _link.Receive(next.Datagram, QuicEndpoint.Now, mark: next.Mark);
             if (wasAgreed || !_link.IsAgreed)
                 continue;
             EndHandshake();
@@ -178,10 +190,12 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         {
             IMemoryOwner<byte> room = port.Rent();
             int length;
+            UdpPeer to;
+            Mark mark;
             bool isAll;
             try
             {
-                isAll = Write(room.Memory.Span, out length);
+                isAll = Write(room.Memory.Span, out length, out to, out mark);
             }
             catch
             {
@@ -190,9 +204,15 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             }
 
             if (length > 0)
-                await port.SendAsync(room, length, client).ConfigureAwait(false);
+                await port.SendAsync(room, length, to, mark).ConfigureAwait(false);
             else
                 room.Dispose();
+            if (_apart is { } one)
+            {
+                _apart = null;
+                await port.SendAsync(one.Room, one.Length, one.To, one.Mark).ConfigureAwait(false);
+            }
+
             if (isAll)
                 return true;
             if (isReceiving && (++_sendsHere >= MostSendsHere || length == Most))
@@ -200,14 +220,26 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         }
     }
 
-    /// <summary>Writes the next datagrams, as many as may leave together. Gives whether there is nothing behind them.</summary>
-    private bool Write(Span<byte> datagrams, out int length)
+    /// <summary>Writes the next datagrams, as many as may leave together, for they go to the same place and say the same. Gives whether there is nothing behind them.</summary>
+    private bool Write(Span<byte> datagrams, out int length, out UdpPeer to, out Mark mark)
     {
         length = 0;
+        (to, mark) = (_client, Mark.None);
         int last;
         do
         {
-            last = _link.Write(datagrams.Slice(length, QuicLink.LeastDatagram), QuicEndpoint.Now);
+            Span<byte> datagram = datagrams.Slice(length, QuicLink.LeastDatagram);
+            last = _link.Write(datagram, QuicEndpoint.Now, out IPath? there, out Mark says);
+            if (length > 0 && last > 0 && (there != to || says != mark))
+            {
+                IMemoryOwner<byte> room = port.Rent();
+                datagram[..last].CopyTo(room.Memory.Span);
+                _apart = (room, last, (UdpPeer)there!, says);
+                return false;
+            }
+
+            if (last > 0)
+                (to, mark) = ((UdpPeer)there!, says);
             length += last;
         }
         while (last == QuicLink.LeastDatagram && length < Most);

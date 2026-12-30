@@ -30,7 +30,7 @@ internal sealed class UdpSockets : IAsyncDisposable
     }
 }
 
-/// <summary>A socket of UDP, by .NET. An answer leaves from the address that the system chooses, on a machine that has several.</summary>
+/// <summary>A socket of UDP, by .NET. An answer leaves from the address that the system chooses, on a machine that has several, and what routers say is not told.</summary>
 internal sealed class UdpSocket : UdpPort, IDisposable
 {
     private const int MostBytes = 65_535; // of the largest datagram that there is
@@ -156,7 +156,7 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 
     public override IMemoryOwner<byte> Rent() => _rooms.TryDequeue(out Room? room) ? room : new Room(this);
 
-    public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to)
+    public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to, Mark mark = Mark.None)
     {
         ValueTask sending = SendAsync(room.Memory[..length], to.Address);
         if (!sending.IsCompletedSuccessfully)

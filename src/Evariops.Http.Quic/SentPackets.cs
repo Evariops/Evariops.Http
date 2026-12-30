@@ -28,7 +28,8 @@ internal readonly record struct Sent(Told What, QuicStream? Stream = null, long 
 /// <param name="Size">Its bytes.</param>
 /// <param name="Time">When it left.</param>
 /// <param name="IsEliciting">Whether the client is to say that it has it.</param>
-internal readonly record struct SentPacket(long First, int Count, int Size, long Time, bool IsEliciting);
+/// <param name="IsMarked">Whether it said that routers may mark it.</param>
+internal readonly record struct SentPacket(long First, int Count, int Size, long Time, bool IsEliciting, bool IsMarked);
 
 /// <summary>
 /// The packets that were sent of one row of numbers, until the client has said that it has them, or they are lost. Two rings, which make nothing anew once they are large
@@ -69,7 +70,7 @@ internal sealed class SentPackets
     }
 
     /// <summary>That packet leaves.</summary>
-    public void Close(long time, int size, bool isEliciting)
+    public void Close(long time, int size, bool isEliciting, bool isMarked = false)
     {
         if (Next - _first == _packets.Length)
         {
@@ -79,7 +80,7 @@ internal sealed class SentPackets
             _packets = larger;
         }
 
-        _packets[Next++ & (_packets.Length - 1)] = (new SentPacket(_nextTold - _count, _count, size, time, isEliciting), true);
+        _packets[Next++ & (_packets.Length - 1)] = (new SentPacket(_nextTold - _count, _count, size, time, isEliciting, isMarked), true);
         _count = 0;
         if (isEliciting)
             (Flying, LastEliciting) = (Flying + size, time);

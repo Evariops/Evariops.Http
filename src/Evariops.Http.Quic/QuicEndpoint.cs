@@ -71,9 +71,10 @@ internal sealed class QuicEndpoint : ServerListener
     /// <param name="port">Where it came. One thread at a time takes what comes to one.</param>
     /// <param name="datagram">Its bytes, which are written over.</param>
     /// <param name="from">Who sent it.</param>
-    public void Take(UdpPort port, Span<byte> datagram, in RingDatagramPath from)
+    /// <param name="mark">What routers say on it.</param>
+    public void Take(UdpPort port, Span<byte> datagram, in RingDatagramPath from, Mark mark = Mark.None)
     {
-        if (Find(port, datagram, from) is { } connection && !(port.Touched.Count > 0 && port.Touched[^1] == connection))
+        if (Find(port, datagram, from, mark) is { } connection && !(port.Touched.Count > 0 && port.Touched[^1] == connection))
             port.Touched.Add(connection);
     }
 
@@ -86,7 +87,7 @@ internal sealed class QuicEndpoint : ServerListener
     }
 
     /// <summary>Gives the connection that the datagram is of, if it is to answer.</summary>
-    private QuicConnection? Find(UdpPort port, Span<byte> datagram, in RingDatagramPath from)
+    private QuicConnection? Find(UdpPort port, Span<byte> datagram, in RingDatagramPath from, Mark mark)
     {
         if (!PacketHeader.TryRead(datagram, EndpointSecrets.NameLength, out PacketHeader header))
             return null;
@@ -104,8 +105,7 @@ internal sealed class QuicEndpoint : ServerListener
             connection = begun;
         }
 
-        // A client does not move: it was told that it may not. Whoever has read one of its packets on the way could else have the connection come to him (RFC 9000, 9)
-        return connection.IsOf(from) && connection.Take(datagram, now) ? connection : null;
+        return connection.Take(datagram, from, mark, now) ? connection : null;
     }
 
     private QuicConnection? Find(ReadOnlySpan<byte> name) =>
@@ -136,8 +136,9 @@ internal sealed class QuicEndpoint : ServerListener
         Span<byte> own = stackalloc byte[EndpointSecrets.NameLength], resetToken = stackalloc byte[OtherPackets.ResetTokenLength];
         BinaryPrimitives.WriteUInt64LittleEndian(own, name);
         _secrets.WriteResetToken(resetToken, own);
-        connection = new QuicConnection(this, port, new UdpPeer(from), name);
-        connection.Begin(new QuicLink(_offer, header, own, resetToken, s_limits, beforeRetry, now, connection.Schedule));
+        var client = new UdpPeer(from);
+        connection = new QuicConnection(this, port, client, name);
+        connection.Begin(new QuicLink(_offer, header, own, resetToken, s_limits, beforeRetry, now, connection.Schedule, client, port.CanMark));
         Interlocked.Increment(ref _handshakes);
         QuicConnection there = _connections.GetOrAdd(name, connection); // another port may have had the same, if the client's address was another's meanwhile
         if (there != connection)

@@ -9,7 +9,7 @@ public sealed class QuicPaths(StrictIdentity strict, ITestOutputHelper output) :
 {
     private static readonly QuicLimits s_limits = new(ConnectionWindow: 1 << 20, StreamWindow: 512 * 1024, OneWayStreamWindow: 64 * 1024, Streams: 100, OneWayStreams: 8, IdleTimeout: 30_000);
 
-    private QuicClient NewClient() => new(strict.Identity, s_limits, Parameters(data: 1L << 40, streamData: 1L << 40));
+    private QuicClient NewClient(IPath? at = null, bool marks = false) => new(strict.Identity, s_limits, Parameters(data: 1L << 40, streamData: 1L << 40), at: at, marks: marks);
 
     /// <summary>What comes on a stream goes back.</summary>
     private static async Task EchoAsync(QuicClient client)
@@ -69,6 +69,52 @@ public sealed class QuicPaths(StrictIdentity strict, ITestOutputHelper output) :
         long from = client.Now;
         path.Run(() => Enumerable.Range(0, texts.Length).All(i => client.IsEnded(4 * i)));
         output.WriteLine($"{(client.Now - from) / 1000} ms, {path.Carried} datagrams");
+        for (int i = 0; i < texts.Length; i++)
+            Assert.Equal(texts[i], client.Sent(4 * i).Bytes);
+        Assert.Empty(client.Ends);
+        await client.Link.CloseAsync(0);
+        await served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// A client that has another address at any moment, while datagrams are lost, late, marked by routers, or sent by somebody else too from where he is: all of it comes, and
+    /// nowhere is anything sent to that nothing came from, nor more than may be.
+    /// </summary>
+    /// <param name="seed">What the chances are drawn from.</param>
+    /// <param name="stays">How long it has an address in the mean, in milliseconds.</param>
+    /// <param name="lost">The part that is lost.</param>
+    /// <param name="stolen">The part that somebody else sends too.</param>
+    /// <param name="congested">The part that routers mark.</param>
+    [Theory]
+    [InlineData(1, 1000, 0, 0, 0)]
+    [InlineData(2, 300, 0, 0, 0)]
+    [InlineData(3, 300, 0.05, 0, 0)]
+    [InlineData(4, 100, 0.02, 0, 0)]
+    [InlineData(5, 1000, 0, 0.05, 0)]
+    [InlineData(6, 300, 0.02, 0.05, 0)]
+    [InlineData(7, 300, 0, 0, 0.05)]
+    [InlineData(8, 300, 0.02, 0.02, 0.02)]
+    [InlineData(9, 100, 0.05, 0.05, 0.05)]
+    public async Task Streams_come_whole_to_a_client_that_moves(int seed, int stays, double lost, double stolen, double congested)
+    {
+        using QuicClient client = NewClient(new Place("a", 1), marks: congested > 0);
+        var path = new QuicPath(client, seed)
+        {
+            Lost = lost, Jitter = 5_000, Doubled = 0.02, Stays = 1000 * stays, Stolen = stolen, Congested = congested, Unmarked = congested > 0 ? 0.3 : 0,
+            Served = () => Settle(client),
+        };
+        path.Connect();
+        Task served = EchoAsync(client);
+        byte[][] texts = [.. Enumerable.Range(0, 6).Select(static i => QuicClient.Random(200 + 30_000 * i))];
+        long from = client.Now;
+        for (int i = 0; i < texts.Length; i++)
+        {
+            path.SendStream(4 * i, texts[i]);
+            path.Wait(500_000);
+        }
+
+        path.Run(() => Enumerable.Range(0, texts.Length).All(i => client.IsEnded(4 * i)));
+        output.WriteLine($"{(client.Now - from) / 1000} ms, {path.Carried} datagrams, {path.Moves} moves");
         for (int i = 0; i < texts.Length; i++)
             Assert.Equal(texts[i], client.Sent(4 * i).Bytes);
         Assert.Empty(client.Ends);

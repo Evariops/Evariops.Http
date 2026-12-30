@@ -21,6 +21,9 @@ Browsers come to it once a response over TLS has told them where it is, by a fie
 UDP is carried by io_uring where the system has it, and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says for TCP. Handlers are run by the
 thread pool either way.
 
+A connection goes on when the router of a client gives it another port or address. On io_uring it slows down when routers say that they fill up (ECN), before they
+drop anything.
+
 On a host that has several addresses, an endpoint of "any" answers each client from the address that it speaks to on io_uring. .NET's sockets cannot be told so, and
 the system chooses: listen there to the addresses that clients use, one by one.
 

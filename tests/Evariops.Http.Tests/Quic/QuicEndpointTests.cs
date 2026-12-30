@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using Evariops.Http.Hosting;
@@ -31,6 +32,131 @@ public sealed class QuicEndpointOnRingsTests() : QuicEndpointTests(HttpTransport
         await Stranger.SendToAsync(Hello(1, version: 2), there, Cancelled);
         SocketReceiveFromResult came = await Stranger.ReceiveFromAsync(new byte[2000], new IPEndPoint(IPAddress.Any, 0), Cancelled);
         Assert.Equal(there, came.RemoteEndPoint);
+    }
+
+    /// <summary>
+    /// RFC 9000, 13.4: what routers say of the client's datagrams is counted, and the server's say that they may be marked. OpenSSL tells nothing of that, and they say so no
+    /// more once it has acknowledged some.
+    /// </summary>
+    [Fact]
+    public async Task Marks_go_both_ways()
+    {
+        QuicEndpoint endpoint = Listen();
+        await using var relay = new RingRelay(endpoint.Address);
+        await using OpenSslQuic client = await ConnectAsync(relay.Address);
+        var body = new byte[300_000];
+        await AskAsync(client, new byte[1]); // from then on, the server has it
+        foreach ((RingDatagramMark mark, Func<MarksTold, long> count) in ((RingDatagramMark, Func<MarksTold, long>)[])
+            [(RingDatagramMark.Capable, static m => m.Capable), (RingDatagramMark.Capable1, static m => m.Capable1), (RingDatagramMark.Congested, static m => m.Congested)])
+        {
+            relay.Says = mark;
+            MarksTold before = Served!.Marked;
+            Assert.Equal(body, await AskAsync(client, body));
+            Assert.InRange(count(Served.Marked) - count(before), 250, 2000);
+        }
+
+        relay.Says = RingDatagramMark.None;
+        MarksTold last = Served!.Marked;
+        relay.Said.TryPeek(out RingDatagramMark first);
+        Assert.Equal(RingDatagramMark.Capable, first);
+        relay.Said.Clear();
+        Assert.Equal(body, await AskAsync(client, body));
+        Assert.InRange(Served.Marked.Capable + Served.Marked.Capable1 + Served.Marked.Congested, last.Capable + last.Capable1 + last.Congested, last.Capable + last.Capable1 + last.Congested + 20); // what was on its way
+        Assert.All(relay.Said, static mark => Assert.Equal(RingDatagramMark.None, mark));
+
+        // It is tried again where the client goes, on ten packets and no more, though many more leave at once
+        relay.Said.Clear();
+        await relay.MoveAsync();
+        for (int i = 0; i < 2; i++) // the first time, all of it may leave before the client has shown that it is there
+            Assert.Equal(body, await AskAsync(client, body));
+        Assert.InRange(relay.Said.Count(static mark => mark == RingDatagramMark.Capable), 1, 10);
+        Assert.InRange(relay.Said.Count, 500, 4000);
+    }
+}
+
+/// <summary>Stands between one client and the server, and says of their datagrams what a router would.</summary>
+internal sealed class RingRelay : IRingDatagramReceiver, IAsyncDisposable
+{
+    private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 4 * 1024 * 1024, SendBufferSize = 4 * 1024 * 1024 };
+    private readonly List<IRingDatagramEndpoint> _endpoints = [];
+    private readonly RingDatagramPath _server;
+    private volatile TaskCompletionSource<RingDatagramPort> _port = new();
+    private SocketAddress? _client;
+
+    public RingRelay(IPEndPoint server)
+    {
+        _server = new RingDatagramPath(server.Serialize());
+        _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        _ = MoveAsync();
+        _ = CarryAsync();
+    }
+
+    /// <summary>The server sees the client at another address from now on.</summary>
+    public Task MoveAsync()
+    {
+        var port = new TaskCompletionSource<RingDatagramPort>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _port = port;
+        IRingDatagramEndpoint endpoint = new RingTransport().Bind(new IPEndPoint(IPAddress.Loopback, 0), this);
+        _endpoints.Add(endpoint);
+        _socket.SendTo(new byte[1], endpoint.Address); // which tells the port
+        return port.Task;
+    }
+
+    public IPEndPoint Address => (IPEndPoint)_socket.LocalEndPoint!;
+
+    /// <summary>What it says of the client's.</summary>
+    public RingDatagramMark Says { get; set; }
+
+    /// <summary>What the server's say.</summary>
+    public ConcurrentQueue<RingDatagramMark> Said { get; } = new();
+
+    private async Task CarryAsync()
+    {
+        var from = new SocketAddress(AddressFamily.InterNetwork);
+        while (true)
+        {
+            RingDatagramPort port = await _port.Task;
+            RingDatagrams room = port.Rent();
+            int length;
+            try
+            {
+                length = await _socket.ReceiveFromAsync(room.Memory, SocketFlags.None, from);
+            }
+            catch (Exception e) when (e is SocketException or ObjectDisposedException)
+            {
+                room.Dispose();
+                return;
+            }
+
+            _client = from;
+            port.Send(room, length, 65_000, _server, Says);
+        }
+    }
+
+    void IRingDatagramReceiver.Receive(RingDatagramPort port, Span<byte> datagrams, int size, RingDatagramMark mark, in RingDatagramPath from)
+    {
+        if (size == 1)
+        {
+            _port.TrySetResult(port);
+            return;
+        }
+
+        for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(size, datagrams.Length)..])
+        {
+            Said.Enqueue(mark);
+            _socket.SendTo(datagrams[..Math.Min(size, datagrams.Length)], SocketFlags.None, _client!);
+        }
+    }
+
+    void IRingDatagramReceiver.EndReceive(RingDatagramPort port)
+    {
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _socket.Dispose();
+        foreach (IRingDatagramEndpoint endpoint in _endpoints)
+            await endpoint.DisposeAsync();
     }
 }
 
@@ -66,6 +192,9 @@ public abstract class QuicEndpointTests : IAsyncDisposable
 
     protected Socket Stranger => _stranger;
 
+    /// <summary>The last connection.</summary>
+    private protected QuicConnection? Served { get; private set; }
+
     protected static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
     private protected QuicEndpoint Listen(int backlog = 512, IPAddress? address = null)
@@ -81,6 +210,7 @@ public abstract class QuicEndpointTests : IAsyncDisposable
     {
         while (await endpoint.AcceptAsync() is { } connection)
         {
+            Served = (QuicConnection)connection;
             _ = Task.Run(async () =>
             {
                 await connection.ServeAsync(_router, null, isHttp2: false);
@@ -321,21 +451,45 @@ public abstract class QuicEndpointTests : IAsyncDisposable
         Assert.Equal(0, _endpoint!.Known);
     }
 
-    /// <summary>9: a client does not move, and nobody takes its place from another address with a packet of its own.</summary>
-    [Fact]
-    public async Task A_connection_stays_where_it_is()
+    /// <summary>RFC 9000, 9.3: the router of a client may give it another port at any time, or the client go from one network to another. Its connection goes on.</summary>
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("127.0.0.9")]
+    public async Task A_connection_follows_its_client(string address)
     {
         Listen();
         using var relay = new UdpRelay(_endpoint!.Address);
         await using OpenSslQuic client = await ConnectAsync(relay.Address);
-        Assert.Equal("root"u8.ToArray(), await AskAsync(client));
-        relay.Move();
-        Task<byte[]> answer = AskAsync(client);
-        await Task.Delay(200, Cancelled);
-        Assert.False(answer.IsCompleted);
+        var body = new byte[1_000_000];
+        new Random(1).NextBytes(body);
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.Equal(body, await AskAsync(client, body));
+            Task<byte[]> answer = AskAsync(client, body);
+            await Task.Delay(i, Cancelled);
+            relay.Move(IPAddress.Parse(address)); // meanwhile
+            Assert.Equal(body, await answer);
+        }
+
         Assert.Equal(1, _endpoint.Known);
-        client.Close(0);
-        await Assert.ThrowsAnyAsync<IOException>(() => answer);
+    }
+
+    /// <summary>
+    /// 9: nobody goes elsewhere before the handshake is over, but a router asks nobody. The client has heard nothing, and says its hello again from where it is: it gets a connection
+    /// there, and the first one is given up.
+    /// </summary>
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("127.0.0.9")]
+    public async Task A_client_that_goes_elsewhere_during_its_handshake_gets_another_connection(string address)
+    {
+        Listen();
+        using var relay = new UdpRelay(_endpoint!.Address) { MovesOnceAnswered = IPAddress.Parse(address) };
+        await using OpenSslQuic client = await ConnectAsync(relay.Address);
+        Assert.Null(relay.MovesOnceAnswered);
+        var body = new byte[100_000];
+        Assert.Equal(body, await AskAsync(client, body));
+        Assert.Equal(2, _endpoint.Known);
     }
 
     /// <summary>An address is one endpoint's until that is disposed, and free from then on.</summary>
