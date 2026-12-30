@@ -37,6 +37,8 @@ internal sealed class UdpSocket : UdpPort, IDisposable
     private const int MostTouched = 32;   // connections that something came for, before any answers
     private const int MostKept = 64;      // rooms that wait to be written to, once a rush is over
 
+    private const int MostWait = 20;      // milliseconds, for the kernel to have room for what leaves
+
     private const int BufferSize = 4 * 1024 * 1024; // of the kernel, which gives no more than it is told to (net.core.rmem_max)
 
     private readonly Socket _socket;
@@ -83,6 +85,7 @@ internal sealed class UdpSocket : UdpPort, IDisposable
         const int SocketLevel = 1, ReusePort = 15, Ip = 0, IpDiscover = 10, IpV6 = 41, IpV6Discover = 23, Udp = 17, UdpSegment = 103;
         const int Probe = 3; // whole or not at all, whatever the kernel thinks of the path (RFC 9000, 14)
         (_socket.ReceiveBufferSize, _socket.SendBufferSize) = (BufferSize, BufferSize);
+        _socket.SendTimeout = MostWait;
         if (address.Address.Equals(IPAddress.IPv6Any))
             _socket.DualMode = true;
 
@@ -158,74 +161,43 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 
     public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to, Mark mark = Mark.None)
     {
-        ValueTask sending = SendAsync(room.Memory[..length], to.Address);
-        if (!sending.IsCompletedSuccessfully)
-            return WaitAsync(sending, room);
+        Send(room.Memory.Span[..length], to.Address);
         room.Dispose();
         return default;
     }
 
-    private static async ValueTask WaitAsync(ValueTask sending, IMemoryOwner<byte> room)
+    /// <summary>
+    /// By the call that does not come back before the kernel has the datagrams, which it nearly always takes at once: it waits for <see cref="MostWait"/> at the most, and they are lost then. Those of
+    /// .NET that are awaited share what they send with among all the threads that send by a socket, and one may take the address of another away (.NET 10 and 11: SendToAsync, with a SocketAddress).
+    /// </summary>
+    private void Send(ReadOnlySpan<byte> datagrams, SocketAddress to)
     {
-        await sending.ConfigureAwait(false);
-        room.Dispose();
-    }
-
-    private ValueTask SendAsync(ReadOnlyMemory<byte> datagrams, SocketAddress to)
-    {
-        if (datagrams.Length <= QuicLink.LeastDatagram || _sendsTogether)
+        if (datagrams.Length > QuicLink.LeastDatagram && _sendsTogether)
         {
-            try
-            {
-                ValueTask<int> sending = _socket.SendToAsync(datagrams, SocketFlags.None, to);
-                if (!sending.IsCompleted)
-                    return WaitAsync(sending, datagrams, to);
-                sending.GetAwaiter().GetResult();
-                return default;
-            }
-            catch (SocketException) when (datagrams.Length > QuicLink.LeastDatagram)
-            {
-                _sendsTogether = false; // this network card does not cut them, nor does the kernel for it
-            }
-            catch (Exception e) when (e is SocketException or ObjectDisposedException)
-            {
-                return default;
-            }
+            SocketError error = TrySend(datagrams, to);
+            if (error is SocketError.Success or SocketError.TimedOut or SocketError.OperationAborted)
+                return;
+            _sendsTogether = false; // this network card does not cut them, nor does the kernel for it
         }
 
-        return SendEachAsync(datagrams, to);
+        for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(datagrams.Length, QuicLink.LeastDatagram)..])
+            TrySend(datagrams[..Math.Min(datagrams.Length, QuicLink.LeastDatagram)], to);
     }
 
-    private async ValueTask WaitAsync(ValueTask<int> sending, ReadOnlyMemory<byte> datagrams, SocketAddress to)
+    private SocketError TrySend(ReadOnlySpan<byte> datagrams, SocketAddress to)
     {
         try
         {
-            await sending.ConfigureAwait(false);
-            return;
+            _socket.SendTo(datagrams, SocketFlags.None, to);
+            return SocketError.Success;
         }
-        catch (SocketException) when (datagrams.Length > QuicLink.LeastDatagram)
+        catch (SocketException e)
         {
-            _sendsTogether = false;
+            return e.SocketErrorCode; // or it says that another did not go through
         }
-        catch (Exception e) when (e is SocketException or ObjectDisposedException)
+        catch (ObjectDisposedException)
         {
-            return;
-        }
-
-        await SendEachAsync(datagrams, to).ConfigureAwait(false);
-    }
-
-    private async ValueTask SendEachAsync(ReadOnlyMemory<byte> datagrams, SocketAddress to)
-    {
-        for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(datagrams.Length, QuicLink.LeastDatagram)..])
-        {
-            try
-            {
-                await _socket.SendToAsync(datagrams[..Math.Min(datagrams.Length, QuicLink.LeastDatagram)], SocketFlags.None, to).ConfigureAwait(false);
-            }
-            catch (Exception e) when (e is SocketException or ObjectDisposedException)
-            {
-            }
+            return SocketError.OperationAborted;
         }
     }
 

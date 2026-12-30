@@ -69,4 +69,44 @@ public sealed class UdpSocketTests
             socket.Dispose();
         UdpSocket.Open(address, 1)[0].Dispose(); // it is free
     }
+
+    /// <summary>Connections of one port answer at once, each on its own thread: none takes the address of another away, nor its datagrams.</summary>
+    [Fact]
+    public async Task Many_send_at_once_each_to_its_own_client()
+    {
+        const int Clients = 8, Each = 20_000;
+        using UdpSocket port = UdpSocket.Open(new IPEndPoint(IPAddress.Loopback, 0), 1)[0];
+        var clients = new List<Socket>();
+        try
+        {
+            for (int i = 0; i < Clients; i++)
+            {
+                clients.Add(new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp));
+                clients[i].Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            }
+
+            await Task.WhenAll(clients.Select((client, number) => Task.Run(async () =>
+            {
+                var to = new UdpPeer(new RingDatagramPath(((IPEndPoint)client.LocalEndPoint!).Serialize()));
+                for (int i = 0; i < Each; i++)
+                {
+                    IMemoryOwner<byte> room = port.Rent();
+                    room.Memory.Span[0] = (byte)number;
+                    await port.SendAsync(room, 1, to);
+                }
+            }, TestContext.Current.CancellationToken))).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+            byte[] got = new byte[2];
+            for (int i = 0; i < Clients; i++)
+            {
+                Assert.True(clients[i].Available > 0);
+                while (clients[i].Available > 0)
+                    Assert.Equal((1, i), (clients[i].Receive(got), got[0]));
+            }
+        }
+        finally
+        {
+            clients.ForEach(static c => c.Dispose());
+        }
+    }
 }
