@@ -261,6 +261,7 @@ public abstract class TlsHandshakes : IDisposable
     [InlineData("4.5.3: a proof of something else", (int)TlsAlert.DecryptError)]
     [InlineData("4.5.3: a proof too short", (int)TlsAlert.DecodeError)]
     [InlineData("4.5.3: a proof that is said to be of 64 KB", (int)TlsAlert.DecodeError)] // and is not waited for
+    [InlineData("4.5.3: a proof that is said to be of 16 MB", (int)TlsAlert.DecodeError)]
     [InlineData("5.1: something behind it", (int)TlsAlert.UnexpectedMessage)]
     public void A_client_that_finishes_wrongly_is_refused(string what, int alert)
     {
@@ -273,6 +274,7 @@ public abstract class TlsHandshakes : IDisposable
             "a proof of something else" => [.. finish[..^1], (byte)(finish[^1] ^ 1)],
             "a proof too short" => Message(20, finish[HeaderLength..^1]),
             "a proof that is said to be of 64 KB" => [20, 1, 0, 0],
+            "a proof that is said to be of 16 MB" => [20, 0xFF, 0xFF, 0xFF],
             _ => [.. finish, 20],
         };
         Assert.Equal((TlsAlert)alert, Refused(server, TlsLevel.Handshake, finish));

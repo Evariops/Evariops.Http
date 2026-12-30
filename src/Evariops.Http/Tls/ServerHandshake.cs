@@ -78,10 +78,10 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         if (came.Length < Header)
             return;
         int length = (came[1] << 16) | (came[2] << 8) | came[3];
-        if (length > MostHello)
-            throw new TlsException(TlsAlert.IllegalParameter, "A message is too long.");
         if (level == TlsLevel.Handshake && length != _keys!.Length)
             throw new TlsException(TlsAlert.DecodeError, "The client finishes by what is no hash.");
+        if (length > MostHello)
+            throw new TlsException(TlsAlert.IllegalParameter, "A message is too long.");
         if (came.Length < Header + length)
             return;
         if (came.Length > Header + length)
