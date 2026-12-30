@@ -248,8 +248,8 @@ public abstract class ListeningTests
             return asked.Count < 3 ? throw new SocketException((int)SocketError.AddressAlreadyInUse) : new Http.Quic.QuicEndpoint(address, offer, context);
         }, null);
         server.Start();
-        Assert.Equal(3, asked.Count);
-        Assert.Equal([asked[2], asked[2]], server.Addresses.Select(static a => a.Port));
+        Assert.True(asked.Count >= 3); // another program may have the third for true
+        Assert.Equal([asked[^1], asked[^1]], server.Addresses.Select(static a => a.Port));
         await AssertHelloOverQuicAsync(server.Addresses[1], identity);
     }
 

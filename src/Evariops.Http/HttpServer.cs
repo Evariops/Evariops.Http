@@ -236,8 +236,8 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         }
     }
 
-    /// <summary>Nobody waits for its connections: it refuses them.</summary>
-    private static void Forsake(ServerListener listener) => _ = listener.DisposeAsync().AsTask();
+    /// <summary>Nobody waits for its connections: it refuses them, and its address is free again once this returns, for whoever tries once more.</summary>
+    private static void Forsake(ServerListener listener) => listener.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5));
 
     /// <summary>Listens to an endpoint, and to HTTP/3 beside it.</summary>
     private void ListenTo(Endpoint endpoint, ListenerContext context, List<(ServerListener, Endpoint)> listeners, List<(ServerListener, Endpoint)> http3)
