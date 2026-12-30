@@ -48,7 +48,7 @@ public abstract class LogTests
             $"Listening at https://{server.Addresses[3]} (HTTP/3, TLS {profiles})",
         ], _book.Lines.Select(static l => l.Message));
         await server.StopAsync(Cancelled);
-        Assert.Equal(["Stopping, with 0 connections open", "Stopped"], _book.Lines[4..].Select(static l => l.Message));
+        Assert.Equal(["Stopping, with 0 connections open. Last orders, please", "Stopped. It was a pleasure to serve"], _book.Lines[4..].Select(static l => l.Message));
         Assert.All(_book.Lines, static l => Assert.Equal(LogLevel.Information, l.Level));
     }
 

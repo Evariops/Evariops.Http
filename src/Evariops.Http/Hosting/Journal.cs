@@ -47,13 +47,13 @@ internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = nul
     [LoggerMessage(14, LogLevel.Information, "Listening at {Address} ({Protocols})")]
     public partial void Listening(string address, string protocols);
 
-    [LoggerMessage(15, LogLevel.Information, "io_uring is not to be had here, and .NET's sockets carry the connections. In a container, it is for its seccomp profile to allow it")]
+    [LoggerMessage(15, LogLevel.Information, "io_uring is not to be had here, and .NET's sockets carry the connections: they were not asked, and do not complain. In a container, it is for its seccomp profile to allow it")]
     public partial void HasNoRings();
 
-    [LoggerMessage(16, LogLevel.Information, "Stopping, with {Connections} connections open")]
+    [LoggerMessage(16, LogLevel.Information, "Stopping, with {Connections} connections open. Last orders, please")]
     public partial void Stopping(int connections);
 
-    [LoggerMessage(17, LogLevel.Information, "Stopped")]
+    [LoggerMessage(17, LogLevel.Information, "Stopped. It was a pleasure to serve")]
     public partial void Stopped();
 
     [LoggerMessage(18, LogLevel.Warning, "{Connections} connections are cut, for they did not end in time")]
