@@ -131,7 +131,8 @@ A query that has a name twice, `?role=user&role=admin`, has no one value for it:
 them all: by an array, or by `exchange.Request.GetQueryValues("role"u8)`.
 
 The code that does this is generated as the application is built, and nothing is looked up as it runs: it is what one would write, and it goes through trimming and native compilation. What it cannot do is an error of
-the build (`EVHTTP001` and those that follow), and so is `exchange => SaveAsync(exchange)`, that nobody would wait for.
+the build (`EVHTTP001` and those that follow). So is `exchange => SaveAsync(exchange)`, that nobody would wait for, and `exchange => Reply.NotFound()`, that nobody would get: with its type, `(Exchange exchange) => Reply.NotFound()`, it
+is the response.
 
 ### An exchange is of one request
 

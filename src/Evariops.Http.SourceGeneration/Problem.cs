@@ -20,7 +20,7 @@ internal sealed record Problem(DiagnosticDescriptor Rule, string File, TextSpan 
         Parameter = Rule_("EVHTTP001", "A parameter of a handler cannot be given", "The handler cannot be given '{0}': {1}", DiagnosticSeverity.Error),
         Result = Rule_("EVHTTP002", "The result of a handler cannot be sent", "A '{0}' cannot be sent as a response: {1}", DiagnosticSeverity.Error),
         NotAwaited = Rule_("EVHTTP003", "Nobody waits for a handler", "Nobody waits for this '{0}', and the request ends before it: write 'async {1} => await ...'", DiagnosticSeverity.Error),
-        Lost = Rule_("EVHTTP004", "The result of a handler is lost", "Nobody gets this '{0}': write '(Exchange {1}) => ...' for it to be the response", DiagnosticSeverity.Warning),
+        Lost = Rule_("EVHTTP004", "The result of a handler is lost", "Nobody gets this '{0}': write '(Exchange {1}) => ...' for it to be the response", DiagnosticSeverity.Error),
         Unknown = Rule_("EVHTTP005", "What a handler takes is not known", "What the handler takes is not known here: {1}", DiagnosticSeverity.Error),
         Unused = Rule_("EVHTTP006", "A handler does not take a parameter of its path", "The path has '{0}', and the handler does not take it", DiagnosticSeverity.Warning);
 }
