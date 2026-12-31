@@ -102,6 +102,53 @@ public sealed class BytesOfStreamsTests
         Assert.Equal(QuicError.Internal, error.Error);
     }
 
+    /// <summary>What was taken is the reader's: what comes next, and what had come behind a hole, is written elsewhere.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void What_was_taken_does_not_change(int seed)
+    {
+        var random = new Random(seed);
+        var text = new byte[200_000];
+        random.NextBytes(text);
+        var incoming = new Incoming();
+        List<(int At, int Length)> pieces = [];
+        for (int at = 0, length; at < text.Length; at += length)
+            pieces.Add((at, length = Math.Min(1 + random.Next(1200), text.Length - at)));
+        for (int i = 0; i < pieces.Count; i++) // each comes a little out of its place
+        {
+            int other = Math.Min(pieces.Count - 1, i + random.Next(random.Next(10) == 0 ? 40 : 3));
+            (pieces[i], pieces[other]) = (pieces[other], pieces[i]);
+        }
+
+        var taken = new List<(int At, ReadOnlyMemory<byte> Bytes, byte[] Array)>();
+        int read = 0;
+        foreach ((int at, int length) in pieces)
+        {
+            incoming.Write(at, text.AsSpan(at, length));
+            if (random.Next(4) != 0)
+                continue;
+            ReadOnlyMemory<byte> piece = incoming.Take(out byte[]? array);
+            Assert.Equal(piece.IsEmpty, array is null);
+            if (array is null)
+                continue;
+            taken.Add((read, piece, array));
+            read += piece.Length;
+            Assert.Equal(read, incoming.Read);
+            foreach ((int from, ReadOnlyMemory<byte> bytes, _) in taken)
+                Assert.True(bytes.Span.SequenceEqual(text.AsSpan(from, bytes.Length)));
+            if (taken.Count > 3)
+            {
+                taken[0].Array.AsSpan().Fill(0xEE); // whoever has it does with it what they like
+                ArrayPool<byte>.Shared.Return(taken[0].Array);
+                taken.RemoveAt(0);
+            }
+        }
+
+        Assert.True(incoming.Take(out _).Span.SequenceEqual(text.AsSpan(read)));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

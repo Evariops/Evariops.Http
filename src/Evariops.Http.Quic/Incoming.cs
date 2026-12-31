@@ -66,6 +66,33 @@ internal sealed class Incoming
         _start = 0;
     }
 
+    /// <summary>
+    /// Takes what may be read, with the array of the pool that it lies in, which is for who takes it to give back. What is behind a hole goes on in another: whichever of the two is shorter is copied, so that a client that
+    /// leaves many holes has no more copied than it sends.
+    /// </summary>
+    public ReadOnlyMemory<byte> Take(out byte[]? array)
+    {
+        int count = (int)(Ready - Read), behind = (int)(_end - Ready);
+        array = null;
+        if (count == 0)
+            return default;
+        if (behind > count)
+        {
+            array = ArrayPool<byte>.Shared.Rent(count);
+            Bytes.CopyTo(array);
+            Consume(count);
+            return array.AsMemory(0, count);
+        }
+
+        array = _bytes;
+        ReadOnlyMemory<byte> piece = array.AsMemory(_start, count);
+        _bytes = behind == 0 ? [] : ArrayPool<byte>.Shared.Rent(behind);
+        array.AsSpan(_start + count, behind).CopyTo(_bytes);
+        _start = 0;
+        Read += count;
+        return piece;
+    }
+
     /// <summary>So many of <see cref="Bytes"/> were read.</summary>
     public void Consume(int count)
     {

@@ -482,9 +482,9 @@ internal sealed class Http3Connection
 
     private static async ValueTask<bool> PullAsync(IQuicStream stream, PooledBuffer came)
     {
-        int count = await stream.ReadAsync(came.GetMemory(256)).ConfigureAwait(false);
-        came.Advance(count);
-        return count > 0;
+        ReadOnlyMemory<byte> piece = await stream.ReadAsync().ConfigureAwait(false);
+        came.Write(piece.Span);
+        return piece.Length > 0;
     }
 
     /// <summary>The next integer, or -1: the stream has ended before it.</summary>

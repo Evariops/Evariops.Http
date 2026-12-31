@@ -12,6 +12,7 @@ namespace Evariops.Http.Http2;
 internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 {
     private const int MostWaiting = 64 * 1024; // of what is written before its writer waits
+    private const int Ahead = 8;               // times what came of a body that is read whole is what it has room for
 
     /// <summary>What is of one request, beside what each version has of them: made anew by <see cref="Begin"/>.</summary>
     private struct Turn
@@ -26,6 +27,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
         // The request
         public long BodyReceived, Before, Given;
+        public long Ahead;             // of the room for it, that nothing has come for yet
         public bool WantsWhole, HasTold;
         public int Most;
         public int Waited, Stuck;      // seconds, for the body and for room
@@ -129,7 +131,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     public void Release()
     {
         ReleaseHead();
-        connection.KeepsNoMore(_receiving.Length + _reading.Length);
+        connection.KeepsNoMore(_receiving.Length + _reading.Length + _turn.Ahead);
+        _turn.Ahead = 0;
         _receiving.Release();
         _reading.Release();
         GiveUpRest();
@@ -155,6 +158,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
         if (!data.IsEmpty)
         {
+            if (_turn.WantsWhole && Length > 0)
+                MakeRoom(data.Length);
             _receiving.Write(data);
             if (_turn.WantsWhole)
                 connection.Read(this, data.Length); // the client is not to wait for the end before it sends it
@@ -164,6 +169,24 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         if (isLast || !_turn.WantsWhole || _receiving.Length > _turn.Most)
             _readable.Set();
         return true;
+    }
+
+    /// <summary>
+    /// Room for so many bytes more of a body that is read whole, and for some of those that it is told to have: a few times what came, so that what is there is not copied each time that there is more. That counts as if it
+    /// had come.
+    /// </summary>
+    private void MakeRoom(int more)
+    {
+        long known = Math.Min(_turn.Ahead, more);
+        connection.KeepsNoMore(known); // it has come, and counts for that
+        _turn.Ahead -= known;
+        if (_receiving.Free >= more)
+            return;
+        long come = _receiving.Length + more, ahead = Math.Min(Length, Ahead * come) - come;
+        if (ahead <= 0 || !connection.TryKeep(ahead))
+            return;
+        _turn.Ahead += ahead;
+        _receiving.GetSpan((int)(more + ahead));
     }
 
     internal override ValueTask<ReadOnlyMemory<byte>> ReadWholeAsync(int most)

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using Evariops.Http.Buffers;
 using Evariops.Http.Http3;
 using Evariops.Http.Protocol;
 
@@ -56,41 +57,54 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     // ---- For who serves it --------------------------------------------------------------------------------------
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<int> ReadAsync(Memory<byte> into)
+    public async ValueTask<ReadOnlyMemory<byte>> ReadAsync()
     {
         while (true)
         {
             ValueTask more;
             bool tells;
-            int count;
+            ReadOnlyMemory<byte> piece;
             lock (link.Hold)
             {
+                tells = TakeBack();
                 if (_readError is not null)
                     throw new IOException(_readError.Message, _readError);
-                count = Math.Min(into.Length, _in.Bytes.Length);
-                _in.Bytes[..count].CopyTo(into.Span);
-                _in.Consume(count);
+                piece = _in.Take(out _given);
+                _givenLength = piece.Length;
                 _isEnded = _in.Read == _finalSize;
-                tells = link.Consume(count) | GiveRoom();
-                more = count > 0 || _isEnded ? default : _readable.Wait();
+                more = _givenLength > 0 || _isEnded ? default : _readable.Wait();
                 if (_isEnded)
                     link.Settle(this);
             }
 
             if (tells)
                 link.Wake();
-            if (count > 0 || _isEnded)
-                return count;
+            if (piece.Length > 0 || _isEnded)
+                return piece;
             await more.ConfigureAwait(false);
         }
+    }
+
+    // What the reader has: it lies in this array of the pool, and counts as if it were not read
+    private byte[]? _given;
+    private int _givenLength;
+
+    /// <summary>The reader is done with what it had, and the client may send as much again. Gives whether it is to be told.</summary>
+    private bool TakeBack()
+    {
+        Unsent.GiveBack(_given);
+        int count = _givenLength;
+        (_given, _givenLength) = (null, 0);
+        return count > 0 && !_isReadOver && link.Consume(count) | GiveRoom();
     }
 
     /// <summary>Lets the client go on once it has used half of what it may: a word for each byte would be more words than bytes.</summary>
     private bool GiveRoom()
     {
-        if (_finalSize >= 0 || _in.Read + window - _allowed < window / 2)
+        long used = _in.Read - _givenLength;
+        if (_finalSize >= 0 || used + window - _allowed < window / 2)
             return false;
-        _allowed = _in.Read + window;
+        _allowed = used + window;
         _tellsRoom = true;
         link.Queue(this);
         return true;
@@ -170,6 +184,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         lock (link.Hold)
         {
             _isDisposed = true;
+            TakeBack();
             if (!_ends)
                 Reset((long)Http3Error.RequestCancelled, GivenUp("server"));
             if (window > 0 && !_isEnded && !_isReadOver)
@@ -254,7 +269,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     /// <summary>Nothing more is read. What came counts as if it had been: the client has its room back for other streams.</summary>
     private void EndRead(IOException error)
     {
-        link.Consume(_came - _in.Read);
+        link.Consume(_came - _in.Read + _givenLength);
         _isReadOver = true;
         _tellsRoom = false;
         _readError = error;

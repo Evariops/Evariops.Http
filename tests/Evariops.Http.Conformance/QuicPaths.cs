@@ -28,9 +28,8 @@ public sealed class QuicPaths(CnsaIdentity cnsa, ITestOutputHelper output) : ICl
     {
         while (true)
         {
-            var bytes = new byte[7000];
-            int count = await stream.ReadAsync(bytes);
-            await stream.WriteAsync(bytes.AsMemory(0, count), isLast: stream.IsEnded);
+            ReadOnlyMemory<byte> piece = await stream.ReadAsync();
+            await stream.WriteAsync(piece, isLast: stream.IsEnded);
             if (stream.IsEnded)
                 break;
         }

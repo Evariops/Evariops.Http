@@ -229,6 +229,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     private bool TryCut(ref ReadOnlySequence<byte> rest, PooledBuffer into)
     {
         ReadOnlySpan<byte> first = rest.FirstSpan;
+        Span<byte> header = stackalloc byte[RecordKeys.Header];
         int length = RecordKeys.Header;
         if (first.Length >= RecordKeys.Header)
         {
@@ -238,7 +239,6 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         {
             if (rest.Length < RecordKeys.Header)
                 return false;
-            Span<byte> header = stackalloc byte[RecordKeys.Header];
             rest.Slice(0, RecordKeys.Header).CopyTo(header);
             length += LengthOf(header);
         }
@@ -251,6 +251,17 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         {
             if (rest.Length < length)
                 return false;
+            rest.Slice(0, RecordKeys.Header).CopyTo(header);
+            if (header[0] == RecordType.Application && _theirs is not null)
+            {
+                // It lies in several pieces: what it holds is put together where its text goes, and opened there
+                Span<byte> held = into.GetSpan(length - RecordKeys.Header)[..(length - RecordKeys.Header)];
+                rest.Slice(RecordKeys.Header, held.Length).CopyTo(held);
+                Open(header, held, into);
+                rest = rest.Slice(length);
+                return true;
+            }
+
             byte[] whole = ArrayPool<byte>.Shared.Rent(length);
             try
             {
@@ -294,18 +305,25 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 
         if (_theirs is null)
         {
-            if (!IsEarly(record))
+            if (!IsEarly(record.Length))
                 throw Unexpected();
             return;
         }
 
-        Span<byte> text = into.GetSpan(record.Length);
+        Open(record[..RecordKeys.Header], record[RecordKeys.Header..], into);
+    }
+
+    /// <summary>Takes a record that is protected. What it holds may lie already where the next text goes.</summary>
+    private void Open(ReadOnlySpan<byte> header, ReadOnlySpan<byte> held, PooledBuffer into)
+    {
+        Span<byte> text = into.GetSpan(held.Length);
         int length;
+        byte type;
         try
         {
-            length = _theirs.Open(record, text, out type);
+            length = _theirs!.Open(header, held, text, out type);
         }
-        catch (TlsException e) when (e.Alert == TlsAlert.BadRecordMac && IsEarly(record))
+        catch (TlsException e) when (e.Alert == TlsAlert.BadRecordMac && IsEarly(RecordKeys.Header + held.Length))
         {
             return;
         }
@@ -362,11 +380,11 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     /// What a client sends before the handshake that would let it, for it has a session of another server's in mind (RFC 9846, 4.3.10). The server said that it
     /// does not take it, and it is known by its keys: they are none that the server has.
     /// </summary>
-    private bool IsEarly(ReadOnlySpan<byte> record)
+    private bool IsEarly(int length)
     {
         if (_handshake is not { HasEarlyData: true, IsInside: false } || _early <= 0)
             return false;
-        _early -= Math.Max(record.Length, LeastEarly); // each costs an attempt to open it
+        _early -= Math.Max(length, LeastEarly); // each costs an attempt to open it
         return true;
     }
 

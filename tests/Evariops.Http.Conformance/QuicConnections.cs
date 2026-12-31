@@ -408,23 +408,36 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
         Assert.False(client.Link.AcceptAsync().IsCompleted);
     }
 
-    /// <summary>4.1: the client may send more once half of what it sent is read, on a stream and on all of them.</summary>
+    /// <summary>4.1: the client may send more once half of what it sent is read, on a stream and on all of them. It is once the server reads on: until then, it has what it was given.</summary>
     [Fact]
     public async Task The_client_has_its_room_back_as_it_is_read()
     {
         QuicClient client = Client().Connect();
-        for (int i = 0; i < 20; i++)
-            client.Say(Stream(0, 1000 * i, new byte[1000]));
+        void Say(int from, int to)
+        {
+            for (int length; from < to; from += length)
+            {
+                length = Math.Min(1000, to - from);
+                client.Say(Stream(0, from, new byte[length]));
+            }
+        }
+
+        Say(0, 9_999);
         IQuicStream stream = await AcceptAsync(client);
-        await ReadAsync(stream, 9_999);
+        Assert.Equal(9_999, (await stream.ReadAsync()).Length);
+        ValueTask<ReadOnlyMemory<byte>> next = stream.ReadAsync();
+        Say(9_999, 10_000);
+        Assert.Equal(1, (await next).Length);
         client.Hear();
         Assert.DoesNotContain(client.Heard, static h => h.Type is FrameType.MaxStreamData or FrameType.MaxData);
         int wakes = client.Wakes;
-        await ReadAsync(stream, 1);
+        next = stream.ReadAsync();
         Assert.True(client.Wakes > wakes);
         client.Hear();
         Assert.Equal([0, 30_000], Assert.Single(client.Heard, static h => h.Type == FrameType.MaxStreamData).Numbers);
-        await ReadAsync(stream, 10_000);
+        Say(10_000, 20_000);
+        for (int left = 10_000; left > 0; next = stream.ReadAsync())
+            left -= (await next).Length;
         client.Hear();
         Assert.Equal([60_000], Assert.Single(client.Heard, static h => h.Type == FrameType.MaxData).Numbers);
         Assert.Equal([0, 40_000], client.Heard.Last(static h => h.Type == FrameType.MaxStreamData).Numbers);

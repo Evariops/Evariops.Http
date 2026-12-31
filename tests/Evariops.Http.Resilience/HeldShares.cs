@@ -2,6 +2,7 @@ using System.Text;
 using Evariops.Http.Buffers;
 using Evariops.Http.Tests;
 using Evariops.Http.Tests.Http2;
+using Evariops.Http.Tests.Http3;
 
 namespace Evariops.Http.Resilience;
 
@@ -100,6 +101,50 @@ public sealed class HeldShares : IDisposable
         await connection.SendAsync(new byte[20_000]);
         Assert.InRange(Counted, 20_000, 8 * 40_000); // an array has a power of two
         await connection.EndAsync();
+    }
+
+    /// <summary>The same over HTTP/2, until its client gives it up.</summary>
+    [Fact]
+    public async Task Nor_has_one_of_HTTP2()
+    {
+        const int Frame = 16_000;
+        var connection = new EngineConnection(new Router().MapPost("/", static async x => await x.Request.ReadWholeAsync()), isHttp2: true);
+        await connection.SendAsync([.. FrameClient.Preface, .. FrameClient.Frame(FrameClient.Headers, FrameClient.EndHeaders, 1, [0x83, 0x86, 0x84, .. FrameClient.Literal(":authority", "a"), .. FrameClient.Literal("content-length", "30000000")])]);
+        Assert.Equal(0, Counted);
+        for (int i = 1; i <= 20; i++)
+        {
+            await connection.SendAsync(FrameClient.Frame(FrameClient.Data, 0, 1, new byte[Frame]));
+            Assert.InRange(Counted, i * Frame, 8 * 2 * i * Frame);
+        }
+
+        await connection.SendAsync(FrameClient.Frame(FrameClient.RstStream, 0, 1, [0, 0, 0, 8]));
+        Assert.Equal(0, Counted);
+        await connection.LeaveAsync();
+        await connection.Served;
+    }
+
+    /// <summary>And over HTTP/3.</summary>
+    [Fact]
+    public async Task Nor_has_one_of_HTTP3()
+    {
+        const int Frame = 16_000;
+        var connection = new QuicInMemory(new Router().MapPost("/", static async x => await x.Request.ReadWholeAsync()));
+        QuicInMemoryStream stream = connection.Open(window: 1000);
+        await stream.SendAsync(Http3Client.Block([.. Http3Client.Request("POST", "/"), Http3Client.Literal("content-length", "30000000")]));
+        await stream.TakenAsync();
+        Assert.Equal(0, Counted);
+        for (int i = 1; i <= 20; i++)
+        {
+            await stream.SendAsync(Http3Client.Frame(Http3Client.Data, new byte[Frame]));
+            await stream.TakenAsync();
+            Assert.InRange(Counted, i * Frame, 8 * 2 * i * Frame);
+        }
+
+        connection.Leave();
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        for (int i = 0; i < 500 && Counted > 0; i++) // the stream ends by itself
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        Assert.Equal(0, Counted);
     }
 
     /// <summary>Nor is anybody refused for what was meant for the rest of it: once there is little memory, a body has that of what came.</summary>

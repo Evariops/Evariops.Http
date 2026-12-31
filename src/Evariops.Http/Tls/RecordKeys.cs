@@ -120,14 +120,17 @@ internal sealed class RecordKeys : IDisposable
 
     /// <summary>Opens a whole record into <paramref name="text"/>, which has room for as many bytes. Gives how many it holds, and of what.</summary>
     /// <exception cref="TlsException">It is not the one that the other end made after the last.</exception>
-    public int Open(ReadOnlySpan<byte> record, Span<byte> text, out byte type)
+    public int Open(ReadOnlySpan<byte> record, Span<byte> text, out byte type) => Open(record[..Header], record[Header..], text, out type);
+
+    /// <summary>The same for a record whose header lies elsewhere. What it holds may lie where its text goes, and nothing of it does then if this fails.</summary>
+    public int Open(ReadOnlySpan<byte> header, ReadOnlySpan<byte> held, Span<byte> text, out byte type)
     {
-        int length = record.Length - Header - Tag;
+        int length = held.Length - Tag;
         if (length < 0)
             throw new TlsException(TlsAlert.BadRecordMac, "A record is too short to be one.");
         Span<byte> nonce = stackalloc byte[Nonce], inner = text[..length];
         WriteNonce(nonce);
-        if (!_cipher.TryOpen(nonce, record.Slice(Header, length), record[^Tag..], inner, record[..Header]))
+        if (!_cipher.TryOpen(nonce, held[..length], held[^Tag..], inner, header))
             throw new TlsException(TlsAlert.BadRecordMac, "A record is not of this connection, or not in its place.");
 
         Count++;

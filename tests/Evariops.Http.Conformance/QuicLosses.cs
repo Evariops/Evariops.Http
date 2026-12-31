@@ -208,7 +208,8 @@ public sealed class QuicLosses(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>,
         ["room on a stream"] = (FrameType.MaxStreamData, static async (c, s) =>
         {
             c.Send(c.Packet(Application, Stream(0, 1, new byte[15_000])));
-            await s.ReadAsync(new byte[15_000]);
+            await s.ReadAsync();
+            _ = s.ReadAsync(); // the next, for which there is nothing yet: the server is done with what came
         }),
         ["room on all of them"] = (FrameType.MaxData, static (c, _) => Do(() => c.Send(c.Packet(Application, Frame(FrameType.ResetStream, 4, 0, 20_000))))),
         ["other streams"] = (FrameType.MaxOneWayStreams, static async (c, _) =>
@@ -280,16 +281,18 @@ public sealed class QuicLosses(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>,
         client.HearAll();
         Lose(client);
         client.Send(client.Packet(Application, [.. Stream(0, 1, new byte[15_000]), .. Frame(FrameType.ResetStream, 4, 0, 20_000)]));
-        await stream.ReadAsync(new byte[15_000]);
+        await stream.ReadAsync();
+        ValueTask<ReadOnlyMemory<byte>> next = stream.ReadAsync(); // the server is done with what came
         client.Hear();
         client.Send(client.Packet(Application, [.. Stream(0, 15_001, new byte[15_000]), .. Frame(FrameType.ResetStream, 8, 0, 5_000)]));
-        await stream.ReadAsync(new byte[15_000]);
+        await next;
+        _ = stream.ReadAsync();
         client.Hear();
         await WriteAsync(client, stream, 3);
         client.AcknowledgeAll();
         client.HearAll();
-        Assert.Equal([[0, 50_000]], client.Heard.Where(static h => h.Type == FrameType.MaxStreamData).Select(static h => h.Numbers));
-        Assert.Equal([[80_000]], client.Heard.Where(static h => h.Type == FrameType.MaxData).Select(static h => h.Numbers));
+        Assert.Equal([[0, 50_001]], client.Heard.Where(static h => h.Type == FrameType.MaxStreamData).Select(static h => h.Numbers));
+        Assert.Equal([[80_001]], client.Heard.Where(static h => h.Type == FrameType.MaxData).Select(static h => h.Numbers));
     }
 
     /// <summary>

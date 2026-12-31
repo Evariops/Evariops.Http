@@ -31,14 +31,16 @@ internal interface IQuicStream : IAsyncDisposable
     /// <summary>Whether both ends write to it: that is a request. The others are of the end that began them.</summary>
     bool IsBidirectional { get; }
 
-    /// <summary>Whether all that the client sent was read, and it has ended its side. Known at the latest once a read gives 0.</summary>
+    /// <summary>Whether all that the client sent was read, and it has ended its side. Known at the latest once a read gives nothing.</summary>
     bool IsEnded { get; }
 
     /// <summary>Cancelled once the client reads no more of it or gives up what it was sending, or the stream or its connection is given up here: nobody waits for a response any more.</summary>
     CancellationToken ClientLeft { get; }
 
-    /// <summary>Bytes that came, or 0: the client has ended its side.</summary>
-    ValueTask<int> ReadAsync(Memory<byte> into);
+    /// <summary>
+    /// The next bytes that came, as many as there are, or none: the client has ended its side. They stay there until the next read, or until the stream is disposed: the client may send as many more only then.
+    /// </summary>
+    ValueTask<ReadOnlyMemory<byte>> ReadAsync();
 
     /// <summary>Over once there is room for more. The bytes stay as they are, though this is over, for as long as the client may miss them.</summary>
     ValueTask WriteAsync(in QuicPiece piece);

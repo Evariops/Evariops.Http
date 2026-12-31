@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading.Tasks.Sources;
 using System.Text;
@@ -227,8 +228,11 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
 
     // ---- The server --------------------------------------------------------------------------------------------
 
-    async ValueTask<int> IQuicStream.ReadAsync(Memory<byte> into)
+    private byte[] _given = [];
+
+    async ValueTask<ReadOnlyMemory<byte>> IQuicStream.ReadAsync()
     {
+        _given.AsSpan().Fill(0xEE); // whoever read it before has no business there any more
         if (FailsToRead is not null)
             throw FailsToRead;
         if (_readRefused.Task.IsCompleted)
@@ -239,13 +243,11 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
         _isAwaited = false;
         if (read.IsCanceled)
             throw new IOException("The server does not read any more.");
-        ReadOnlySequence<byte> taken = read.Buffer.Slice(0, Math.Min(into.Length, read.Buffer.Length));
-        taken.CopyTo(into.Span);
-        _isEnded = read.IsCompleted && taken.Length == read.Buffer.Length;
-        int count = (int)taken.Length;
-        Volatile.Write(ref _takenBytes, _takenBytes + count);
-        _sent.Reader.AdvanceTo(taken.End);
-        return count;
+        _given = read.Buffer.ToArray();
+        _isEnded = read.IsCompleted;
+        Volatile.Write(ref _takenBytes, _takenBytes + _given.Length);
+        _sent.Reader.AdvanceTo(read.Buffer.End);
+        return _given;
     }
 
     ValueTask IQuicStream.WriteAsync(in QuicPiece piece)
@@ -426,9 +428,23 @@ internal static class Http3Client
     public static byte[] BodyOf(IEnumerable<(long Type, byte[] Payload)> frames) => [.. frames.Where(static f => f.Type == Data).SelectMany(static f => f.Payload)];
 }
 
-/// <summary>For a test that writes to a stream itself.</summary>
+/// <summary>For a test that reads and writes a stream itself.</summary>
 internal static class QuicPieces
 {
+    private static readonly ConditionalWeakTable<IQuicStream, StrongBox<ReadOnlyMemory<byte>>> s_rests = [];
+
+    /// <summary>As many bytes as there is room for, or 0: the client has ended its side. The rest of a piece is for the next time: the client may send as many more once all of it was read, and something else is.</summary>
+    public static async ValueTask<int> ReadAsync(this IQuicStream stream, Memory<byte> into)
+    {
+        StrongBox<ReadOnlyMemory<byte>> rest = s_rests.GetOrCreateValue(stream);
+        if (rest.Value.IsEmpty)
+            rest.Value = await stream.ReadAsync();
+        int count = Math.Min(into.Length, rest.Value.Length);
+        rest.Value[..count].CopyTo(into);
+        rest.Value = rest.Value[count..];
+        return count;
+    }
+
     /// <summary>The bytes are copied, as those of a response are that waits for its client.</summary>
     public static ValueTask WriteAsync(this IQuicStream stream, ReadOnlyMemory<byte> bytes, bool isLast)
     {
