@@ -48,7 +48,7 @@ server slower than it was is not taken.
 | A log of what the server does, of what fails and of the clients that it refuses, by the `ILogger` of .NET, and on the standard error when it is given none | there. What clients bring about has a line a minute for each reason, whoever tries. For .NET 10, it takes a package that .NET 11 has in it |
 | A log of requests, by the lines of ASP.NET Core and within the same scopes (`LogsRequests`) | there, for who asks for it. It has no address of the client, as that one has none. Whoever wants another form is told of each request (`Served`) |
 | Connections on io_uring, by Evariops.IO.Rings.Network | there, and used wherever the system has it |
-| Large bodies that nobody copies, over HTTP/1.1 in clear on io_uring | there. From 128 KB on, `SendStatic` and the files that are kept in memory are sent from where they are: 1 MB takes 13 % less of the processor, and 27 % more of them leave. A body of which 64 KB or more are still to come is written by the kernel where its handler reads it: 17 % less for 1 MB. Over TLS there is nothing to gain by it: what is encrypted is written elsewhere anyway |
+| Bodies that nobody copies, over each version of HTTP, in clear and over TLS | there, from 4 KB on, but for a few ("What is copied" below): what the server makes, what lasts and the files that it keeps are sent or encrypted from where they are, and a body is read where it came. 1 MB takes 16 % less of the processor over HTTP/2, and a JSON of 200 KB less than half of what it took |
 | Connections on .NET's sockets, where io_uring is refused, as in a container by default | there, taken without being asked |
 
 ## What it leaves out
@@ -217,6 +217,20 @@ key are not written at the same time. Links are followed, as those of certbot an
 
 HTTP/3 has all the same.
 
+## What is copied
+
+The rule is that nothing is: what the server makes is written where it leaves from, and what lasts is sent or encrypted from where it is. Memory that is on its way belongs to nobody else until it has left, though the
+request be given up or the connection over, and counts for what the server holds until then. Six things are copied, once each:
+
+- **What a handler gives as a `ReadOnlySpan<byte>`** (`Send`, `Write`): nobody may keep it once that has returned. Over HTTP/1.1 and TLS it is encrypted before that, and not copied.
+- **What is short.** Below 4 KB over HTTP/2 and HTTP/3, a copy costs less than to send one piece more. HTTP/1.1 in clear sends its pieces by the kernel itself, which is dearer: a copy is made below 128 KB on io_uring, and
+  below 64 KB on .NET's sockets.
+- **A body that lasts, over TLS, when the cryptography is .NET's.** A record is encrypted with a byte more behind its text, which .NET wants in one piece, and what lasts is not written to. What the server makes has room for that
+  byte, and AWS-LC takes a text in two pieces.
+- **A packet of QUIC**, which is put together from the frames that it holds. To encrypt 1,200 bytes from several places gains nothing over that.
+- **A body that comes over HTTP/2 or HTTP/3**, from the frames that it is cut into to the memory where it is read. Over HTTP/1.1, the kernel writes a large one where its handler reads it.
+- **A large JSON that is compressed**, which is joined for that.
+
 ## What clients can make the server hold
 
 Each connection has bounds of its own: how large a head, a body or a message may be, how many requests run at once, how much of their responses waits. A thousand clients that each stay
@@ -272,7 +286,8 @@ library beside the server, which it knows and which does not know it: who has no
   comes too early is dropped, and the client sends it again.
 - **A client that says that it has what it never got is refused**: it would be sent more than its path takes. Now and then a number is given to no packet, which nobody can tell beforehand (RFC 9000, 21.4),
   and a client that says so of that one is found out.
-- **What is written is copied, up to 512 KB of a connection**, for its writer to go on at once. Past that it is lent, and who wrote it waits until the client has it.
+- **What a handler writes is copied, up to 512 KB of a connection**, for it to go on at once: past that it is lent, and who wrote it waits until the client has it. What the server made itself is not copied: it is handed over, and
+  goes back to its pool once the client has it.
 - **A connection follows its client to another address**, as when a router has given it another port: the client has to show that it is there, is sent little until it has, and what
   went to where it was is told again. One that goes elsewhere during its handshake gets another connection. It is told all the same not to move of its own will, from one network to
   another: it has no other name to use there, and who watches both would know it again.

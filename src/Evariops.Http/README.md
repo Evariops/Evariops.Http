@@ -63,7 +63,7 @@ app.MapGet("/hello", exchange =>
 | `Text`, `Html`, `Json`, `Number` | that, with its type |
 | `Problem(422, "...")` | what is wrong, in JSON (see below) |
 | `SendStatus(401)` | a status, without a body |
-| `Send("image/png"u8, bytes)`, `SendCompressed` | bytes of any type, as they are or compressed for who takes that. `SendStatic`, for bytes that never change, spares a copy: over HTTP/1.1 in clear, on io_uring, a large one is sent from where it is |
+| `Send("image/png"u8, bytes)`, `SendCompressed` | bytes of any type, as they are or compressed for who takes that. `SendStatic`, for bytes that never change, spares a copy: a large one is sent from where it is, over each version of HTTP |
 | `SendFileAsync(directory, "7.pdf")` | a file (see below) |
 
 A response is given once: a second one is an `InvalidOperationException`. Nothing of a request is read before it is asked for: of a field, the server makes sure that it is one and remembers where it is, and no more.
