@@ -367,4 +367,52 @@ public sealed class TypedHandlersTests
         var refused = Assert.Throws<System.Reflection.TargetInvocationException>(() => map.Invoke(null, [new Router(), "/a", () => "a"]));
         Assert.Contains("'/a'", Assert.IsType<NotSupportedException>(refused.InnerException).Message);
     }
+
+    // ---- From a header, or a cookie ---------------------------------------------------------------------------
+
+    private static async Task<(int Status, string Body)> AskWithAsync(Router router, string fields, string verb = "GET", string body = "")
+    {
+        string answer = Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(await EngineConnection.AnswerAsync(router, $"{verb} / HTTP/1.1\r\nHost: a\r\n{fields}Content-Length: {body.Length}\r\n\r\n{body}")));
+        return (int.Parse(answer.AsSpan(9, 3), CultureInfo.InvariantCulture), answer[(answer.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..]);
+    }
+
+    private static string Problem(string why) => $$"""{"title":"Bad Request","status":400,"detail":"{{why}}"}""";
+
+    [Fact]
+    public async Task A_handler_takes_the_headers_that_it_names()
+    {
+        Router router = new Router().MapGet("/", ([FromHeader("x-api-key")] string key, [FromHeader("X-Version")] int version, [FromHeader] Colour? colour, [FromHeader("x-raw")] ReadOnlySpan<byte> raw, [FromHeader("x-most")] int most = 7) =>
+            $"{key} {version} {colour} {raw.Length} {most}");
+        Assert.Equal((200, "k 2 Red 3 7"), await AskWithAsync(router, "X-Api-Key: k\r\nx-version: 2\r\nColour: red\r\nX-Raw: abc\r\n"));
+        Assert.Equal((200, "k 2  0 9"), await AskWithAsync(router, "X-Api-Key: k\r\nx-version: 2\r\nx-raw:\r\nx-most: 9\r\n"));
+        Assert.Equal((400, Problem("The request needs the header 'x-api-key'.")), await AskWithAsync(router, "x-version: 2\r\nx-raw: a\r\n"));
+        Assert.Equal((400, Problem("The request needs the header 'X-Version': a whole number from -2147483648 to 2147483647.")), await AskWithAsync(router, "x-api-key: k\r\nx-version: two\r\nx-raw: a\r\n"));
+        Assert.Equal((400, Problem("The header 'colour' has to be one of Red, DarkBlue.")), await AskWithAsync(router, "x-api-key: k\r\nx-version: 2\r\nx-raw: a\r\ncolour: green\r\n"));
+        Assert.Equal((400, Problem("The header 'x-most' has to be a whole number from -2147483648 to 2147483647.")), await AskWithAsync(router, "x-api-key: k\r\nx-version: 2\r\nx-raw: a\r\nx-most: all\r\n"));
+    }
+
+    [Fact]
+    public async Task A_handler_takes_the_cookies_that_it_names()
+    {
+        Router router = new Router().MapGet("/", ([FromCookie("session")] string? session, [FromCookie] Guid? id) => $"{session ?? "nobody"} {id:N}");
+        Assert.Equal((200, "nobody "), await AskWithAsync(router, ""));
+        Assert.Equal((200, "é 0123456789abcdef0123456789abcdef"), await AskWithAsync(router, "Cookie: a=b; id=01234567-89ab-cdef-0123-456789abcdef; session=%C3%A9\r\n"));
+        Assert.Equal((400, Problem("The cookie 'id' has to be a UUID.")), await AskWithAsync(router, "Cookie: id=1\r\n"));
+        router = new Router().MapGet("/", ([FromCookie("session")] string session, [FromCookie] Point at) => session + at.X);
+        Assert.Equal((200, "s1"), await AskWithAsync(router, "Cookie: session=s; at=1%2C2\r\n"));
+        Assert.Equal((400, Problem("The request needs the cookie 'session'.")), await AskWithAsync(router, "Cookie: at=1%2C2\r\n"));
+        Assert.Equal((400, Problem("The request needs a valid cookie 'at'.")), await AskWithAsync(router, "Cookie: session=s; at=1\r\n"));
+    }
+
+    /// <summary>Beside a body, which is waited for, and a parameter of the path that has the same name.</summary>
+    [Fact]
+    public async Task They_go_with_whatever_else_it_takes()
+    {
+        Router router = new Router()
+            .MapPost("/", async (User user, [FromHeader("x-tag")] string tag, [FromCookie] string? session) => { await Task.Yield(); return $"{user.Name} {tag} {session}"; })
+            .MapGet("/{id}", (int id, [FromHeader("id")] int other) => $"{id} {other}");
+        Assert.Equal((200, "Ada t s"), await AskWithAsync(router, "Content-Type: application/json\r\nX-Tag: t\r\nCookie: session=s\r\n", "POST", """{"id":1,"name":"Ada"}"""));
+        Assert.Equal((400, Problem("The request needs the header 'x-tag'.")), await AskWithAsync(router, "Content-Type: application/json\r\n", "POST", """{"id":1,"name":"Ada"}"""));
+        Assert.EndsWith("\r\n\r\n1 2", await EngineConnection.AnswerAsync(router, "GET /1 HTTP/1.1\r\nHost: a\r\nId: 2\r\n\r\n"));
+    }
 }

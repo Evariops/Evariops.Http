@@ -1,4 +1,18 @@
 #nullable enable
+Evariops.Http.CookieOptions
+Evariops.Http.CookieOptions.CookieOptions() -> void
+Evariops.Http.CookieOptions.Domain.get -> string?
+Evariops.Http.CookieOptions.Domain.init -> void
+Evariops.Http.CookieOptions.HttpOnly.get -> bool
+Evariops.Http.CookieOptions.HttpOnly.init -> void
+Evariops.Http.CookieOptions.MaxAge.get -> System.TimeSpan?
+Evariops.Http.CookieOptions.MaxAge.init -> void
+Evariops.Http.CookieOptions.Path.get -> string!
+Evariops.Http.CookieOptions.Path.init -> void
+Evariops.Http.CookieOptions.SameSite.get -> Evariops.Http.SameSiteMode
+Evariops.Http.CookieOptions.SameSite.init -> void
+Evariops.Http.CookieOptions.Secure.get -> bool
+Evariops.Http.CookieOptions.Secure.init -> void
 Evariops.Http.Exchange
 Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 Evariops.Http.Exchange.ClientLeft.get -> System.Threading.CancellationToken
@@ -32,6 +46,12 @@ Evariops.Http.Files.FileCache.MostPerFile.get -> int
 Evariops.Http.Files.FileCache.Preload(string! path) -> int
 Evariops.Http.Files.FileCache.Remove(string! path) -> bool
 Evariops.Http.Files.StaticFiles
+Evariops.Http.FromCookieAttribute
+Evariops.Http.FromCookieAttribute.FromCookieAttribute(string? name = null) -> void
+Evariops.Http.FromCookieAttribute.Name.get -> string?
+Evariops.Http.FromHeaderAttribute
+Evariops.Http.FromHeaderAttribute.FromHeaderAttribute(string? name = null) -> void
+Evariops.Http.FromHeaderAttribute.Name.get -> string?
 Evariops.Http.Handler
 Evariops.Http.Hosting.ConnectionWatch
 Evariops.Http.Hosting.ConnectionWatch.ConnectionWatch(System.IO.Pipelines.PipeReader! received, System.Threading.CancellationToken stopping) -> void
@@ -57,6 +77,7 @@ Evariops.Http.HttpRequest.ReadWholeAsync() -> System.Threading.Tasks.ValueTask<S
 Evariops.Http.HttpRequest.ReadWholeAsync(int most) -> System.Threading.Tasks.ValueTask<System.Buffers.ReadOnlySequence<byte>>
 Evariops.Http.HttpRequest.Rest.get -> System.ReadOnlySpan<byte>
 Evariops.Http.HttpRequest.Target.get -> System.ReadOnlySpan<byte>
+Evariops.Http.HttpRequest.TryGetCookie(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
 Evariops.Http.HttpRequest.TryGetHeader(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
 Evariops.Http.HttpRequest.TryGetParameter(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
 Evariops.Http.HttpRequest.TryGetParameter<T>(System.ReadOnlySpan<byte> name, out T value) -> bool
@@ -65,10 +86,12 @@ Evariops.Http.HttpRequest.TryGetQuery<T>(System.ReadOnlySpan<byte> name, out T v
 Evariops.Http.HttpRequest.TryGetTrailer(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool
 Evariops.Http.HttpRequest.Verb.get -> Evariops.Http.Verb
 Evariops.Http.HttpResponse
+Evariops.Http.HttpResponse.AddCookie(string! name, string! value, Evariops.Http.CookieOptions? options = null) -> void
 Evariops.Http.HttpResponse.AddHeader(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.HttpResponse.AddHeader(System.ReadOnlySpan<byte> name, string! value) -> void
 Evariops.Http.HttpResponse.AddHeader(string! name, string! value) -> void
 Evariops.Http.HttpResponse.AddTrailer(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
+Evariops.Http.HttpResponse.DeleteCookie(string! name, Evariops.Http.CookieOptions? options = null) -> void
 Evariops.Http.HttpResponse.FlushAsync() -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpResponse.HasStarted.get -> bool
 Evariops.Http.HttpResponse.Start(System.ReadOnlySpan<byte> contentType, long length) -> void
@@ -161,6 +184,10 @@ Evariops.Http.RequestException.Status.get -> int
 Evariops.Http.Router
 Evariops.Http.Router.Router() -> void
 Evariops.Http.Routes
+Evariops.Http.SameSiteMode
+Evariops.Http.SameSiteMode.Lax = 1 -> Evariops.Http.SameSiteMode
+Evariops.Http.SameSiteMode.None = 0 -> Evariops.Http.SameSiteMode
+Evariops.Http.SameSiteMode.Strict = 2 -> Evariops.Http.SameSiteMode
 Evariops.Http.ServedHandler
 Evariops.Http.Tls.TlsCertificate
 Evariops.Http.Tls.TlsCertificate.NotAfter.get -> System.DateTimeOffset

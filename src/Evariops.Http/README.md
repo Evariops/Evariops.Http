@@ -85,6 +85,7 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 | `Exchange`, `CancellationToken` | the request, and `ClientLeft` |
 | a `string`, a number, a `Guid`, a date, an `enum`, any `IParsable<T>`, a `ReadOnlySpan<byte>` | the parameter of the path that has its name, or else the value of the query |
 | a type of JSON, or an array of them | the body of the request |
+| any of those texts, with `[FromHeader("x-api-key")]` or `[FromCookie("session")]` | that field, or that cookie (see below) |
 
 | It returns | |
 |:--|:--|
@@ -98,6 +99,40 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 
 The code that does this is generated as the application is built, and nothing is looked up as it runs: it is what one would write, and it goes through trimming and native compilation. What it cannot do is an error of
 the build (`EVHTTP001` and those that follow), and so is `exchange => SaveAsync(exchange)`, that nobody would wait for.
+
+### Headers and cookies
+
+```csharp
+app.MapGet("/orders", ([FromHeader("x-api-key")] string key, [FromCookie("session")] string? session) => ...);
+```
+
+They are what a parameter of the query may be, and refused for the same: a 400 without `x-api-key`, and a null without `session`, whose type says that it may be. Without a name between the parentheses, it is that of the
+parameter. Only what is named is looked for: what else the client sent is not read, nor made anything of.
+
+With the `Exchange`, and for the other way:
+
+```csharp
+app.MapPost("/login", async exchange =>
+{
+    ...
+    exchange.Response.AddCookie("session", token, new() { MaxAge = TimeSpan.FromDays(30) });
+});
+
+app.MapGet("/me", exchange =>
+{
+    if (!exchange.Request.TryGetCookie("session"u8, out ReadOnlySpan<byte> token))
+        exchange.Respond(401);
+    ...
+});
+
+app.MapPost("/logout", exchange => exchange.Response.DeleteCookie("session"));
+```
+
+A cookie is closed unless you open it, which is not so in ASP.NET Core: it is sent over TLS alone (`Secure`), scripts do not see it (`HttpOnly`), and what other sites ask comes without it (`SameSite`, `Lax`). In clear, a
+browser takes one that is `Secure` from `localhost` and from nowhere else: elsewhere, `new() { Secure = false }`. The value may be any text, and comes back as it was. One that no browser would keep is an exception, rather than
+a cookie that is never seen again.
+
+A client may send any cookie that it likes. One that says who somebody is has to be such that nobody can guess it: a random number that your server knows, or something that it has signed.
 
 ### Another status than 200
 

@@ -95,6 +95,10 @@ public sealed class RouteGeneratorTests
     [InlineData("""app.MapPost("/", (User one, Written other) => "a");""", "EVHTTP001 Written other")]
     [InlineData("""app.MapPost("/", (System.Collections.Generic.List<User> users) => "a");""", "EVHTTP001 System.Collections.Generic.List<User> users")]
     [InlineData("""app.MapPost("/", (User? user = null) => "a");""", "EVHTTP001 User? user = null")]
+    // A header or a cookie, which is a text and has a name
+    [InlineData("""app.MapPost("/", ([FromHeader("x")] User user) => "a");""", "EVHTTP001 [FromHeader(\"x\")] User user")]
+    [InlineData("""app.MapGet("/", ([FromCookie] int[] ids) => "a");""", "EVHTTP001 [FromCookie] int[] ids")]
+    [InlineData("""app.MapGet("/", ([FromHeader("a b")] string one, [FromCookie("")] string other) => "a");""", "EVHTTP001 [FromHeader(\"a b\")] string one", "EVHTTP001 [FromCookie(\"\")] string other")]
     // A result that is no response
     [InlineData("""app.MapGet("/", () => new object());""", "EVHTTP002 () => new object()")]
     [InlineData("""app.MapGet("/", () => 1.5);""", "EVHTTP002 () => 1.5")]

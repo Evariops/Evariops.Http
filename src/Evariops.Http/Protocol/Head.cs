@@ -27,6 +27,17 @@ internal sealed class Head
 
     public int TrailerCount => _trailerCount;
 
+    /// <summary>
+    /// The cookies of a client that cuts them into several fields, to compress each by itself, as browsers do over HTTP/2 and HTTP/3 (RFC 9113, 8.2.3): those behind the first, which is among the fields. To a handler they
+    /// are one field, that is put together once somebody reads it whole, and for nobody else.
+    /// </summary>
+    private Field[]? _crumbs;
+    private int _crumbCount, _cookieAt = -1;
+    private byte[]? _cookies;
+
+    /// <summary>All the fields that came, each piece of the cookies being one.</summary>
+    public int CameCount => Count + _crumbCount;
+
     [ThreadStatic]
     private static Stack<Head>? t_free;
 
@@ -34,7 +45,9 @@ internal sealed class Head
 
     public void Return()
     {
-        Used = Count = _trailerCount = 0;
+        Used = Count = _trailerCount = _crumbCount = 0;
+        _cookieAt = -1;
+        _cookies = null;
         Stack<Head> free = t_free ??= new Stack<Head>();
         if (free.Count < 64 && Bytes.Length <= 8192)
             free.Push(this);
@@ -58,6 +71,22 @@ internal sealed class Head
         Fields[Count++] = new Field { Name = name, NameLength = nameLength, Value = value, ValueLength = valueLength };
     }
 
+    /// <summary>The cookies, or a piece of them.</summary>
+    public void AddCookies(int name, int nameLength, int value, int valueLength)
+    {
+        if (_cookieAt < 0)
+        {
+            _cookieAt = Count;
+            Add(name, nameLength, value, valueLength);
+            return;
+        }
+
+        Field[] crumbs = _crumbs ??= new Field[8];
+        if (_crumbCount == crumbs.Length)
+            Array.Resize(ref _crumbs, _crumbCount * 2);
+        _crumbs[_crumbCount++] = new Field { Name = name, NameLength = nameLength, Value = value, ValueLength = valueLength };
+    }
+
     public void AddTrailer(int name, int nameLength, int value, int valueLength)
     {
         if (_trailerCount == MostFields)
@@ -68,23 +97,90 @@ internal sealed class Head
         _trailers[_trailerCount++] = new Field { Name = name, NameLength = nameLength, Value = value, ValueLength = valueLength };
     }
 
-    public bool TryGetTrailer(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => TryGet(_trailers.AsSpan(0, _trailerCount), name, out value);
+    public bool TryGetTrailer(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        int at = Find(_trailers.AsSpan(0, _trailerCount), name);
+        value = at < 0 ? default : ValueOf(_trailers![at]);
+        return at >= 0;
+    }
 
     public ReadOnlySpan<byte> NameOf(in Field field) => Bytes.AsSpan(field.Name, field.NameLength);
     public ReadOnlySpan<byte> ValueOf(in Field field) => Bytes.AsSpan(field.Value, field.ValueLength);
 
     /// <summary>The first field of that name, whatever its case.</summary>
-    public bool TryGet(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => TryGet(Fields.AsSpan(0, Count), name, out value);
-
-    private bool TryGet(ReadOnlySpan<Field> fields, ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    public bool TryGet(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
     {
-        foreach (ref readonly Field field in fields)
+        int at = Find(Fields.AsSpan(0, Count), name);
+        value = at < 0 ? default : ValueAt(at);
+        return at >= 0;
+    }
+
+    /// <summary>The value of a field, by its place among them.</summary>
+    public ReadOnlySpan<byte> ValueAt(int index) => _crumbCount > 0 && index == _cookieAt ? _cookies ??= JoinCookies() : ValueOf(Fields[index]);
+
+    private int Find(ReadOnlySpan<Field> fields, ReadOnlySpan<byte> name)
+    {
+        for (int i = 0; i < fields.Length; i++)
         {
+            ref readonly Field field = ref fields[i];
             if (field.NameLength == name.Length && Ascii.EqualsIgnoreCase(NameOf(field), name))
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>In memory of its own: the bytes of the head may be growing by then, for what comes behind the body.</summary>
+    private byte[] JoinCookies()
+    {
+        ReadOnlySpan<Field> crumbs = _crumbs.AsSpan(0, _crumbCount);
+        int length = Fields[_cookieAt].ValueLength;
+        foreach (ref readonly Field crumb in crumbs)
+            length += 2 + crumb.ValueLength;
+        var joined = new byte[length];
+        ValueOf(Fields[_cookieAt]).CopyTo(joined);
+        int at = Fields[_cookieAt].ValueLength;
+        foreach (ref readonly Field crumb in crumbs)
+        {
+            "; "u8.CopyTo(joined.AsSpan(at));
+            ValueOf(crumb).CopyTo(joined.AsSpan(at + 2));
+            at += 2 + crumb.ValueLength;
+        }
+
+        return joined;
+    }
+
+    /// <summary>One cookie, as it was sent. The others are gone over, and nothing is made of them. Of two of the same name, the first: that of the longer path (RFC 6265, 5.4).</summary>
+    public bool TryGetCookie(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        value = default;
+        int at = _cookieAt >= 0 ? _cookieAt : Find(Fields.AsSpan(0, Count), "cookie"u8);
+        if (at < 0)
+            return false;
+        if (TryFindCookie(ValueOf(Fields[at]), name, out value))
+            return true;
+        foreach (ref readonly Field crumb in _crumbs.AsSpan(0, _crumbCount))
+        {
+            if (TryFindCookie(ValueOf(crumb), name, out value))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryFindCookie(ReadOnlySpan<byte> cookies, ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        while (!cookies.IsEmpty)
+        {
+            int end = cookies.IndexOf((byte)';');
+            ReadOnlySpan<byte> cookie = Grammar.Trim(end < 0 ? cookies : cookies[..end]);
+            if (cookie.Length > name.Length && cookie[name.Length] == '=' && cookie.StartsWith(name))
             {
-                value = ValueOf(field);
+                value = cookie[(name.Length + 1)..];
                 return true;
             }
+
+            cookies = end < 0 ? default : cookies[(end + 1)..];
         }
 
         value = default;

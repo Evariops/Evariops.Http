@@ -173,6 +173,23 @@ internal static class UriText
         return length;
     }
 
+    private static readonly SearchValues<byte> s_ofCookies = SearchValues.Create("!#$&'()*+-./0123456789:<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~"u8);
+
+    /// <summary>The value of a cookie as a program gives it: what none can have is escaped, and the percent sign, so that it is read as it was (<see cref="HttpRequest.TryGetCookie"/>). Gives the length, three times that of the value at the most.</summary>
+    public static int WriteCookie(ReadOnlySpan<byte> value, Span<byte> into)
+    {
+        int length = 0;
+        foreach (byte c in value)
+        {
+            if (s_ofCookies.Contains(c))
+                into[length++] = c;
+            else
+                length += WriteEscape(c, into[length..]);
+        }
+
+        return length;
+    }
+
     /// <summary>The normal form of a path as a program writes it: what a URI cannot have, as a space or a letter with an accent, is escaped.</summary>
     /// <returns>Null when it is no path.</returns>
     public static byte[]? PathOf(string text)

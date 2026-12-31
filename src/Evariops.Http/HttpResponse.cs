@@ -74,6 +74,28 @@ public sealed class HttpResponse
 
     private const int OnStack = 256;
 
+    /// <summary>Has a browser keep a cookie, and send it back with its next requests (<see cref="HttpRequest.TryGetCookie"/>).</summary>
+    /// <param name="name">Its name: letters, digits and few signs.</param>
+    /// <param name="value">Its value, any text: what a cookie cannot have is escaped, and read back as it was.</param>
+    /// <param name="options">To whom the browser gives it back, and for how long. Without them, it is as closed as a session wants it (<see cref="CookieOptions"/>).</param>
+    /// <exception cref="ArgumentException">No browser would take it: by its name, by its length, or by what its options say together.</exception>
+    public void AddCookie(string name, string value, CookieOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(value);
+        _exchange.AddKnown("set-cookie"u8, (options ?? CookieOptions.Default).Write(name, value, isDeleted: false));
+    }
+
+    /// <summary>Has a browser forget a cookie.</summary>
+    /// <param name="name">Its name.</param>
+    /// <param name="options">Those that it was given with: of another path or another domain, it is another cookie.</param>
+    /// <exception cref="ArgumentException">There can be none of that name with these options.</exception>
+    public void DeleteCookie(string name, CookieOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        _exchange.AddKnown("set-cookie"u8, (options ?? CookieOptions.Default).Write(name, "", isDeleted: true));
+    }
+
     /// <summary>
     /// A field that goes behind the body of a response that was started, until its handler ends. Over HTTP/1.1, only a response whose length was not told
     /// has room for it: another goes without.

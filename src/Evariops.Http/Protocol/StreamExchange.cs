@@ -24,7 +24,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
     private bool _asksForSocket; // an extended CONNECT (RFC 8441, RFC 9220)
     private StreamPipe? _socket; // that was accepted
     private WebSocketLink? _link;
-    private int _mostListSize, _listSize, _path, _pathSize, _cookies;
+    private int _mostListSize, _listSize, _path, _pathSize;
     private long _length;        // of the body, -1: not told
 
     /// <summary>The client has ended its side, and all that it sent has come.</summary>
@@ -46,7 +46,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         Verb = Verb.Other;
         _seen = 0;
         _malformed = _isTrailer = TooLarge = _asksForSocket = IsToldToStop = IsInsideMessage = false;
-        _listSize = _cookies = 0;
+        _listSize = 0;
         _mostListSize = Watch.Limits.MaxRequestHeadersTotalSize;
         _length = -1;
     }
@@ -107,10 +107,10 @@ internal abstract class StreamExchange : Exchange, IFieldSink
                 return;
             }
 
-            if (kind == FieldKind.Cookie)
-                _cookies++;
-            if (Head.Count >= Head.MostFields)
+            if (Head.CameCount >= Head.MostFields)
                 TooLarge = true;
+            else if (kind == FieldKind.Cookie)
+                Head.AddCookies(name, nameLength, value, valueLength);
             else
                 Head.Add(name, nameLength, value, valueLength);
             return;
@@ -193,44 +193,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         if (_pathSize == 0 || !Grammar.IsTarget(target) || (target[0] != '/' && !(Verb == Verb.Options && _pathSize == 1 && target[0] == '*')))
             return false;
         SetTarget(_path, _pathSize);
-        if (_cookies > 1)
-            JoinCookies();
         return true;
-    }
-
-    /// <summary>A client may cut its cookies into several fields, to compress each by itself; to a handler, they are one (RFC 9113, 8.2.3).</summary>
-    private void JoinCookies()
-    {
-        Head head = Head;
-        int start = head.Used, first = -1, count = 0;
-        for (int i = 0; i < head.Count; i++)
-        {
-            Head.Field field = head.Fields[i];
-            if (!head.NameOf(field).SequenceEqual("cookie"u8))
-            {
-                head.Fields[count++] = field;
-                continue;
-            }
-
-            head.Ensure(head.Used + 2 + field.ValueLength);
-            if (first < 0)
-            {
-                first = count++; // in the place of the first
-                head.Fields[first] = field;
-            }
-            else
-            {
-                "; "u8.CopyTo(head.Bytes.AsSpan(head.Used));
-                head.Used += 2;
-            }
-
-            head.Bytes.AsSpan(field.Value, field.ValueLength).CopyTo(head.Bytes.AsSpan(head.Used));
-            head.Used += field.ValueLength;
-        }
-
-        head.Count = count;
-        head.Fields[first].Value = start;
-        head.Fields[first].ValueLength = head.Used - start;
     }
 
     public bool IsTargetTooLong => _pathSize > Watch.Limits.MaxRequestLineSize;

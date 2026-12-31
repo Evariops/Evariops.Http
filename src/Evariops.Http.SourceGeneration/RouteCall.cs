@@ -162,7 +162,8 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             ITypeSymbol type = Underlying(parameter.Type) ?? parameter.Type;
             string full = type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full);
             bool isOptional = parameter.HasExplicitDefaultValue || Underlying(parameter.Type) is not null || (parameter.Type.IsReferenceType && parameter.Type.NullableAnnotation != NullableAnnotation.NotAnnotated);
-            if (WhyNot(parameter, type) is { } why)
+            Source? source = SourceOf(parameter);
+            if (WhyNot(parameter, type, source) is { } why)
             {
                 _problems.Add(Problem.At(Problem.Parameter, parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancel) is { } declared && declared.SyntaxTree == syntax.SyntaxTree ? declared : handler.Syntax,
                     $"{parameter.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} {parameter.Name}", why));
@@ -185,18 +186,25 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 ? $"Reading.TryParseEnum<{full}>({text}, {(type.GetAttributes().Any(static a => IsOf(a.AttributeClass, "FlagsAttribute", "System")) ? "true" : "false")}, out var v{index})"
                 : $"Reading.{(Is(type, "IUtf8SpanParsable") ? "TryParse" : "TryParseText")}<{full}>({text}, out var v{index})";
             string value = parsed is not null ? "v" + index : type.SpecialType == SpecialType.System_String ? $"global::System.Text.Encoding.UTF8.GetString({text})" : text;
-            string? ofPath = _path is null ? null : NamesOf(_path).FirstOrDefault(n => string.Equals(n, parameter.Name, StringComparison.OrdinalIgnoreCase));
-            string name = SymbolDisplay.FormatLiteral(ofPath ?? parameter.Name, quote: true) + "u8";
+            string? ofPath = _path is null || source is not null ? null : NamesOf(_path).FirstOrDefault(n => string.Equals(n, parameter.Name, StringComparison.OrdinalIgnoreCase));
+            string name = SymbolDisplay.FormatLiteral(source?.Name ?? ofPath ?? parameter.Name, quote: true) + "u8";
             if (ofPath is not null)
                 _taken.Add(ofPath);
-            string? get = ofPath is not null ? "exchange.Request.TryGetParameter" : _path is not null && IsWhole(call.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "routes")?.Value) ? "exchange.Request.TryGetQuery" : null;
-            string find = get is null ? $"Reading.TryFind(exchange, {name}, out {Bytes} {text})" : $"{get}({name}, out {Bytes} {text})";
+            string? get = ofPath is not null ? "exchange.Request.TryGetParameter" : _path is not null && source is null && IsWhole(call.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "routes")?.Value) ? "exchange.Request.TryGetQuery" : null;
+            string find = source is not null ? $"exchange.Request.TryGet{(source.IsCookie ? "Cookie" : "Header")}({name}, out {Bytes} {text})" : get is null ? $"Reading.TryFind(exchange, {name}, out {Bytes} {text})" : $"{get}({name}, out {Bytes} {text})";
 
             // The exchange reads what .NET reads from UTF-8, and has a faster way for whole numbers
             string where = ofPath is not null ? "path" : get is not null ? "query" : "request";
             string? what = WhatIs(type);
             string has = $"'{ofPath ?? parameter.Name}', in the {where}, {(what is null ? "is not valid" : "has to be " + what)}.";
             string needs = $"The {where} needs {(what is null && parsed is not null ? "a valid " : "")}'{parameter.Name}'{(what is null ? "" : ": " + what)}.";
+            if (source is not null)
+            {
+                string kind = source.IsCookie ? "cookie" : "header";
+                has = $"The {kind} '{source.Name}' {(what is null ? "is not valid" : "has to be " + what)}.";
+                needs = $"The request needs {(what is null && parsed is not null ? "a valid" : "the")} {kind} '{source.Name}'{(what is null ? "" : ": " + what)}.";
+            }
+
             string? whole = get is not null && !IsText(type) && type.TypeKind != TypeKind.Enum && Is(type, "IUtf8SpanParsable") ? $"{get}({name}, out {full} v{index})" : null;
             if (ofPath is not null || !isOptional)
             {
@@ -297,13 +305,35 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             return IsOurs(routes?.Type, "HttpServer") || IsOurs(routes?.Type, "Router");
         }
 
+        /// <summary>A field of the request, or a cookie, that a parameter asks for by an attribute.</summary>
+        private sealed record Source(string Name, bool IsCookie);
+
+        private static Source? SourceOf(IParameterSymbol parameter)
+        {
+            foreach (AttributeData attribute in parameter.GetAttributes())
+            {
+                bool isCookie = IsOurs(attribute.AttributeClass, "FromCookieAttribute");
+                if (isCookie || IsOurs(attribute.AttributeClass, "FromHeaderAttribute"))
+                    return new Source(attribute.ConstructorArguments.FirstOrDefault().Value as string ?? parameter.Name, isCookie);
+            }
+
+            return null;
+        }
+
+        /// <summary>Whether a field or a cookie may have this name (RFC 9110, 5.6.2).</summary>
+        private static bool IsToken(string name) => name.Length > 0 && name.All(static c => c is > ' ' and <= '~' && "\"(),/:;<=>?@[\\]{}".IndexOf(c) < 0);
+
         /// <summary>Why a parameter cannot be given, or null.</summary>
-        private string? WhyNot(IParameterSymbol parameter, ITypeSymbol type)
+        private string? WhyNot(IParameterSymbol parameter, ITypeSymbol type, Source? source)
         {
             if (parameter.RefKind != RefKind.None || parameter.IsParams)
                 return "it is no plain parameter";
             if (!IsNameable(type))
                 return "generated code cannot name its type, which is private, of its file alone or generic";
+            if (source is not null && !IsToken(source.Name))
+                return $"no {(source.IsCookie ? "cookie" : "header")} is named '{source.Name}'";
+            if (source is not null && !IsText(type) && JsonOf(type, out _) is not null)
+                return "a header and a cookie are texts, and this is a type of JSON, which is the body of a request";
             if (JsonOf(type, out bool isList) is not null)
             {
                 return parameter.HasExplicitDefaultValue ? "a value in JSON has no default one: it may be null instead"

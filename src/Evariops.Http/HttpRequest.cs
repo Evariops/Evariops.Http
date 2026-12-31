@@ -187,7 +187,26 @@ public sealed class HttpRequest
     {
         Head head = _exchange.Fields;
         name = head.NameOf(head.Fields[index]);
-        value = head.ValueOf(head.Fields[index]);
+        value = head.ValueAt(index);
+    }
+
+    /// <summary>A cookie of the request. It is looked for in what the client sent, and nothing is made of the others.</summary>
+    /// <param name="name">Its name, in the case that it has.</param>
+    /// <param name="value">
+    /// Its value, without the escapes that <see cref="HttpResponse.AddCookie"/> writes. A client may send what it likes: a value that says who somebody is has to be one that nobody can guess, nor make up.
+    /// </param>
+    /// <returns>False when the client sent none of that name. Of two, the first is taken: that of the more precise path.</returns>
+    public bool TryGetCookie(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        bool isFound = _exchange.Fields.TryGetCookie(name, out value);
+        if (value.Contains((byte)'%'))
+        {
+            var into = new byte[value.Length];
+            if (UriText.TryUnescape(value, into, out int length)) // otherwise it is somebody else's, who does not write escapes
+                value = into.AsSpan(0, length);
+        }
+
+        return isFound;
     }
 
     /// <summary>
