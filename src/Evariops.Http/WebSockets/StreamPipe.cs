@@ -39,17 +39,17 @@ internal sealed class StreamPipe : PipeReader
         _isEnded |= _number != _stream.Number;
         if (_held.Length <= _examined && !_isEnded)
         {
-            ReadOnlySequence<byte> piece = await _stream.ReadAsync().ConfigureAwait(false);
+            ReadOnlyMemory<byte> piece = await _stream.ReadAsync().ConfigureAwait(false);
             isCancelled = piece.IsEmpty && _stream.IsToldToStop;
             _isEnded = piece.IsEmpty && !isCancelled;
             if (_held.Length == 0 && !piece.IsEmpty)
             {
                 _isHeld = false;
-                _given = piece;
-                return new ReadResult(piece, isCanceled: false, isCompleted: false);
+                _given = new ReadOnlySequence<byte>(piece);
+                return new ReadResult(_given, isCanceled: false, isCompleted: false);
             }
 
-            _held.Write(piece);
+            _held.Write(piece.Span);
         }
 
         _isHeld = true;

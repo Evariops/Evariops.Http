@@ -54,14 +54,15 @@ public sealed class RequestTests
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1_000_000);
+            await exchange.Request.ReadWholeAsync(1_000_000);
+            byte[] body = exchange.Request.Body.ToArray();
             exchange.Respond("text/plain"u8, body);
         })
         .Map(Verb.Post, "/echo", static async exchange =>
         {
             exchange.Response.Start("text/plain"u8, -1);
-            while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
-                await exchange.Response.WriteAsync(piece);
+            while (await exchange.Request.ReadAsync())
+                await exchange.Response.WriteAsync(exchange.Request.Body);
             exchange.Response.AddTrailer("x-end"u8, exchange.Request.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum) ? sum : "none"u8);
         })
         .Map(Verb.Post, "/ignores", static exchange =>

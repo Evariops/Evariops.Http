@@ -32,7 +32,8 @@ public sealed class QuicHttp3(StrictIdentity strict) : IClassFixture<StrictIdent
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1_000_000);
+            await exchange.Request.ReadWholeAsync(1_000_000);
+            byte[] body = exchange.Request.Body.ToArray();
             exchange.Respond("text/plain"u8, body);
         });
 

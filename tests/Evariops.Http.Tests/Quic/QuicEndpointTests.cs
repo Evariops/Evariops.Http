@@ -180,7 +180,8 @@ public abstract class QuicEndpointTests : IAsyncDisposable
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(10_000_000);
+            await exchange.Request.ReadWholeAsync(10_000_000);
+            byte[] body = exchange.Request.Body.ToArray();
             exchange.Respond("text/plain"u8, body);
         });
     private readonly Socket _stranger = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);

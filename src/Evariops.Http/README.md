@@ -7,7 +7,7 @@ HTTP/3, by `Evariops.Http.Quic`.
 var app = new HttpServer();
 
 app.MapGet("/hello", exchange => exchange.Text("hello"u8));
-app.MapPost("/length", async exchange => exchange.RespondNumber((await exchange.Request.ReadWholeAsync()).Length));
+app.MapPost("/users", (User user) => $"Hello, {user.Name}");
 app.MapFiles("/files", "/srv/www");
 
 await app.RunAsync("http://*:8080");
@@ -61,8 +61,7 @@ app.MapGet("/hello", exchange =>
 
 **An exchange is of one request, and of no other.** The server uses its memory again for the next one, which may be somebody else's, but what a handler was given does not follow: once the handler is done, a task that nobody
 waited for, or a list that has kept an exchange, gets an `ObjectDisposedException` from it. It never sees what the next client says, and has no say in what that one gets. Take what you need before the handler ends: a text, a
-value of JSON, an array. Only the bytes that `ReadAsync` and `ReadWholeAsync` lend are not watched over: they are the server's again, too, and are not to be kept.
-Nor is anything promised to a thread that uses an exchange at the very moment when its handler ends: have the handler wait for it.
+value of JSON, an array.
 
 Names and values are bytes or texts, as you have them: `AddHeader("x-frame-options"u8, "DENY"u8)`, `AddHeader("x-request-id", id)`. The first is written as it is, and goes faster. A body that you make as you go is
 written the same way:
@@ -75,6 +74,33 @@ app.MapGet("/count", async exchange =>
         await exchange.Response.WriteAsync($"{i}\n");
 });
 ```
+
+The body of a request is waited for, and is then `Body`:
+
+```csharp
+app.MapPost("/sign", async exchange =>
+{
+    await exchange.Request.ReadWholeAsync();
+    exchange.Text(Convert.ToHexString(SHA256.HashData(exchange.Request.Body)));
+});
+
+app.MapPost("/sum", async exchange =>
+{
+    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    while (await exchange.Request.ReadAsync())      // piece by piece, however long it is
+        hash.AppendData(exchange.Request.Body);
+    exchange.Text(Convert.ToHexString(hash.GetCurrentHash()));
+});
+
+app.MapPut("/files/one", async exchange =>
+{
+    await using FileStream file = File.Create("/srv/one");
+    await exchange.Request.CopyToAsync(file);
+});
+```
+
+It is the memory of the server itself, that nothing was copied for, and that serves again: so it is a `ReadOnlySpan<byte>`, which C# lets nobody keep, neither in a field nor until after an `await`. What has to last longer is copied:
+`Body.ToArray()`.
 
 Any other lambda or method is given what its parameters say, and what it returns is the response:
 

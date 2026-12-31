@@ -168,7 +168,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         return true;
     }
 
-    internal override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
+    internal override ValueTask<ReadOnlyMemory<byte>> ReadWholeAsync(int most)
     {
         if (Length > most)
             RequestException.ThrowTooLarge(most);
@@ -179,7 +179,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<ReadOnlySequence<byte>> ReadWhole(int most)
+    private async ValueTask<ReadOnlyMemory<byte>> ReadWhole(int most)
     {
         ValueTask waiting = default;
         bool taken = connection.Enter();
@@ -200,11 +200,11 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         if (_receiving.Length > most)
             RequestException.ThrowTooLarge(most);
         CheckTrailers();
-        return new ReadOnlySequence<byte>(_receiving.WrittenMemory);
+        return _receiving.WrittenMemory;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    internal override async ValueTask<ReadOnlySequence<byte>> ReadAsync()
+    internal override async ValueTask<ReadOnlyMemory<byte>> ReadAsync()
     {
         while (true)
         {
@@ -220,7 +220,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
                     connection.Read(this, _reading.Length);
                     if (!IsSocket && Math.Max(Length, _turn.Given += _reading.Length) > MostOfBody)
                         RequestException.ThrowTooLarge(MostOfBody);
-                    return new ReadOnlySequence<byte>(_reading.WrittenMemory);
+                    return _reading.WrittenMemory;
                 }
 
                 if (RemoteEnded || IsToldToStop)

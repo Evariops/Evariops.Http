@@ -66,7 +66,9 @@ Evariops.Http.Hosting.ConnectionWatch.Look() -> void
 Evariops.Http.Hosting.HttpEngine
 Evariops.Http.HttpRequest
 Evariops.Http.HttpRequest.Authority.get -> System.ReadOnlySpan<byte>
+Evariops.Http.HttpRequest.Body.get -> System.ReadOnlySpan<byte>
 Evariops.Http.HttpRequest.ContentLength.get -> long?
+Evariops.Http.HttpRequest.CopyToAsync(System.IO.Stream! destination, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpRequest.GetHeader(int index, out System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.HttpRequest.HeaderCount.get -> int
 Evariops.Http.HttpRequest.HttpRequest() -> void
@@ -74,13 +76,13 @@ Evariops.Http.HttpRequest.MaxRequestBodySize.get -> long?
 Evariops.Http.HttpRequest.MaxRequestBodySize.set -> void
 Evariops.Http.HttpRequest.Path.get -> System.ReadOnlySpan<byte>
 Evariops.Http.HttpRequest.Query.get -> System.ReadOnlySpan<byte>
-Evariops.Http.HttpRequest.ReadAsync() -> System.Threading.Tasks.ValueTask<System.Buffers.ReadOnlySequence<byte>>
+Evariops.Http.HttpRequest.ReadAsync() -> System.Threading.Tasks.ValueTask<bool>
 Evariops.Http.HttpRequest.ReadJsonArrayAsync<T>() -> System.Threading.Tasks.ValueTask<T?[]?>
 Evariops.Http.HttpRequest.ReadJsonArrayAsync<T>(int most) -> System.Threading.Tasks.ValueTask<T?[]?>
 Evariops.Http.HttpRequest.ReadJsonAsync<T>() -> System.Threading.Tasks.ValueTask<T?>
 Evariops.Http.HttpRequest.ReadJsonAsync<T>(int most) -> System.Threading.Tasks.ValueTask<T?>
-Evariops.Http.HttpRequest.ReadWholeAsync() -> System.Threading.Tasks.ValueTask<System.Buffers.ReadOnlySequence<byte>>
-Evariops.Http.HttpRequest.ReadWholeAsync(int most) -> System.Threading.Tasks.ValueTask<System.Buffers.ReadOnlySequence<byte>>
+Evariops.Http.HttpRequest.ReadWholeAsync() -> System.Threading.Tasks.ValueTask
+Evariops.Http.HttpRequest.ReadWholeAsync(int most) -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpRequest.Rest.get -> System.ReadOnlySpan<byte>
 Evariops.Http.HttpRequest.Target.get -> System.ReadOnlySpan<byte>
 Evariops.Http.HttpRequest.TryGetCookie(System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> bool

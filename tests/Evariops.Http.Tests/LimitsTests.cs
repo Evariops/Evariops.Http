@@ -158,13 +158,13 @@ public sealed class LimitsTests
     // ---- Bodies -----------------------------------------------------------------------------------------------
 
     private static readonly Router s_bodies = new Router()
-        .MapPost("/whole", static async x => x.RespondNumber((await x.Request.ReadWholeAsync()).Length))
-        .MapPost("/told", static async x => x.RespondNumber((await x.Request.ReadWholeAsync(500)).Length))
+        .MapPost("/whole", static async x => { await x.Request.ReadWholeAsync(); x.RespondNumber(x.Request.Body.Length); })
+        .MapPost("/told", static async x => { await x.Request.ReadWholeAsync(500); x.RespondNumber(x.Request.Body.Length); })
         .MapPost("/pieces", static async x =>
         {
             long length = 0;
-            while (await x.Request.ReadAsync() is { IsEmpty: false } piece)
-                length += piece.Length;
+            while (await x.Request.ReadAsync())
+                length += x.Request.Body.Length;
             x.RespondNumber(length);
         })
         .MapPost("/more/{most}", static async x =>
@@ -172,15 +172,15 @@ public sealed class LimitsTests
             long? before = x.Request.MaxRequestBodySize;
             x.Request.MaxRequestBodySize = x.Request.TryGetParameter("most"u8, out long most) ? most : null;
             long length = 0;
-            while (await x.Request.ReadAsync() is { IsEmpty: false } piece)
-                length += piece.Length;
+            while (await x.Request.ReadAsync())
+                length += x.Request.Body.Length;
             x.Text($"{before} {x.Request.MaxRequestBodySize?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"} {length}");
         })
         .MapPost("/caught", static async x =>
         {
             try
             {
-                while (!(await x.Request.ReadAsync()).IsEmpty)
+                while (await x.Request.ReadAsync())
                 {
                 }
             }

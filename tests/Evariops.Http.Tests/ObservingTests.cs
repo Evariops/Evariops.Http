@@ -59,7 +59,7 @@ public sealed class ObservingTests
                 await Task.Yield();
                 throw new InvalidDataException("It fails.");
             })
-            .Map(Verb.Post, _root + "/small", static async exchange => exchange.RespondNumber((await exchange.Request.ReadWholeAsync(10)).Length))
+            .Map(Verb.Post, _root + "/small", static async exchange => { await exchange.Request.ReadWholeAsync(10); exchange.RespondNumber(exchange.Request.Body.Length); })
             .Map(Verb.Get, _root + "/ws", static async exchange =>
             {
                 using WebSocketLink socket = exchange.AcceptWebSocket()!;

@@ -172,14 +172,21 @@ public readonly struct HttpRequest
         set => _exchange.Core.MaxRequestBodySize = value;
     }
 
-    /// <summary>The whole body, once it has come: it stays as it is until the exchange ends. One longer than <paramref name="most"/> bytes is refused, whatever <see cref="MaxRequestBodySize"/> is.</summary>
+    /// <summary>
+    /// What the last read has brought: all of the body, by <see cref="ReadWholeAsync()"/>, or the next piece of it, by <see cref="ReadAsync"/>. It is the memory of the server itself, and a span, which C# lets nobody keep: neither in a
+    /// field, nor until after an <c>await</c>. What has to last longer is copied, <c>Body.ToArray()</c>, or goes by <see cref="CopyToAsync"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">There is one, and it was not read.</exception>
+    public ReadOnlySpan<byte> Body => _exchange.Core.Body;
+
+    /// <summary>Waits for the whole body, which <see cref="Body"/> is then. One longer than <paramref name="most"/> bytes is refused, whatever <see cref="MaxRequestBodySize"/> is.</summary>
     /// <param name="most">The bytes that it may have.</param>
     /// <exception cref="RequestException">The client gets it, unless it is caught: a 413 for more than may be.</exception>
-    public ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most) => _exchange.Core.ReadWholeAsync(most);
+    public ValueTask ReadWholeAsync(int most) => _exchange.Core.LendWholeAsync(most);
 
-    /// <summary>The whole body, once it has come: it stays as it is until the exchange ends. One longer than <see cref="MaxRequestBodySize"/> is refused.</summary>
+    /// <summary>Waits for the whole body, which <see cref="Body"/> is then. One longer than <see cref="MaxRequestBodySize"/> is refused.</summary>
     /// <exception cref="RequestException">The client gets it, unless it is caught: a 413 for more than may be.</exception>
-    public ValueTask<ReadOnlySequence<byte>> ReadWholeAsync() => _exchange.Core.ReadWholeAsync(MostAtOnce);
+    public ValueTask ReadWholeAsync() => _exchange.Core.LendWholeAsync(MostAtOnce);
 
     /// <summary>What fits in an array, of what the body may have.</summary>
     private int MostAtOnce => (int)Math.Min(_exchange.Core.MostOfBody, 1 << 30);
@@ -206,7 +213,39 @@ public readonly struct HttpRequest
     /// <inheritdoc cref="ReadJsonAsync{T}(int)"/>
     public ValueTask<T?[]?> ReadJsonArrayAsync<T>() where T : ISimdJsonSerializable<T> => JsonBodies.ReadArrayAsync<T>(_exchange.Core, MostAtOnce);
 
-    /// <summary>What has come of the body since the last call, which it takes the place of. Empty: the body is over. All together, it may have as many bytes as <see cref="MaxRequestBodySize"/> says.</summary>
+    /// <summary>
+    /// Waits for the next piece of the body, which <see cref="Body"/> is then, in the place of the one before: <c>while (await request.ReadAsync()) Use(request.Body);</c>. All together, they may have as many bytes as
+    /// <see cref="MaxRequestBodySize"/> says.
+    /// </summary>
+    /// <returns>False once the body is over.</returns>
     /// <exception cref="RequestException">The client gets it, unless it is caught: a 413 for more than may be.</exception>
-    public ValueTask<ReadOnlySequence<byte>> ReadAsync() => _exchange.Core.ReadAsync();
+    public ValueTask<bool> ReadAsync() => _exchange.Core.LendNextAsync();
+
+    /// <summary>Copies what is left of the body to a stream, a file for one, as it comes. All of it may have as many bytes as <see cref="MaxRequestBodySize"/> says.</summary>
+    /// <param name="destination">Where to. It stays open.</param>
+    /// <param name="cancellationToken">Gives up. What was written by then stays.</param>
+    /// <exception cref="RequestException">The client gets it, unless it is caught: a 413 for more than may be.</exception>
+    public ValueTask CopyToAsync(Stream destination, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        _ = _exchange.Core; // of a request that is over, that is said at once
+        return CopyAsync(destination, cancellationToken);
+    }
+
+    private async ValueTask CopyAsync(Stream destination, CancellationToken cancellationToken)
+    {
+        const int Most = 64 * 1024;
+        byte[] own = ArrayPool<byte>.Shared.Rent(Most); // a stream may still read what it was given when its caller has given up: that is never the memory of the server
+        while (await _exchange.Core.LendNextAsync().ConfigureAwait(false))
+        {
+            for (int at = 0, count; at < _exchange.Core.Body.Length; at += count)
+            {
+                count = Math.Min(_exchange.Core.Body.Length - at, own.Length);
+                _exchange.Core.Body.Slice(at, count).CopyTo(own);
+                await destination.WriteAsync(own.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        ArrayPool<byte>.Shared.Return(own); // and not when it has failed, for the same reason
+    }
 }

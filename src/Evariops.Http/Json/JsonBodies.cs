@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Formats.SimdJson;
@@ -79,20 +78,24 @@ internal static class JsonBodies
         bool isJson = false;
         if (exchange.TryGetHeader("content-type"u8, out ReadOnlySpan<byte> type) && !(isJson = IsJson(type)))
             throw NotJson($"The body is not JSON in UTF-8: '{Encoding.Latin1.GetString(type)}'.");
-        ValueTask<ReadOnlySequence<byte>> body = exchange.ReadWholeAsync(most);
-        return body.IsCompletedSuccessfully ? new(Read(body.Result, isJson, reader)) : WaitAsync(body, isJson, reader);
+        ValueTask body = exchange.LendWholeAsync(most);
+        return body.IsCompletedSuccessfully ? new(Read(exchange.Body, isJson, reader)) : WaitAsync(exchange, body, isJson, reader);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private static async ValueTask<T?> WaitAsync<T>(ValueTask<ReadOnlySequence<byte>> body, bool isJson, Reader<T> reader) => Read(await body.ConfigureAwait(false), isJson, reader);
+    private static async ValueTask<T?> WaitAsync<T>(ExchangeCore exchange, ValueTask body, bool isJson, Reader<T> reader)
+    {
+        await body.ConfigureAwait(false);
+        return Read(exchange.Body, isJson, reader);
+    }
 
     private const int Large = 1024 * 1024, TimesItsLength = 10; // what JSON takes in memory while it is read: six or seven times its length, and more if its values are small
 
-    private static T? Read<T>(in ReadOnlySequence<byte> body, bool isJson, Reader<T> reader)
+    private static T? Read<T>(ReadOnlySpan<byte> body, bool isJson, Reader<T> reader)
     {
         if (body.Length <= Large)
             return ReadCounted(body, isJson, reader);
-        long room = TimesItsLength * body.Length;
+        long room = (long)TimesItsLength * body.Length;
         if (!HeldBytes.TryTake(room))
             throw new RequestException(503, "There is no memory left to read so large a JSON.");
         try
@@ -105,27 +108,13 @@ internal static class JsonBodies
         }
     }
 
-    private static T? ReadCounted<T>(in ReadOnlySequence<byte> body, bool isJson, Reader<T> reader)
+    private static T? ReadCounted<T>(ReadOnlySpan<byte> body, bool isJson, Reader<T> reader)
     {
         if (body.IsEmpty && default(T) is null)
             return default; // there is none, which a handler may allow
         if (!isJson)
             throw NotJson("The body does not say that it is JSON.");
-        SimdJsonException? wrong;
-        T? value;
-        if (body.IsSingleSegment)
-        {
-            wrong = reader(body.FirstSpan, out value);
-        }
-        else
-        {
-            int length = (int)body.Length;
-            byte[] whole = ArrayPool<byte>.Shared.Rent(length);
-            body.CopyTo(whole);
-            wrong = reader(whole.AsSpan(0, length), out value);
-            ArrayPool<byte>.Shared.Return(whole);
-        }
-
+        SimdJsonException? wrong = reader(body, out T? value);
         return wrong is null ? value : throw new RequestException(400, "The body does not read as what is expected: " + wrong.Message) { Detail = Explain(wrong) };
     }
 

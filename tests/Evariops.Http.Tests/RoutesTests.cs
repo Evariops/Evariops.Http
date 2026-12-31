@@ -49,7 +49,8 @@ public sealed class RoutesTests
 
         static async Task SlowlyAsync(Exchange exchange)
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1000);
+            await exchange.Request.ReadWholeAsync(1000);
+            byte[] body = exchange.Request.Body.ToArray();
             await Task.Delay(20);
             exchange.Text($"length {body.Length}");
         }

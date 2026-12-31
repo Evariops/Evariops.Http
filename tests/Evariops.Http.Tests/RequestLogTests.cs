@@ -26,7 +26,7 @@ public sealed partial class RequestLogTests
             x.Response.Start("text/plain"u8, -1);
             await x.Response.WriteAsync(new ReadOnlySequence<byte>("a"u8.ToArray()));
         })
-        .MapPost("/post", static async x => x.Json([new Spot((int)(await x.Request.ReadWholeAsync(100)).Length, 0)]))
+        .MapPost("/post", static async x => { await x.Request.ReadWholeAsync(100); x.Json([new Spot(x.Request.Body.Length, 0)]); })
         .MapGet("/logs", async x =>
         {
             await Task.Yield();

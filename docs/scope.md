@@ -33,7 +33,7 @@ server slower than it was is not taken.
 | Saying all this in few lines, in the manner of ASP.NET Core's minimal APIs: `MapGet`, `MapFiles`, `Text`, URLs to listen to, and lambdas that take what they need and return their response | there, by code that is generated as the application is built |
 | Responses of another status, and errors that say what is wrong, in JSON (RFC 9457): `Reply`, `Exchange.Problem` | there. The server explains what a client can put right, as a parameter or a body; a 404, a 405 or a 500 of its own is a status alone |
 | Headers and cookies as parameters of a handler (`FromHeader`, `FromCookie`), pages and single files as its response (`Reply.Html`, `Reply.File`) | there |
-| A request that cannot reach another: what a handler was given is of its request alone (`Exchange`) | there, over each version. The bytes that `ReadAsync` lends are not watched over |
+| A request that cannot reach another: what a handler was given is of its request alone (`Exchange`), and bodies are lent as spans, that nobody can keep | there, over each version |
 | Trying an application: a certificate for the machine where it is written (`TlsCertificate.ForDevelopment`), and a client without a network for its tests (`HttpServer.CreateClient`) | there |
 | JSON, both ways, by Evariops.Formats.SimdJson | there, for whole bodies: neither a response that is written as its values come, nor lines of JSON |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |

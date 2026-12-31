@@ -52,7 +52,8 @@ public sealed class ConnectionLifeTests
         {
             try
             {
-                exchange.RespondNumber((await exchange.Request.ReadWholeAsync(1_000_000)).Length);
+                await exchange.Request.ReadWholeAsync(1_000_000);
+                exchange.RespondNumber(exchange.Request.Body.Length);
             }
             catch (Exception e)
             {
@@ -63,8 +64,8 @@ public sealed class ConnectionLifeTests
         .Map(Verb.Post, "/stream", static async exchange =>
         {
             long length = 0;
-            while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
-                length += piece.Length;
+            while (await exchange.Request.ReadAsync())
+                length += exchange.Request.Body.Length;
             exchange.RespondNumber(length);
         })
         .Map(Verb.Get, "/ws", async exchange =>

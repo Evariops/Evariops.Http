@@ -10,7 +10,8 @@ public sealed class BodyDeadlineTests
 
     private static Router Reads(Func<Task>? then = null) => new Router().Map(Verb.Post, "/", async exchange =>
     {
-        ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(100);
+        await exchange.Request.ReadWholeAsync(100);
+        byte[] body = exchange.Request.Body.ToArray();
         long length = body.Length;
         if (then is not null)
             await then();
@@ -68,12 +69,14 @@ public sealed class BodyDeadlineTests
         TaskCompletionSource first = new(), mayGoOn = new();
         var connection = new EngineConnection(new Router().Map(Verb.Post, "/", async exchange =>
         {
-            long length = (await exchange.Request.ReadAsync()).Length;
-            length += (await exchange.Request.ReadAsync()).Length;
+            Assert.True(await exchange.Request.ReadAsync());
+            long length = exchange.Request.Body.Length;
+            Assert.True(await exchange.Request.ReadAsync());
+            length += exchange.Request.Body.Length;
             first.SetResult();
             await mayGoOn.Task;
-            while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
-                length += piece.Length;
+            while (await exchange.Request.ReadAsync())
+                length += exchange.Request.Body.Length;
             exchange.RespondNumber(length);
         }));
         await connection.SendAsync(Post);

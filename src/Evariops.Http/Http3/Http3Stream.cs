@@ -307,7 +307,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
     // ---- The body of the request ----------------------------------------------------------------------------
 
-    internal override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
+    internal override ValueTask<ReadOnlyMemory<byte>> ReadWholeAsync(int most)
     {
         if (Length > most)
             RequestException.ThrowTooLarge(most);
@@ -315,7 +315,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<ReadOnlySequence<byte>> ReadWhole(int most)
+    private async ValueTask<ReadOnlyMemory<byte>> ReadWhole(int most)
     {
         PooledBuffer whole = _whole ??= new PooledBuffer();
         _turn.Reads.BodyBegins();
@@ -325,16 +325,16 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 RequestException.ThrowTooLarge(most);
             if (!connection.TryHold(piece.Length))
                 RequestException.Throw(503, "There is no memory left for a body that does not come whole.");
-            whole.Write(piece);
+            whole.Write(piece.Span);
         }
 
-        return new ReadOnlySequence<byte>(whole.WrittenMemory);
+        return whole.WrittenMemory;
     }
 
     /// <summary>
     /// A client may stream for as long as it likes, and is late when nothing at all comes. It has to be quicker with what it told the length of, or has begun: a body, or a large message of a WebSocket.
     /// </summary>
-    internal override ValueTask<ReadOnlySequence<byte>> ReadAsync()
+    internal override ValueTask<ReadOnlyMemory<byte>> ReadAsync()
     {
         if (IsSocket)
             return ReadAsync(IsInsideMessage ? For.RestOfMessage : For.Message);
@@ -350,7 +350,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<ReadOnlySequence<byte>> ReadAsync(For what)
+    private async ValueTask<ReadOnlyMemory<byte>> ReadAsync(For what)
     {
         if (IsToldToStop)
             return default; // before anything else: a read may still be going on
@@ -382,7 +382,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         _turn.Reads.Received(_turn.Given);
         if (what == For.More && (_turn.GivenInAll += _turn.Given) > MostOfBody)
             RequestException.ThrowTooLarge(MostOfBody); // the others are bounded by the length that they told, or by who reads them whole
-        return _turn.Given == 0 ? default : new ReadOnlySequence<byte>(_in.WrittenMemory[.._turn.Given]);
+        return _turn.Given == 0 ? default : _in.WrittenMemory[.._turn.Given];
     }
 
     /// <summary>How many of the first bytes that wait are of the body, or 0: it is over.</summary>

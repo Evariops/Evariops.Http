@@ -8,7 +8,8 @@ public sealed class TrailerTests
     private static readonly Router s_router = new Router()
         .Map(Verb.Post, "/read", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1000);
+            await exchange.Request.ReadWholeAsync(1000);
+            byte[] body = exchange.Request.Body.ToArray();
             string text = Encoding.Latin1.GetString(body);
             text += exchange.Request.TryGetTrailer("X-Sum"u8, out ReadOnlySpan<byte> sum) ? $"|{Encoding.Latin1.GetString(sum)}" : "|none";
             text += exchange.Request.TryGetHeader("x-sum"u8, out _) ? "|a field" : "";

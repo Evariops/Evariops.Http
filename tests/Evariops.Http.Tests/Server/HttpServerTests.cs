@@ -67,12 +67,14 @@ public abstract class HttpServerTests
         })
         .Map(Verb.Post, "/length", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(16 * 1024 * 1024);
+            await exchange.Request.ReadWholeAsync(16 * 1024 * 1024);
+            byte[] body = exchange.Request.Body.ToArray();
             exchange.RespondNumber(body.Length);
         })
         .Map(Verb.Post, "/small", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1024);
+            await exchange.Request.ReadWholeAsync(1024);
+            byte[] body = exchange.Request.Body.ToArray();
             exchange.RespondNumber(body.Length);
         })
         .Map(Verb.Get, "/large", static exchange =>

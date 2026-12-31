@@ -34,6 +34,8 @@ internal abstract class ExchangeCore
         public long MostBody;
         public int Status;
         public bool? MayBeCompressed;
+        public ReadOnlyMemory<byte> Lent; // of the body, by the last read
+        public bool HasRead, HasWhole;
 
         // For who watches over the server (Observer)
         public bool IsWatched, IsActive, IsWatchedAsHttps;
@@ -303,11 +305,57 @@ internal abstract class ExchangeCore
     /// <summary>The same, where no bound is a number too.</summary>
     internal long MostOfBody => _turn.MostBody == OfServer ? Watch.Limits.MaxRequestBodySize ?? long.MaxValue : _turn.MostBody;
 
+    /// <summary>The whole body, in one piece of the server's own memory, that is there until the request is over. For the server alone: a handler gets it by <see cref="Body"/>.</summary>
+    internal abstract ValueTask<ReadOnlyMemory<byte>> ReadWholeAsync(int most);
+
+    /// <summary>The same of what has come since the last call, until the next one. Empty: the body is over.</summary>
+    internal abstract ValueTask<ReadOnlyMemory<byte>> ReadAsync();
+
     /// <inheritdoc cref="HttpRequest.ReadWholeAsync(int)"/>
-    internal abstract ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most);
+    internal ValueTask LendWholeAsync(int most)
+    {
+        if (_turn.HasWhole)
+        {
+            if (_turn.Lent.Length > most)
+                RequestException.ThrowTooLarge(most);
+            return default; // it is there already, as after a handler was given what it says in JSON
+        }
+
+        ValueTask<ReadOnlyMemory<byte>> reading = ReadWholeAsync(most);
+        if (!reading.IsCompletedSuccessfully)
+            return WaitAsync(reading);
+        Lend(reading.Result);
+        _turn.HasWhole = true;
+        return default;
+
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+        async ValueTask WaitAsync(ValueTask<ReadOnlyMemory<byte>> reading)
+        {
+            Lend(await reading.ConfigureAwait(false));
+            _turn.HasWhole = true;
+        }
+    }
 
     /// <inheritdoc cref="HttpRequest.ReadAsync"/>
-    internal abstract ValueTask<ReadOnlySequence<byte>> ReadAsync();
+    internal ValueTask<bool> LendNextAsync()
+    {
+        (_turn.Lent, _turn.HasWhole) = (default, false);
+        ValueTask<ReadOnlyMemory<byte>> reading = ReadAsync();
+        return reading.IsCompletedSuccessfully ? new(Lend(reading.Result)) : WaitAsync(reading);
+
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        async ValueTask<bool> WaitAsync(ValueTask<ReadOnlyMemory<byte>> reading) => Lend(await reading.ConfigureAwait(false));
+    }
+
+    private bool Lend(ReadOnlyMemory<byte> bytes)
+    {
+        (_turn.Lent, _turn.HasRead) = (bytes, true);
+        return !bytes.IsEmpty;
+    }
+
+    /// <inheritdoc cref="HttpRequest.Body"/>
+    internal ReadOnlySpan<byte> Body => _turn.HasRead || ContentLength == 0 ? _turn.Lent.Span
+        : throw new InvalidOperationException("The body was not read: 'await exchange.Request.ReadWholeAsync()' waits for all of it, and 'ReadAsync()' for the next piece.");
 
     // ---- The response, as the server has it -----------------------------------------------------------------
 

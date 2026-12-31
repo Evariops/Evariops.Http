@@ -68,7 +68,8 @@ public abstract class Http3Tests : IAsyncDisposable
             })
             .Map(Verb.Post, "/whole", static async exchange =>
             {
-                ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(10_000_000);
+                await exchange.Request.ReadWholeAsync(10_000_000);
+                byte[] body = exchange.Request.Body.ToArray();
                 exchange.Respond("application/octet-stream"u8, body);
             })
             .Map(Verb.Post, "/ignores", static exchange =>
@@ -105,8 +106,8 @@ public abstract class Http3Tests : IAsyncDisposable
     {
         exchange.Response.Start("application/grpc"u8, -1);
         await exchange.Response.FlushAsync();
-        while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
-            await exchange.Response.WriteAsync(piece);
+        while (await exchange.Request.ReadAsync())
+            await exchange.Response.WriteAsync(exchange.Request.Body);
         exchange.Response.AddTrailer("grpc-status"u8, "0"u8);
     }
 

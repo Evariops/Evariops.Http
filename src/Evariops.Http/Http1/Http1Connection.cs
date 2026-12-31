@@ -71,7 +71,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private Turn _turn;
 
     // Memory that serves again, and is empty between two requests
-    private PooledBuffer? _body; // out of its chunks
+    private PooledBuffer? _body; // out of its chunks, or put together
     private PooledBuffer? _fields, _trailers;
 
     /// <summary>Another request begins. Nothing of the one before is there any more, whatever its handler did: the next may be somebody else's, behind a proxy.</summary>
@@ -239,7 +239,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             MaxRequestBodySize = null; // what nobody has read has a bound of its own
         while (_turn.KeepsAlive && BodyIsLeft)
         {
-            ReadOnlySequence<byte> piece = await ReadAsync().ConfigureAwait(false);
+            ReadOnlyMemory<byte> piece = await ReadAsync().ConfigureAwait(false);
             if ((drained += piece.Length) > MostDrained)
                 _turn.KeepsAlive = false;
         }
@@ -282,6 +282,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
         Head?.Clear();
         (_spareHead, Head) = (Head ?? _spareHead, null!);
+        _body?.Release();
         if (!_isCounted) // otherwise its response is still here: once that has left
             _share.TryHold(0);
     }
@@ -605,47 +606,58 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     // ---- The body of a request ------------------------------------------------------------------------------
 
-    internal override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
+    internal override ValueTask<ReadOnlyMemory<byte>> ReadWholeAsync(int most)
     {
         if (_turn.IsChunked)
             return ReadWholeChunked(most);
+        TakeHeld();
         if (_turn.BodyLeft > most)
             RequestException.ThrowTooLarge(most);
-        if (_buffer.Length < _turn.BodyLeft)
+        if (_buffer.FirstSpan.Length < _turn.BodyLeft)
             return ReadWholeSlowly();
-        _turn.Held = _turn.BodyLeft;
-        return new ValueTask<ReadOnlySequence<byte>>(_buffer.Slice(0, _turn.Held));
+        _turn.Held = _turn.BodyLeft; // it is in one piece where it was received, as most are
+        return new ValueTask<ReadOnlyMemory<byte>>(_buffer.First[..(int)_turn.Held]);
     }
 
+    /// <summary>Puts together what comes in several pieces. Each leaves what it was received in: there are never two of a large body.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<ReadOnlySequence<byte>> ReadWholeSlowly()
+    private async ValueTask<ReadOnlyMemory<byte>> ReadWholeSlowly()
     {
-        while (_buffer.Length < _turn.BodyLeft)
+        PooledBuffer whole = _body ??= new PooledBuffer();
+        while (true)
+        {
+            ReadOnlySequence<byte> come = _buffer.Slice(0, Math.Min(_buffer.Length, _turn.BodyLeft));
+            whole.Write(come);
+            _turn.BodyLeft -= come.Length;
+            _buffer = _buffer.Slice(come.End);
+            if (_turn.BodyLeft == 0)
+                return whole.WrittenMemory;
             await ReadMore().ConfigureAwait(false);
-        _turn.Held = _turn.BodyLeft;
-        return _buffer.Slice(0, _turn.Held);
+        }
     }
 
-    private ValueTask<ReadOnlySequence<byte>> ReadWholeChunked(int most)
+    private ValueTask<ReadOnlyMemory<byte>> ReadWholeChunked(int most)
     {
         _body ??= new PooledBuffer();
+        if (_turn.Given > 0)
+            _body.Clear(); // the last piece, by which some of the body was read already
         Unchunk(most + 1L - _body.Length);
         if (!_turn.Chunks.IsOver)
             return ReadWholeChunkedSlowly(most);
         if (_body.Length > most)
             RequestException.ThrowTooLarge(most);
-        return new ValueTask<ReadOnlySequence<byte>>(new ReadOnlySequence<byte>(_body.WrittenMemory));
+        return new ValueTask<ReadOnlyMemory<byte>>(_body.WrittenMemory);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<ReadOnlySequence<byte>> ReadWholeChunkedSlowly(int most)
+    private async ValueTask<ReadOnlyMemory<byte>> ReadWholeChunkedSlowly(int most)
     {
         while (true)
         {
             if (_body!.Length > most)
                 RequestException.ThrowTooLarge(most);
             if (_turn.Chunks.IsOver)
-                return new ReadOnlySequence<byte>(_body.WrittenMemory);
+                return _body.WrittenMemory;
             await ReadMore().ConfigureAwait(false);
             Unchunk(most + 1L - _body.Length);
         }
@@ -688,7 +700,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
     }
 
-    internal override ValueTask<ReadOnlySequence<byte>> ReadAsync()
+    internal override ValueTask<ReadOnlyMemory<byte>> ReadAsync()
     {
         const int Piece = 64 * 1024;
         if (_turn.IsChunked)
@@ -698,7 +710,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             Unchunk(Piece);
             if (_body.Length > 0 && (_turn.Given += _body.Length) > MostOfBody)
                 RequestException.ThrowTooLarge(MostOfBody);
-            return _body.Length > 0 || _turn.Chunks.IsOver ? new ValueTask<ReadOnlySequence<byte>>(new ReadOnlySequence<byte>(_body.WrittenMemory)) : ReadSlowly();
+            return _body.Length > 0 || _turn.Chunks.IsOver ? new ValueTask<ReadOnlyMemory<byte>>(_body.WrittenMemory) : ReadSlowly();
         }
 
         TakeHeld();
@@ -708,12 +720,20 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             RequestException.ThrowTooLarge(MostOfBody);
         if (_buffer.IsEmpty)
             return ReadSlowly();
-        _turn.Held = Math.Min(_buffer.Length, _turn.BodyLeft);
-        return new ValueTask<ReadOnlySequence<byte>>(_buffer.Slice(0, _turn.Held));
+        ReadOnlyMemory<byte> piece = default;
+        foreach (ReadOnlyMemory<byte> one in _buffer) // a piece is what was received in one
+        {
+            piece = one;
+            if (!one.IsEmpty)
+                break;
+        }
+
+        _turn.Held = Math.Min(piece.Length, _turn.BodyLeft);
+        return new ValueTask<ReadOnlyMemory<byte>>(piece[..(int)_turn.Held]);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<ReadOnlySequence<byte>> ReadSlowly()
+    private async ValueTask<ReadOnlyMemory<byte>> ReadSlowly()
     {
         await ReadMore().ConfigureAwait(false);
         return await ReadAsync().ConfigureAwait(false);

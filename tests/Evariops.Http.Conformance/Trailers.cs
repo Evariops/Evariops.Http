@@ -21,7 +21,7 @@ public sealed class Trailers
         })
         .Map(Verb.Post, "/pieces", static async exchange =>
         {
-            while (!(await exchange.Request.ReadAsync()).IsEmpty)
+            while (await exchange.Request.ReadAsync())
             {
             }
 

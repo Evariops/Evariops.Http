@@ -63,6 +63,8 @@ public sealed class StaleExchangeTests
         ("ReadWholeAsync", static r => _ = r.ReadWholeAsync()),
         ("ReadWholeAsync", static r => _ = r.ReadWholeAsync(1)),
         ("ReadAsync", static r => _ = r.ReadAsync()),
+        ("Body", static r => _ = r.Body),
+        ("CopyToAsync", static r => _ = r.CopyToAsync(Stream.Null)),
         ("ReadJsonAsync", static r => _ = r.ReadJsonAsync<User>()),
         ("ReadJsonAsync", static r => _ = r.ReadJsonAsync<User>(1)),
         ("ReadJsonArrayAsync", static r => _ = r.ReadJsonArrayAsync<User>()),
@@ -235,7 +237,7 @@ public sealed class StaleExchangeTests
     [InlineData(3)]
     public async Task What_still_waits_for_a_body_does_not_get_the_next_one(int version)
     {
-        Task<ReadOnlySequence<byte>>? waiting = null;
+        Task<bool>? waiting = null;
         Router router = new Router()
             .MapPost("/gives/up", x =>
             {
@@ -243,7 +245,11 @@ public sealed class StaleExchangeTests
                 Assert.False(waiting.IsCompleted);
                 x.Text("gone"u8);
             })
-            .MapPost("/next", static async x => x.Text((await x.Request.ReadWholeAsync()).ToArray()));
+            .MapPost("/next", static async x =>
+            {
+                await x.Request.ReadWholeAsync();
+                x.Text(x.Request.Body);
+            });
         if (version == 2)
         {
             var connection = new EngineConnection(router, isHttp2: true);
@@ -268,7 +274,7 @@ public sealed class StaleExchangeTests
     [Fact]
     public async Task Over_a_connection_of_HTTP_1_what_still_waits_is_the_last()
     {
-        Task<ReadOnlySequence<byte>>? waiting = null;
+        Task? waiting = null;
         var connection = new EngineConnection(new Router()
             .MapPost("/gives/up", x =>
             {

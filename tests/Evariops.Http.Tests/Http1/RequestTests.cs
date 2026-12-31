@@ -12,7 +12,8 @@ public sealed class RequestTests
         })
         .Map(Verb.Post, "/echo", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1024);
+            await exchange.Request.ReadWholeAsync(1024);
+            byte[] body = exchange.Request.Body.ToArray();
             exchange.Respond("text/plain"u8, body);
         });
 

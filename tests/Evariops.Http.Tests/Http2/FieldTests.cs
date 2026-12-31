@@ -16,7 +16,8 @@ public sealed class FieldTests
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1000);
+            await exchange.Request.ReadWholeAsync(1000);
+            byte[] body = exchange.Request.Body.ToArray();
             exchange.Response.Start("text/plain"u8, -1);
             await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(body.ToArray()));
             exchange.Response.AddTrailer("x-sum"u8, exchange.Request.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum) ? sum : "none"u8);

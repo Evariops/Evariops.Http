@@ -47,10 +47,9 @@ public abstract class GrpcTests : IAsyncDisposable
         exchange.Response.Start("application/grpc"u8, -1);
         await exchange.Response.FlushAsync();
         var held = new ArrayBufferWriter<byte>();
-        while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
+        while (await exchange.Request.ReadAsync())
         {
-            foreach (ReadOnlyMemory<byte> one in piece)
-                held.Write(one.Span);
+            held.Write(exchange.Request.Body);
             while (held.WrittenCount >= 5 && BinaryPrimitives.ReadInt32BigEndian(held.WrittenSpan[1..]) is var length && held.WrittenCount >= 5 + length)
             {
                 byte[] message = held.WrittenSpan[..(5 + length)].ToArray(), rest = held.WrittenSpan[(5 + length)..].ToArray();

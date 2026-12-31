@@ -28,7 +28,8 @@ public sealed class Http2Frames
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1_000_000);
+            await exchange.Request.ReadWholeAsync(1_000_000);
+            byte[] body = exchange.Request.Body.ToArray();
             exchange.RespondNumber(body.Length);
         });
 

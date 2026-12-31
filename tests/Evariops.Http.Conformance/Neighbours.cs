@@ -58,13 +58,22 @@ public sealed class Neighbours
             Tell(exchange, default);
             return default;
         })
-        .Map(Verb.Post, "/tells", static async exchange => Tell(exchange, await exchange.Request.ReadWholeAsync(1_000)))
-        .Map(Verb.Post, "/little", static async exchange => Tell(exchange, await exchange.Request.ReadWholeAsync(10)))
+        .Map(Verb.Post, "/tells", static async exchange =>
+        {
+            await exchange.Request.ReadWholeAsync(1_000);
+            Tell(exchange, exchange.Request.Body);
+        })
+        .Map(Verb.Post, "/little", static async exchange =>
+        {
+            await exchange.Request.ReadWholeAsync(10);
+            Tell(exchange, exchange.Request.Body);
+        })
         .Map(Verb.Post, "/late", static async exchange =>
         {
             exchange.Response.Status = 203;
             exchange.Response.AddHeader("x-late"u8, "yes"u8); // which waits for a response that may never be
-            Tell(exchange, await exchange.Request.ReadWholeAsync(1_000));
+            await exchange.Request.ReadWholeAsync(1_000);
+            Tell(exchange, exchange.Request.Body);
         })
         .Map(Verb.Post, "/unread", static exchange =>
         {
@@ -75,8 +84,8 @@ public sealed class Neighbours
         {
             exchange.Response.AddHeader("x-pieces"u8, "yes"u8);
             exchange.Response.Start("text/plain"u8, -1);
-            for (ReadOnlySequence<byte> piece; !(piece = await exchange.Request.ReadAsync()).IsEmpty;)
-                await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(piece.ToArray()));
+            while (await exchange.Request.ReadAsync())
+                await exchange.Response.WriteAsync(exchange.Request.Body);
             if (exchange.Request.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum))
                 exchange.Response.AddTrailer("x-sum"u8, sum);
         })
@@ -96,7 +105,7 @@ public sealed class Neighbours
         .Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task));
 
     /// <summary>All that a handler sees of a request.</summary>
-    private static void Tell(Exchange exchange, ReadOnlySequence<byte> body)
+    private static void Tell(Exchange exchange, ReadOnlySpan<byte> body)
     {
         var text = new StringBuilder($"{exchange.Request.Verb} {Encoding.Latin1.GetString(exchange.Request.Path)}?{Encoding.Latin1.GetString(exchange.Request.Query)}@{Encoding.Latin1.GetString(exchange.Request.Authority)}");
         for (int i = 0; i < exchange.Request.HeaderCount; i++)
