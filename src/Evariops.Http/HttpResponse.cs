@@ -25,20 +25,23 @@ public sealed class HttpResponse
     /// <summary>Whether a response was given or started. Its status and its fields have left then, or are about to.</summary>
     public bool HasStarted => _exchange.HasStarted;
 
+
     /// <summary>One more field.</summary>
     /// <param name="name">Its name, in lower case. Not one of those that frame the response, which are the server's: <c>content-length</c>, <c>transfer-encoding</c>, <c>connection</c>...</param>
     /// <param name="value">Its value, on one line and without space around it.</param>
     /// <exception cref="ArgumentException">HTTP has no such field: written as it is, it could end the response, and begin another.</exception>
+    /// <exception cref="InvalidOperationException">The response has started already.</exception>
     public void AddHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
         Check(name, value);
-        _exchange.AddKnown(name, value);
+        Add(name, value);
     }
 
     /// <summary>One more field, whose value is a text.</summary>
     /// <param name="name">Its name, in lower case. Not one of those that frame the response, which are the server's: <c>content-length</c>, <c>transfer-encoding</c>, <c>connection</c>...</param>
     /// <param name="value">Its value, in ASCII, on one line and without space around it. HTTP has no one way to write anything else: who knows how the client reads it gives the bytes.</param>
     /// <exception cref="ArgumentException">HTTP has no such field.</exception>
+    /// <exception cref="InvalidOperationException">The response has started already.</exception>
     [SkipLocalsInit]
     public void AddHeader(ReadOnlySpan<byte> name, string value)
     {
@@ -62,6 +65,7 @@ public sealed class HttpResponse
     /// <param name="name">Its name, in any case: it is sent in lower case, as HTTP/2 has it.</param>
     /// <param name="value">Its value, as for the others.</param>
     /// <exception cref="ArgumentException">HTTP has no such field, or it is one of the server's.</exception>
+    /// <exception cref="InvalidOperationException">The response has started already.</exception>
     [SkipLocalsInit]
     public void AddHeader(string name, string value)
     {
@@ -72,6 +76,14 @@ public sealed class HttpResponse
         AddHeader(into[..length], value);
     }
 
+    /// <summary>A field that comes too late is an error of the handler: it cannot go with this response, and is of no other.</summary>
+    private void Add(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    {
+        if (HasStarted)
+            throw new InvalidOperationException("The response has started, and its fields have left with it.");
+        _exchange.AddKnown(name, value);
+    }
+
     private const int OnStack = 256;
 
     /// <summary>Has a browser keep a cookie, and send it back with its next requests (<see cref="HttpRequest.TryGetCookie"/>).</summary>
@@ -79,21 +91,23 @@ public sealed class HttpResponse
     /// <param name="value">Its value, any text: what a cookie cannot have is escaped, and read back as it was.</param>
     /// <param name="options">To whom the browser gives it back, and for how long. Without them, it is as closed as a session wants it (<see cref="CookieOptions"/>).</param>
     /// <exception cref="ArgumentException">No browser would take it: by its name, by its length, or by what its options say together.</exception>
+    /// <exception cref="InvalidOperationException">The response has started already.</exception>
     public void AddCookie(string name, string value, CookieOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(value);
-        _exchange.AddKnown("set-cookie"u8, (options ?? CookieOptions.Default).Write(name, value, isDeleted: false));
+        Add("set-cookie"u8, (options ?? CookieOptions.Default).Write(name, value, isDeleted: false));
     }
 
     /// <summary>Has a browser forget a cookie.</summary>
     /// <param name="name">Its name.</param>
     /// <param name="options">Those that it was given with: of another path or another domain, it is another cookie.</param>
     /// <exception cref="ArgumentException">There can be none of that name with these options.</exception>
+    /// <exception cref="InvalidOperationException">The response has started already.</exception>
     public void DeleteCookie(string name, CookieOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(name);
-        _exchange.AddKnown("set-cookie"u8, (options ?? CookieOptions.Default).Write(name, "", isDeleted: true));
+        Add("set-cookie"u8, (options ?? CookieOptions.Default).Write(name, "", isDeleted: true));
     }
 
     /// <summary>

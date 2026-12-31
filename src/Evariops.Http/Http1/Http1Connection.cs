@@ -369,6 +369,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         ResetRequest();
         _stage = Stage.Nothing;
+        if (_fields is { Length: > 0 } late)
+            late.Release(); // that a second response would have had, had there been one: they are of no other request
         _given = 0;
         _length = -1;
         _bodyLeft = _held = 0;
