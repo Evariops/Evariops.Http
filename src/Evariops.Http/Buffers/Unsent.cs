@@ -103,8 +103,7 @@ internal sealed class Unsent
         if (bytes.Length < WorthShowing)
         {
             Write(bytes.Span);
-            if (array is not null)
-                ArrayPool<byte>.Shared.Return(array);
+            GiveBack(array);
             return;
         }
 
@@ -113,6 +112,13 @@ internal sealed class Unsent
         Length += bytes.Length;
         if (array is not null)
             Held += bytes.Length;
+    }
+
+    /// <summary>Gives an array back to the pool, if there is one.</summary>
+    public static void GiveBack(byte[]? array)
+    {
+        if (array is { Length: > 0 })
+            ArrayPool<byte>.Shared.Return(array);
     }
 
     /// <summary>The next to leave, <paramref name="most"/> bytes at most, and whether they are in memory of the server. There is something.</summary>

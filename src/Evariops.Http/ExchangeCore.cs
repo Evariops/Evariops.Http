@@ -3,6 +3,7 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using System.Text;
+using Evariops.Http.Buffers;
 using Evariops.Http.Json;
 using Evariops.Http.Protocol;
 using Evariops.Http.Routing;
@@ -452,7 +453,7 @@ internal abstract class ExchangeCore
     internal abstract void Start(ReadOnlySpan<byte> contentType, long length);
 
     /// <summary>A piece of the body, of which nothing is kept once this returns: it is copied by then. Over once the connection has room for the next.</summary>
-    internal abstract ValueTask WriteAsync(ReadOnlySequence<byte> piece);
+    internal abstract ValueTask WriteAsync(BodyPiece piece);
 
     /// <summary>Whether a file goes to the client as it is on the disk, so that nobody has to read it (<see cref="WriteFileAsync"/>): nothing encrypts it, nor cuts it in frames.</summary>
     [SupportedOSPlatformGuard("linux")]
@@ -519,8 +520,17 @@ internal abstract class ExchangeCore
     /// <summary>The whole response.</summary>
     internal abstract void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body);
 
-    /// <summary>The same, from memory that nobody changes any more: it may be read after this returns.</summary>
-    internal virtual void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body) => Respond(contentType, body.Span);
+    /// <summary>
+    /// The same, from memory that nobody changes any more: it may be read after this returns. With an array, that it lies in and that is of the pool, that is given away: it goes back there once it has left.
+    /// </summary>
+    internal abstract void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array = null);
+
+    /// <summary>The same, that is copied.</summary>
+    private protected void RespondByCopy(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array)
+    {
+        Respond(contentType, body.Span);
+        Unsent.GiveBack(array);
+    }
 
     /// <summary>A response without a body.</summary>
     internal void Respond(int status)

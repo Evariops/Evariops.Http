@@ -317,9 +317,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
             bool hasBody = !body.IsEmpty && Verb != Verb.Head, waits = hasBody && !connection.MayWriteWhole(this, body.Length);
             if (waits && !connection.TryHold(body.Length))
             {
-                _fields?.Release();
-                Status = 503; // the client does not take it, and there is no memory left for it to wait in
-                WriteHead(default, 0, isLast: true);
+                Refuse();
                 return;
             }
 
@@ -342,32 +340,51 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         }
     }
 
-    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
+    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array = null)
     {
+        if (body.Length < Unsent.WorthShowing || Verb == Verb.Head)
+        {
+            RespondByCopy(contentType, body, array);
+            return;
+        }
+
         bool taken = connection.Enter();
         try
         {
             if (IsAborted)
-                return;
-            Check(contentType, !body.IsEmpty, _turn.HasStarted);
-            bool hasBody = !body.IsEmpty && Verb != Verb.Head;
-            WriteHead(contentType, body.Length, !hasBody);
-            if (!hasBody)
-                return;
-            _turn.HasEnded = true;
-            if (connection.MayWriteWhole(this, body.Length))
             {
-                connection.ShowData(this, body, isHeld: false, isLast: true);
+                Unsent.GiveBack(array);
                 return;
             }
 
-            _rest.Show(body, null);
-            connection.Queue(this);
+            Check(contentType, hasBody: true, _turn.HasStarted);
+            if (array is not null && !connection.TryHold(body.Length))
+            {
+                Unsent.GiveBack(array);
+                Refuse();
+                return;
+            }
+
+            WriteHead(contentType, body.Length, isLast: false);
+            _turn.HasEnded = true;
+            _rest.Show(body, array);
+            if (connection.MayWriteWhole(this, body.Length))
+                SendNext(body.Length);
+            else
+                connection.Queue(this);
         }
         finally
         {
             connection.Exit(taken);
         }
+    }
+
+    /// <summary>The client does not take the response, and there is no memory left for it to wait in.</summary>
+    private void Refuse()
+    {
+        _fields?.Release();
+        Status = 503;
+        WriteHead(default, 0, isLast: true);
     }
 
     internal override void Start(ReadOnlySpan<byte> contentType, long length)
@@ -389,25 +406,34 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         }
     }
 
-    internal override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
+    internal override ValueTask WriteAsync(BodyPiece piece)
     {
         CheckPiece(_turn.HasStarted && !_turn.HasEnded);
-        if (piece.IsEmpty || Verb == Verb.Head)
+        if (piece.Length == 0 || Verb == Verb.Head)
+        {
+            piece.GiveBack();
             return default;
+        }
+
         bool taken = connection.Enter();
         try
         {
             if (IsAborted)
+            {
+                piece.GiveBack();
                 throw Aborted();
+            }
+
             if (_turn.ToWrite >= 0 && (_turn.ToWrite -= piece.Length) < 0)
                 throw new InvalidOperationException("The response is longer than was told.");
             if (!connection.TryHold(piece.Length))
             {
+                piece.GiveBack();
                 connection.GiveUp(this, Http2Error.EnhanceYourCalm);
                 throw Aborted();
             }
 
-            _rest.Write(piece);
+            piece.AddTo(_rest);
             connection.Queue(this);
             return _rest.Held < MostWaiting ? default : Wait(_writable);
         }

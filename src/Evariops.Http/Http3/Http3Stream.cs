@@ -507,40 +507,61 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
             bool hasBody = !body.IsEmpty && Verb != Verb.Head;
             if (hasBody && !TryKeep(body.Length))
             {
-                _fields?.Release();
-                Status = 503; // there is no memory left for it to wait in
-                contentType = body = default;
-                hasBody = false;
+                Refuse();
+            }
+            else
+            {
+                WriteHead(contentType, body.Length, hasBody);
+                if (hasBody)
+                    _out.Write(body);
             }
 
-            WriteHead(contentType, body.Length, hasBody);
-            if (hasBody)
-                _out.Write(body);
             _turn.HasEnded = true;
         }
 
         Leave();
     }
 
-    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
+    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array = null)
     {
         if (body.Length < Unsent.WorthShowing || Verb == Verb.Head)
         {
-            Respond(contentType, body.Span);
+            RespondByCopy(contentType, body, array);
             return;
         }
 
         lock (_hold)
         {
             if (_turn.IsAborted)
+            {
+                Unsent.GiveBack(array);
                 return;
+            }
+
             Check(contentType, hasBody: true, _turn.HasStarted);
-            WriteHead(contentType, body.Length, hasBody: true);
-            _out.Show(body, null);
+            if (array is null || TryKeep(body.Length))
+            {
+                WriteHead(contentType, body.Length, hasBody: true);
+                _out.Show(body, array);
+            }
+            else
+            {
+                Unsent.GiveBack(array);
+                Refuse();
+            }
+
             _turn.HasEnded = true;
         }
 
         Leave();
+    }
+
+    /// <summary>There is no memory left for the response to wait in.</summary>
+    private void Refuse()
+    {
+        _fields?.Release();
+        Status = 503;
+        WriteHead(default, 0, hasBody: false);
     }
 
     internal override void Start(ReadOnlySpan<byte> contentType, long length)
@@ -557,17 +578,25 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         }
     }
 
-    internal override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
+    internal override ValueTask WriteAsync(BodyPiece piece)
     {
         CheckPiece(_turn.HasStarted && !_turn.HasEnded);
-        if (piece.IsEmpty || Verb == Verb.Head)
+        if (piece.Length == 0 || Verb == Verb.Head)
+        {
+            piece.GiveBack();
             return default;
+        }
+
         ValueTask room = default;
         bool isRefused;
         lock (_hold)
         {
             if (_turn.IsAborted)
+            {
+                piece.GiveBack();
                 throw Aborted();
+            }
+
             if (_turn.ToWrite >= 0 && (_turn.ToWrite -= piece.Length) < 0)
                 throw new InvalidOperationException("The response is longer than was told.");
             isRefused = !TryKeep(piece.Length);
@@ -576,7 +605,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 Span<byte> header = stackalloc byte[1 + Varint.MostBytes];
                 header[0] = (byte)Http3Frame.Data;
                 Write(header[..(1 + Varint.Write(header[1..], piece.Length))]);
-                _out.Write(piece);
+                piece.AddTo(_out);
                 if (_out.Held >= MostWaiting)
                     room = _writable.Wait();
             }
@@ -584,6 +613,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
         if (isRefused)
         {
+            piece.GiveBack();
             Reset(Http3Error.ExcessiveLoad); // there is no memory left for it to wait in
             throw Aborted();
         }

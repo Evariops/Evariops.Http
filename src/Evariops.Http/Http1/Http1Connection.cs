@@ -52,7 +52,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private CancellationTokenSource? _givesUp; // the body that the kernel puts where it goes: made for the first of them
     private volatile bool _isGivenUp;          // the read of a handler that is done
     private bool _mayBeCancelled;              // by that, and for nothing: the read that was to end was over already
-    private ValueTask<FlushResult>? _lent;     // memory of the application is on its way: nothing is written before that is over
+    private ValueTask<FlushResult>? _lent;     // memory of the application is on its way: nothing is written before that is over...
+    private byte[]? _lentArray;                // ... and it lies in this array of the pool, which goes back there then
 
     /// <summary>The connection, when nothing stands between it and what is read and written here: TLS does.</summary>
     private readonly IRingConnection? _ring = watch.OnRing is { } ring && ReferenceEquals(ring.Output, output) ? ring : null;
@@ -1001,37 +1002,42 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _unflushed = true;
     }
 
-    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
+    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array = null)
     {
         if (_ring is null || body.Length < WorthLending || Verb == Verb.Head)
         {
-            Respond(contentType, body.Span);
+            RespondByCopy(contentType, body, array);
             return;
         }
 
         if (!_isShared)
         {
-            Lend(contentType, body);
+            Lend(contentType, body, array);
             return;
         }
 
         lock (_gate!)
         {
             if (_beside is null || TookBeside())
-                Lend(contentType, body);
-            else
-                RespondNow(contentType, body.Span); // its client does not take what came before
+            {
+                Lend(contentType, body, array);
+                return;
+            }
+
+            RespondNow(contentType, body.Span); // its client does not take what came before
+            Unsent.GiveBack(array);
         }
     }
 
     /// <summary>The response goes from where it is, with its head and with what else was written before.</summary>
-    private void Lend(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
+    private void Lend(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array)
     {
         Check(contentType, hasBody: true, _turn.Stage != Stage.Nothing);
         WriteHead(contentType, body.Length);
         _turn.Stage = Stage.Whole;
         _unflushed = true;
         _lent = _ring!.WriteLentAsync(body);
+        _lentArray = array;
     }
 
     private const int MostHead = 320;
@@ -1169,13 +1175,18 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _unflushed = true;
     }
 
-    internal override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
+    internal override ValueTask WriteAsync(BodyPiece piece)
     {
         CheckPiece(_turn.Stage is Stage.Started or Stage.StartedInChunks);
-        if (piece.IsEmpty || Verb == Verb.Head)
+        if (piece.Length == 0 || Verb == Verb.Head)
+        {
+            piece.GiveBack();
             return default;
+        }
+
         if (!MayCopy(piece.Length))
         {
+            piece.GiveBack();
             watch.Cut(CutReasons.NoMemory);
             throw new ClientGoneException(CutReasons.NoMemory);
         }
@@ -1192,14 +1203,15 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             throw new InvalidOperationException("The response is longer than was told.");
         }
 
-        foreach (ReadOnlyMemory<byte> one in piece)
+        foreach (ReadOnlySpan<byte> one in piece)
         {
             if (one.Length >= 4096)
-                WriteLarge(one.Span);
+                WriteLarge(one);
             else
-                output.Write(one.Span);
+                output.Write(one);
         }
 
+        piece.GiveBack();
         if (_turn.Stage == Stage.StartedInChunks)
             output.Write("\r\n"u8);
         _unflushed = true;
@@ -1288,9 +1300,11 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         long copied = _copied;
         _copied = 0;
         ValueTask<FlushResult> flushing = _lent ?? output.FlushAsync();
-        _lent = null;
+        byte[]? array = _lentArray;
+        (_lent, _lentArray) = (null, null);
         if (!flushing.IsCompletedSuccessfully)
-            return FlushSlowly(flushing, copied);
+            return FlushSlowly(flushing, copied, array);
+        Unsent.GiveBack(array);
         if (_isCounted)
             Uncount();
         return new ValueTask<bool>(!flushing.Result.IsCompleted);
@@ -1304,7 +1318,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied)
+    private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied, byte[]? array = null)
     {
         watch.WaitsForRoom(copied);
         if (!_share.TryHold(OfBody + copied + HeldShare.OfKernel))
@@ -1319,6 +1333,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
         finally
         {
+            Unsent.GiveBack(array); // however it ended, nobody reads it any more
             Uncount();
             watch.Waits(ConnectionWatch.For.Nothing);
         }

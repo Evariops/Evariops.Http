@@ -32,14 +32,27 @@ internal static class ResponseCompression
             Respond(exchange, contentType, body);
     }
 
+    /// <summary>The same for a body that lies in an array of the pool, which is given away.</summary>
+    public static void RespondUnlessTold(ExchangeCore exchange, ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[] array)
+    {
+        if (body.Length < Least || !exchange.MayBeCompressed || !TryRespond(exchange, contentType, body.Span))
+            exchange.RespondWith(contentType, body, array);
+        else
+            Unsent.GiveBack(array);
+    }
+
     public static void Respond(ExchangeCore exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    {
+        if (!TryRespond(exchange, contentType, body))
+            exchange.Respond(contentType, body);
+    }
+
+    /// <summary>False when the body goes as it is, and has not gone: its client takes no other, or there is nothing to gain.</summary>
+    private static bool TryRespond(ExchangeCore exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
         Coding coding = body.Length >= Least && exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) ? Choose(accepted) : Coding.None;
         if (coding == Coding.None)
-        {
-            exchange.Respond(contentType, body);
-            return;
-        }
+            return false;
 
         byte[] into = ArrayPool<byte>.Shared.Rent(coding == Coding.Brotli ? BrotliCompressor.GetMaxCompressedLength(body.Length) : ZlibCompressor.GetMaxCompressedLength(body.Length, ZlibFormat.Gzip));
         bool isDone;
@@ -59,10 +72,15 @@ internal static class ResponseCompression
 
         isDone &= length < body.Length;
         exchange.AddKnown("vary"u8, "accept-encoding"u8);
-        if (isDone)
-            exchange.AddKnown("content-encoding"u8, coding == Coding.Brotli ? "br"u8 : "gzip"u8);
-        exchange.Respond(contentType, isDone ? into.AsSpan(0, length) : body);
-        ArrayPool<byte>.Shared.Return(into);
+        if (!isDone)
+        {
+            ArrayPool<byte>.Shared.Return(into);
+            return false;
+        }
+
+        exchange.AddKnown("content-encoding"u8, coding == Coding.Brotli ? "br"u8 : "gzip"u8);
+        exchange.RespondWith(contentType, into.AsMemory(0, length), into);
+        return true;
     }
 
     /// <summary>

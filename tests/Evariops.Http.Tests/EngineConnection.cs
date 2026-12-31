@@ -2,6 +2,7 @@ using System.IO.Pipelines;
 using System.Net;
 using System.Text;
 using Evariops.Http.Hosting;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Tests;
 
@@ -16,6 +17,8 @@ internal sealed class EngineConnection : WireInMemory
 
         protected internal override void Abort(string reason) => connection.Aborted = reason;
 
+        internal override IRingConnection? OnRing => connection.Ring;
+
         private protected override long Taken => connection.Taken;
 
         private protected override long Come => connection.Come;
@@ -23,12 +26,15 @@ internal sealed class EngineConnection : WireInMemory
 
     private readonly CancellationTokenSource _stopping = new();
 
-    public EngineConnection(Router router, bool isHttp2 = false, HttpServerLimits? limits = null, PipeWriter? output = null)
-        : base(output)
+    public EngineConnection(Router router, bool isHttp2 = false, HttpServerLimits? limits = null, PipeWriter? output = null, IRingConnection? ring = null)
+        : base(output ?? ring?.Output)
     {
+        Ring = ring;
         Clock = new Watch(this, _stopping.Token) { Limits = limits ?? HttpServerLimits.Default };
         Served = HttpEngine.ServeAsync(this, router, Clock, isHttp2);
     }
+
+    private IRingConnection? Ring { get; }
 
     /// <summary>What its transport says that the client has taken, or -1: it says nothing of that.</summary>
     public long Taken { get; set; } = -1;

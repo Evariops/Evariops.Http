@@ -313,14 +313,16 @@ public static class StaticFiles
                     : await RandomAccess.ReadAsync(file.Handle, room, at).ConfigureAwait(false);
                 if (count == 0)
                     return; // it is shorter now: the client sees that
-                await exchange.WriteAsync(new ReadOnlySequence<byte>(room[..count])).ConfigureAwait(false);
+                ValueTask written = exchange.WriteAsync(new BodyPiece(room[..count], piece)); // which is given away
+                piece = null;
+                await written.ConfigureAwait(false);
                 at += count;
             }
         }
         finally
         {
             if (piece is not null)
-                ArrayPool<byte>.Shared.Return(piece); // a piece is copied, or has left, once it is written
+                ArrayPool<byte>.Shared.Return(piece); // it was not written
             End(file, isCounted);
         }
     }

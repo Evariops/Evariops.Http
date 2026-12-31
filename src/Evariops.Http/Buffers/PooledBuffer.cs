@@ -64,6 +64,14 @@ internal sealed class PooledBuffer : IBufferWriter<byte>
 
     public void Clear() => _start = _end = 0;
 
+    /// <summary>Gives away the array that all of it lies in: nothing is here any more.</summary>
+    public ReadOnlyMemory<byte> Take(out byte[] array)
+    {
+        ReadOnlyMemory<byte> written = WrittenMemory;
+        (array, _bytes, _start, _end) = (_bytes, [], 0, 0);
+        return written;
+    }
+
     public void Release()
     {
         _start = _end = 0;

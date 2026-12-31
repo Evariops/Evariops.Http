@@ -112,7 +112,7 @@ internal sealed class StreamPipe : PipeReader
 
             try
             {
-                writing = stream.WriteAsync(new ReadOnlySequence<byte>(_text.WrittenMemory));
+                writing = stream.WriteAsync(new BodyPiece(_text.Take(out byte[] array), array));
                 if (writing.IsCompletedSuccessfully)
                     writing = stream.FlushAsync();
             }

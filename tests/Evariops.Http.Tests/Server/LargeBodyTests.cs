@@ -45,9 +45,11 @@ public abstract class LargeBodyTests
         return server;
     }
 
-    private static async Task<Socket> ConnectAsync(HttpServer server)
+    private static async Task<Socket> ConnectAsync(HttpServer server, int? room = null)
     {
         var client = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        if (room is { } bytes)
+            client.ReceiveBufferSize = bytes;
         await client.ConnectAsync(server.Addresses[0], Cancelled);
         return client;
     }
@@ -128,6 +130,25 @@ public abstract class LargeBodyTests
         List<(string Status, byte[] Body)> got = Split(await ReadToEndAsync(client), 4);
         Assert.Equal([5, length, 5, length, 0, length, 5], got.Select(static r => r.Body.Length));
         Assert.All(got.Where(r => r.Body.Length == length), r => Assert.True(r.Body.AsSpan().SequenceEqual(large)));
+        Assert.Empty(_logbook.Failures);
+    }
+
+    /// <summary>What the server has made itself lies in memory of the pool, which is another response's as soon as it has left, and not before: clients that take their time get their own.</summary>
+    [Fact]
+    public async Task What_is_made_for_one_client_is_not_that_of_another()
+    {
+        const int Length = 900_000;
+        await using HttpServer server = Started(new Router().MapGet("/{letter}", static x => x.Response.Text(new string((char)x.Request.Path[1], Length))));
+        await Task.WhenAll(Enumerable.Range(0, 12).Select(async i =>
+        {
+            char letter = (char)('a' + i);
+            using Socket client = await ConnectAsync(server, room: 16 * 1024); // the rest waits in the server
+            await SendAsync(client, (byte[])[.. Asks("GET", $"/{letter}"), .. Asks("GET", $"/{letter}"), .. Asks("GET", $"/{letter}", "Connection: close\r\n")]);
+            await Task.Delay(100, Cancelled); // the others are answered meanwhile
+            List<(string Status, byte[] Body)> got = Split(await ReadToEndAsync(client));
+            Assert.Equal(3, got.Count);
+            Assert.All(got, r => Assert.True(r.Body.Length == Length && !r.Body.AsSpan().ContainsAnyExcept((byte)letter)));
+        }));
         Assert.Empty(_logbook.Failures);
     }
 

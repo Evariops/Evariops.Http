@@ -4,6 +4,7 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Formats.SimdJson;
+using Evariops.Http.Buffers;
 using Evariops.Http.Compression;
 using Evariops.Http.Files;
 using Evariops.Http.Json;
@@ -170,8 +171,7 @@ public readonly struct HttpResponse
         int length = checked((int)body.Length);
         byte[] whole = ArrayPool<byte>.Shared.Rent(length);
         body.CopyTo(whole);
-        Send(contentType, whole.AsSpan(0, length));
-        ArrayPool<byte>.Shared.Return(whole);
+        _exchange.Core.RespondWith(contentType, whole.AsMemory(0, length), whole);
     }
 
     /// <summary>The whole response, compressed by Brotli or gzip for a client that takes it so, whichever it would rather have. <see cref="Json{T}(T)"/> and <see cref="Html(string)"/> do so by themselves.</summary>
@@ -207,15 +207,23 @@ public readonly struct HttpResponse
     private void SendText(string text, bool isHtml)
     {
         const int OnStack = 512, MostPerChar = 3;
-        byte[]? rented = null;
-        Span<byte> into = text.Length <= OnStack / MostPerChar ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
+        if (text.Length > OnStack / MostPerChar)
+        {
+            byte[] rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
+            ReadOnlyMemory<byte> whole = rented.AsMemory(0, Encoding.UTF8.GetBytes(text, rented));
+            if (isHtml)
+                ResponseCompression.RespondUnlessTold(_exchange.Core, "text/html; charset=utf-8"u8, whole, rented);
+            else
+                _exchange.Core.RespondWith("text/plain; charset=utf-8"u8, whole, rented);
+            return;
+        }
+
+        Span<byte> into = stackalloc byte[OnStack];
         into = into[..Encoding.UTF8.GetBytes(text, into)];
         if (isHtml)
             Html(into);
         else
             Text(into);
-        if (rented is not null)
-            ArrayPool<byte>.Shared.Return(rented);
     }
 
     /// <summary>
@@ -288,7 +296,7 @@ public readonly struct HttpResponse
     public void Start(ReadOnlySpan<byte> contentType, long length) => _exchange.Core.Start(contentType, length);
 
     /// <summary>A piece of the body. Over once the connection has room for the next.</summary>
-    public ValueTask WriteAsync(ReadOnlySequence<byte> piece) => _exchange.Core.WriteAsync(piece);
+    public ValueTask WriteAsync(ReadOnlySequence<byte> piece) => _exchange.Core.WriteAsync(new BodyPiece(piece));
 
     /// <summary>A piece of the body, a text. Over once the connection has room for the next.</summary>
     /// <param name="text">The text, that is sent in UTF-8. One that is there in UTF-8 already goes faster.</param>
@@ -296,29 +304,12 @@ public readonly struct HttpResponse
     {
         ArgumentNullException.ThrowIfNull(text);
         byte[] rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
-        return WriteRented(rented, Encoding.UTF8.GetBytes(text, rented));
+        return _exchange.Core.WriteAsync(new BodyPiece(rented.AsMemory(0, Encoding.UTF8.GetBytes(text, rented)), rented));
     }
 
     /// <summary>A piece of the body, a text in UTF-8 or any bytes: <c>"Hello!"u8</c>. Over once the connection has room for the next.</summary>
-    /// <param name="piece">The bytes, which are copied before this returns. Large ones are better given as a <see cref="ReadOnlySequence{T}"/>: they are copied once less.</param>
-    public ValueTask WriteAsync(ReadOnlySpan<byte> piece)
-    {
-        byte[] rented = ArrayPool<byte>.Shared.Rent(piece.Length);
-        piece.CopyTo(rented);
-        return WriteRented(rented, piece.Length);
-    }
-
-    private ValueTask WriteRented(byte[] rented, int length)
-    {
-        try
-        {
-            return _exchange.Core.WriteAsync(new ReadOnlySequence<byte>(rented, 0, length)); // what is waited for is room: the piece itself is copied already
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
-    }
+    /// <param name="piece">The bytes, which are copied before this returns.</param>
+    public ValueTask WriteAsync(ReadOnlySpan<byte> piece) => _exchange.Core.WriteAsync(new BodyPiece(piece));
 
     /// <summary>
     /// Has what was written leave now, the head of the response included. Without it, small pieces over HTTP/1.1 leave together, when there are enough of

@@ -25,6 +25,14 @@ public sealed class LentBodyTests
             for (int i = 0; i < 100; i++)
                 await x.Response.WriteAsync(Of((byte)('a' + i % 26), 777));
         })
+        .MapGet("/text", x => x.Response.Text(new string('a', ofA)))
+        .MapGet("/texts", async x =>
+        {
+            x.Response.Start("text/plain"u8, -1);
+            for (int i = 0; i < 4; i++)
+                await x.Response.WriteAsync(new string('a', ofA / 4));
+        })
+        .MapGet("/sequence", x => x.Response.Send("text/plain"u8, Halves(Of((byte)'a', ofA))))
         .MapGet("/static", static x => x.Response.SendStatic("text/plain"u8, s_static))
         .MapGet("/ends", static x =>
         {
@@ -34,7 +42,24 @@ public sealed class LentBodyTests
             x.Response.AddTrailer("x-sum"u8, "1"u8);
         }), isHttp2: true, output: taker);
 
-    private static byte[] Of(byte letter, int length)
+    internal static ReadOnlySequence<byte> Halves(byte[] bytes)
+    {
+        var first = new Segment(bytes.AsMemory(0, bytes.Length / 2), null);
+        var last = new Segment(bytes.AsMemory(bytes.Length / 2), first);
+        return new ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
+    }
+
+    private sealed class Segment : ReadOnlySequenceSegment<byte>
+    {
+        public Segment(ReadOnlyMemory<byte> bytes, Segment? before)
+        {
+            Memory = bytes;
+            if (before is not null)
+                (before.Next, RunningIndex) = (this, before.RunningIndex + before.Memory.Length);
+        }
+    }
+
+    internal static byte[] Of(byte letter, int length)
     {
         var bytes = new byte[length];
         bytes.AsSpan().Fill(letter);
@@ -44,7 +69,7 @@ public sealed class LentBodyTests
     private static byte[] BodyOf(byte[] all, int stream) => [.. Read(all).Where(f => f.Type == Data && f.Stream == stream).SelectMany(static f => f.Payload)];
 
     /// <summary>Whoever takes arrays of the pool now writes in them.</summary>
-    private static void Scribble()
+    internal static void Scribble()
     {
         for (int size = 4096; size <= 1 << 20; size *= 2)
         {
@@ -88,6 +113,32 @@ public sealed class LentBodyTests
         Assert.All(BodyOf(all, 1), static b => Assert.Equal((byte)'a', b));
         if (what == "reset") // else the first has taken the room of the connection, or most of it
             Assert.All(BodyOf(all, 3), static b => Assert.Equal((byte)'b', b));
+    }
+
+    /// <summary>What the server has made itself is given away with its array, which is the pool's again once it has left, and not before.</summary>
+    [Theory]
+    [InlineData("/text", 10_000)]
+    [InlineData("/text", 60_000)]
+    [InlineData("/texts", 60_000)]
+    [InlineData("/sequence", 60_000)]
+    public async Task What_is_given_away_is_nobody_elses_before_it_has_left(string path, int length)
+    {
+        var taker = new SlowTaker();
+        EngineConnection connection = Connect(taker, length);
+        await connection.SendAsync(Preface);
+        taker.TakeAll();
+        await connection.SendAsync(Get(1, path));
+        var all = new List<byte>();
+        while (taker.IsHeld)
+        {
+            Scribble();
+            taker.Take();
+            all.AddRange(taker.Taken());
+        }
+
+        byte[] body = BodyOf([.. all], 1);
+        Assert.Equal(length, body.Length);
+        Assert.All(body, static b => Assert.Equal((byte)'a', b));
     }
 
     /// <summary>What was reset while it waited behind what leaves is in what leaves next, and not before.</summary>

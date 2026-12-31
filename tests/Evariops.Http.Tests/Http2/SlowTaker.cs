@@ -46,6 +46,12 @@ internal sealed class SlowTaker : PipeWriter, ITakesPieces
     {
         while (IsHeld)
             Take();
+        return Taken();
+    }
+
+    /// <summary>What it took since the last time.</summary>
+    public byte[] Taken()
+    {
         byte[] all = _taken.WrittenSpan.ToArray();
         _taken.Clear();
         return all;
