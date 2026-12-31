@@ -271,6 +271,23 @@ public sealed class RouterTests
         Assert.Contains($"by {first}.", Assert.Throws<ArgumentException>(() => router.MapGet(second, static x => x.Respond(204))).Message);
     }
 
+    /// <summary>Requests look for their routes on any thread, and wait for nobody: one that is added meanwhile would be found, or not, or break what they read.</summary>
+    [Fact]
+    public async Task A_route_that_comes_once_requests_are_served_is_refused()
+    {
+        Router router = new Router().MapGet("/", static x => x.Text("root"u8));
+        Assert.Equal((404, ""), await AskAsync(router, "/late"));
+        InvalidOperationException refused = Assert.Throws<InvalidOperationException>(() => router.MapGet("/late", static x => x.Text("late"u8)));
+        Assert.Contains("'/late' comes too late", refused.Message);
+        Assert.Equal((404, ""), await AskAsync(router, "/late"));
+
+        await using var app = new HttpServer();
+        using HttpClient client = app.CreateClient();
+        app.MapGet("/", static x => x.Text("root"u8)); // nobody has asked yet
+        Assert.Equal("root", await client.GetStringAsync("/", TestContext.Current.CancellationToken));
+        Assert.Throws<InvalidOperationException>(() => app.MapGroup("/api").MapGet("/late", static x => x.Text("late"u8)));
+    }
+
     // ---- Groups ----------------------------------------------------------------------------------------------
 
     [Fact]

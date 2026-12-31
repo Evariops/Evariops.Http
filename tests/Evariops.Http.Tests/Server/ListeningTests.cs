@@ -128,6 +128,7 @@ public abstract class ListeningTests
         await using HttpServer server = NewServer().Listen($"http://localhost:{port}");
         server.Start();
         Assert.Equal([new IPEndPoint(IPAddress.Loopback, port), new IPEndPoint(IPAddress.IPv6Loopback, port)], server.Addresses);
+        Assert.Throws<InvalidOperationException>(() => server.MapGet("/late", static exchange => exchange.Text("late"u8)));
         await AssertHelloAsync($"127.0.0.1:{port}");
         await AssertHelloAsync($"[::1]:{port}");
     }

@@ -68,7 +68,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     }
 
     /// <summary>Makes a server that does not listen yet, for routes that are there already.</summary>
-    /// <param name="router">What serves the requests. Routes are not to be added once the server has started.</param>
+    /// <param name="router">What serves the requests. None may be added to it once the server has started.</param>
     /// <param name="options">Its settings, when the defaults will not do.</param>
     public HttpServer(Router router, HttpServerOptions? options = null)
     {
@@ -280,6 +280,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             _listeners = [.. listeners, .. http3];
             _certificates = [.. _endpoints.SelectMany(static e => e.Tls?.Certificates ?? []).Distinct()];
             Addresses = [.. _listeners.Select(static l => l.Listener.Address)];
+            _router.Close();
             _timer = new Timer(static s => ((HttpServer)s!).Look(), this, 1000, 1000);
             _accepting = [.. _listeners.Select(l => Task.Run(() => TellAsync(() => new(AcceptAsync(l.Listener, l.Endpoint)))))];
             TellStart();
@@ -596,7 +597,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// It keeps cookies, those that are <see cref="CookieOptions.Secure"/> too, as a browser does of <c>localhost</c>; and it follows no redirection, for a test to see where one leads. It speaks HTTP/1.1, or HTTP/2 when a request asks
-    /// for that version and no other. A slow request has all the time that it wants: the limits of time are not looked at. No route is to be added once it has asked for something.
+    /// for that version and no other. A slow request has all the time that it wants: the limits of time are not looked at. No route may be added once it has asked for something.
     /// </remarks>
     /// <returns>The client, whose connections end when it is disposed.</returns>
     public HttpClient CreateClient() => new(new MemoryClient(_router, _options)) { BaseAddress = new Uri("http://localhost") };

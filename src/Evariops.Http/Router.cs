@@ -11,6 +11,7 @@ public sealed class Router : IRoutes
 {
     private readonly NameTable<RouteMethods> _names = new(); // the paths without parameters, whole
     private RouteTree? _patterns; // the others
+    private bool _isServing;
 
     /// <inheritdoc/>
     void IRoutes.Add(Verb verb, string path, Handler handler)
@@ -18,6 +19,8 @@ public sealed class Router : IRoutes
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((int)verb, (int)Verb.Trace, nameof(verb));
+        if (_isServing)
+            throw new InvalidOperationException($"The route '{path}' comes too late: requests are served already. Add it before the server starts.");
         RoutePath parsed = RoutePath.Parse(path);
         var route = new Route(path, parsed.Parameters, handler);
         if (parsed.Name is not { } name)
@@ -30,6 +33,13 @@ public sealed class Router : IRoutes
         if (methods is null)
             _names.Add(name, methods = new RouteMethods());
         methods.Add(verb, route);
+    }
+
+    /// <summary>Requests come from here on, on any thread, and look for their routes without waiting for anybody: there is none to be added any more.</summary>
+    internal void Close()
+    {
+        if (!_isServing)
+            _isServing = true;
     }
 
     internal ValueTask Serve(ExchangeCore exchange)

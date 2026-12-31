@@ -26,6 +26,7 @@ public static class HttpEngine
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(watch);
+        router.Close();
         return Serve(transport, router, watch, isHttp2, mayBeHttp2: true);
     }
 
@@ -44,6 +45,7 @@ public static class HttpEngine
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(watch);
+        router.Close();
         TlsOffer offer = TlsOffer.Of(tls, cryptography ?? TlsCryptography.DotNet);
         offer.ThrowUnlessSupported();
         return ServeTls(transport, router, watch, offer);

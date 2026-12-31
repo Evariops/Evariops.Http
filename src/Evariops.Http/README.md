@@ -37,7 +37,7 @@ api.MapGet("/time", exchange => ...);                // /api/v1/time
 ```
 
 Of the routes that serve a path, the most precise does, in whatever order they were added: a name goes before a parameter, and that before the rest, from the first segment on. If it does not have the method, the
-next one may. Two routes of the same paths and the same method are refused as they are added.
+next one may. Two routes of the same paths and the same method are refused as they are added. So is one that comes once the server has started: it is an exception, and not a route that some requests would find.
 
 A path is what it is written: `/users/` is not `/users`. A parameter has a segment for itself, and may be anything: what it has to be is for its handler to say. It comes without its escapes, and a slash may
 have been one of them. So it is no name of a file until somebody has looked at it; `MapFiles` does. A handler that takes the `Exchange` has it by `exchange.Request.TryGetParameter("id"u8, out int id)`.

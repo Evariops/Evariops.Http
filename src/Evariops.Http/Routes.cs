@@ -34,6 +34,7 @@ public static class Routes
     /// <param name="handler">What serves it.</param>
     /// <returns>What it was added to.</returns>
     /// <exception cref="ArgumentException">It is no path: it does not begin with a slash, it has a query, an escape that is not whole, or braces that are no parameter. Or the method has it already.</exception>
+    /// <exception cref="InvalidOperationException">Requests are served already: routes are added before.</exception>
     public static T Map<T>(this T routes, Verb verb, string path, Handler handler) where T : IRoutes
     {
         ArgumentNullException.ThrowIfNull(routes);
