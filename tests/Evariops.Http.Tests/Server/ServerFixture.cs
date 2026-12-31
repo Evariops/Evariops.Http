@@ -69,12 +69,8 @@ public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = fals
             .Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(files))
             .Map(Verb.Get, "/ws", Echo);
 
-        var any = new IPEndPoint(IPAddress.Loopback, 0);
         TlsCertificate[] certificates = Cryptography.Supports(TlsSignature.EcdsaP384) ? [_web.ToCertificate(), _cnsa.ToCertificate()] : [_cnsa.ToCertificate()];
-        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Cryptography = Cryptography })
-            .Listen(any)
-            .ListenHttp2(any)
-            .Listen(any, certificates.Usual(), certificates);
+        _server = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0").Listen("https://127.0.0.1:0").UseRouter(router).UseUsual(certificates).UseCryptography(Cryptography).Configure(o => o.Transport = transport).Build();
         _server.Start();
         Assert.True(transport == HttpTransport.Automatic || _server.IsOnRings == (transport == HttpTransport.Rings));
         (Http1Port, Http2Port, TlsPort) = (_server.Addresses[0].Port, _server.Addresses[1].Port, _server.Addresses[2].Port);

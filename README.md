@@ -55,7 +55,9 @@ cd Evariops.Http
 dotnet run --project samples/WebServer -c Release -- ~/Pictures
 ```
 
-Now <http://localhost:8080> says hello, and `/files/cat.jpg` shows your cat if there is a `cat.jpg` in that folder. With OpenSSL 3.5, <https://localhost:8443> is there too, over HTTP/3 if you like.
+Now <http://localhost:8080> says hello, and `/files/cat.jpg` shows your cat if there is a `cat.jpg` in that folder. <https://localhost:8443> is there too, over HTTP/3 if you like.
+
+No OpenSSL 3.5? The sample says so and stops: take `"https://localhost:8443"`, the certificate and `UseHttp3` out of [Program.cs](samples/WebServer/Program.cs), and you still have the rest.
 
 The sample is a small application, with a file for each subject. Start with whatever you came for:
 
@@ -121,9 +123,13 @@ app.MapGet("/wiki/{*path}", (string path) => $"You are looking for {path}");
 ```csharp
 using Evariops.Http.Tls;
 
-app.Listen("https://localhost:8443", TlsKeyExchanges.X25519MLKem768, TlsCertificate.ForDevelopment()); // HTTP/1.1 and HTTP/2, over TCP
-app.UseHttp3();                                                                                          // and HTTP/3 beside them, over UDP
+await using HttpServer app = HttpServer.CreateBuilder()
+    .Listen("https://localhost:8443")                // HTTP/1.1 and HTTP/2, over TCP
+    .UseCertificate(TlsCertificate.ForDevelopment())
+    .UseHttp3()                                      // and HTTP/3 beside them, over UDP
+    .Build();
 
+app.MapGet("/", () => "Hello, and nobody else can read this!");
 await app.RunAsync();
 ```
 
@@ -133,8 +139,9 @@ That certificate is made for your machine the first time, and kept, so you only 
 curl --cacert ~/.local/share/Evariops.Http/localhost.crt https://localhost:8443/
 ```
 
-For real, give it yours: `app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, new TlsCertificate("site.crt", "site.key"))`. That middle part is how keys are exchanged: `X25519MLKem768` is what today's browsers do, and it
-keeps what you send safe from tomorrow's quantum computers.
+The builder is for whatever a server has to know before it starts. You can call its methods in any order, and `Build()` tells you when something is missing. For real, give it your own certificate: `.UseCertificate("site.crt", "site.key")`.
+
+What your users send today stays safe from tomorrow's quantum computers: that's the default, and today's browsers are fine with it.
 
 Browsers start with HTTP/2, and only move to HTTP/3 once a response tells them where it is. `UseHttp3` takes care of that too.
 
@@ -144,7 +151,7 @@ When you renew a certificate, just replace the files: the server notices, and no
 OpenSSL, and halves that cost or better:
 
 ```csharp
-var app = new HttpServer(new HttpServerOptions { Cryptography = AwsLcCryptography.Instance });
+HttpServer.CreateBuilder().UseAwsLc() // and the rest
 ```
 
 Your clients won't notice. You take on one duty, though: your distribution won't patch it for you, so keep the package up to date.
@@ -152,7 +159,7 @@ Your clients won't notice. You take on one duty, though: your distribution won't
 **Logs.** The server says on the standard error where it listens, what goes wrong and why somebody could not connect, or tells it to any `ILogger` you give it. Want every request in there too? They look just like ASP.NET Core's:
 
 ```csharp
-var app = new HttpServer(new HttpServerOptions { LogsRequests = true });
+HttpServer.CreateBuilder().Configure(options => options.LogsRequests = true) // and the rest
 ```
 
 **Tests.** `app.CreateClient()` gives you an `HttpClient` that talks to your app in memory: no port, no network, and the real HTTP code all the way through.
@@ -188,8 +195,8 @@ don't pass, with the reasons.
   equivalent on Windows, where connections use .NET's sockets. Windows and arm64 are new, and we haven't run the tests there yet.
 - **TLS is 1.3 with a post-quantum key exchange, or nothing, unless you ask for less.** That is on purpose, and it has a price: browsers older than Chrome and Edge 131, Firefox 132 or
   Safari 26 are turned away. By Cloudflare's count, that is still over a quarter of browser traffic.
-- **You say how keys are exchanged, every time.** `X25519MLKem768` is for browsers, and needs .NET 11, or .NET 10 with `Evariops.Http.AwsLc`. `MLKem1024` is for services where you run both ends, and no browser has it yet.
-  If you're stuck with older clients, `X25519` takes them, but what they send isn't safe from a future quantum computer. An endpoint can name several.
+- **Post-quantum by default means .NET 11**, or .NET 10 with `Evariops.Http.AwsLc`: the key exchange of browsers needs it. If you're stuck with older clients, `.UseKeyExchanges(TlsKeyExchanges.PostQuantum | TlsKeyExchanges.X25519)` takes them, but what they send isn't
+  safe from a future quantum computer.
 - **Certificates are ECDSA P-384, RSA (2048 bits or more) or ML-DSA-87.** P-256, which Let's Encrypt gives you unless you ask for another, is refused: ask certbot for `--elliptic-curve secp384r1`.
 - **.NET's `HttpClient` can't reach it over HTTP/3**, because it offers no post-quantum key exchange there. Over HTTP/3, use a browser or a recent curl.
 - **Handlers shouldn't block.** Awaiting is fine; a `Task.Result` holds up other clients too. If you can't avoid it, there is an option: `HandlersMayBlock`.

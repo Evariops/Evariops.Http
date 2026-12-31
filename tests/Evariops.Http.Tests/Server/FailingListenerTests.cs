@@ -66,11 +66,13 @@ public sealed class FailingListenerTests : IDisposable
 
     private HttpServer NewServer(params Func<ServerListener>[] listeners)
     {
-        var server = new HttpServer(new HttpServerOptions { Logger = _book, Cryptography = UnderTest.Cryptography, Limits = new() { MaxConcurrentConnections = 1 }, ShutdownTimeout = TimeSpan.FromMilliseconds(100) });
-        var offer = new TlsOffer(_identity.Exchanges, [_identity.Server], ["h3"u8.ToArray()], UnderTest.Cryptography);
-        foreach (Func<ServerListener> listener in listeners)
-            server.Listen(new IPEndPoint(IPAddress.Loopback, 0), offer, _ => listener());
-        return server;
+        HttpServerBuilder builder = HttpServer.CreateBuilder().UseUsual(_identity.Server).UseLogger(_book).Configure(static o =>
+        {
+            o.Limits.MaxConcurrentConnections = 1;
+            o.ShutdownTimeout = TimeSpan.FromMilliseconds(100);
+        });
+        var left = new Queue<Func<ServerListener>>(listeners);
+        return builder.ListenHttp3([.. listeners.Select(static _ => "https://127.0.0.1:0")], (_, _, _) => left.Dequeue()()).Build();
     }
 
     private static ServerListener Taken() => throw new SocketException((int)SocketError.AddressAlreadyInUse);

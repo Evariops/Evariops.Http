@@ -69,7 +69,7 @@ public sealed class HeldShares : IDisposable
     [Fact]
     public async Task A_server_may_be_told_the_bound()
     {
-        HttpServer more = NewServer(new() { MaxTotalBufferSize = HeldBytes.Default * 2 }), less = NewServer(new() { MaxTotalBufferSize = 20_000_000 }), same = NewServer(new());
+        HttpServer more = NewServer(HeldBytes.Default * 2), less = NewServer(20_000_000), same = NewServer(null);
         Assert.Equal(_most, HeldBytes.Most); // they do not run yet
         more.Start();
         Assert.Equal(HeldBytes.Default * 2, HeldBytes.Most);
@@ -82,7 +82,7 @@ public sealed class HeldShares : IDisposable
         await same.DisposeAsync();
         Assert.Equal(HeldBytes.Default, HeldBytes.Most);
 
-        static HttpServer NewServer(HttpServerLimits limits) => new HttpServer(new HttpServerOptions { Limits = limits, Logger = null }).Listen("http://127.0.0.1:0");
+        static HttpServer NewServer(long? most) => HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").UseLogger(null).Configure(o => o.Limits.MaxTotalBufferSize = most ?? o.Limits.MaxTotalBufferSize).Build();
     }
 
     /// <summary>A large JSON takes ten times its length while it is read, or is not read: a few of them would take all the memory. A small one asks nobody.</summary>

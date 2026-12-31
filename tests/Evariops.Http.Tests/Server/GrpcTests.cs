@@ -22,12 +22,12 @@ public abstract class GrpcTests : IAsyncDisposable
     protected GrpcTests(HttpTransport transport)
     {
         Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
-        _server = new HttpServer(new Router()
+        _server = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").Configure(o => o.Transport = transport).Build() // where HTTP/1.1 is served too
             .Map(Verb.Post, "/test.Echo/{*rest}", static exchange => Encoding.ASCII.GetString(exchange.Request.Rest) switch
             {
                 "Fail" => Fail(exchange),
                 _ => Echo(exchange),
-            }), new HttpServerOptions { Transport = transport }).Listen(new IPEndPoint(IPAddress.Loopback, 0)); // where HTTP/1.1 is served too
+            });
         _server.Start();
         _channel = GrpcChannel.ForAddress($"http://{_server.Addresses[0]}");
     }

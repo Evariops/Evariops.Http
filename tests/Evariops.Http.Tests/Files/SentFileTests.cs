@@ -217,7 +217,7 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
     {
         byte[] large = [.. Enumerable.Range(0, 3_000_000).Select(static i => (byte)(i * 31 >> 3))];
         await File.WriteAllBytesAsync(Of("large-" + transport), large, TestContext.Current.CancellationToken);
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Transport = transport, Logger = null }).Listen(new IPEndPoint(IPAddress.Loopback, 0)).MapGet("/large", () => Reply.File(_files, "large-" + transport));
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").UseLogger(null).Configure(o => o.Transport = transport).Build().MapGet("/large", () => Reply.File(_files, "large-" + transport));
         server.Start();
         using var client = new HttpClient();
         Assert.Equal(large, await client.GetByteArrayAsync($"http://{server.Addresses[0]}/large", TestContext.Current.CancellationToken));

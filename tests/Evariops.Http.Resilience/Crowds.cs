@@ -66,8 +66,7 @@ public abstract class Crowds : IAsyncLifetime
                 byte[] body = exchange.Request.Body.ToArray();
                 exchange.Response.Number(body.Length);
             });
-        var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Logger = _failures, Cryptography = UnderTest.Cryptography }).Listen(any).ListenHttp2(any).Listen(any, _identity.Exchanges, _identity.ToCertificate());
+        _server = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0").Listen("https://127.0.0.1:0").UseRouter(router).UseUsual(_identity.ToCertificate()).UseLogger(_failures).Configure(o => o.Transport = transport).Build();
         _server.Start();
     }
 

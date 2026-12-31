@@ -89,7 +89,7 @@ public abstract class Http3Tests : IAsyncDisposable
                 }
                 while (await socket.WaitAsync());
             });
-        _server = NewServer();
+        _server = NewBuilder().Build();
     }
 
     public async ValueTask DisposeAsync()
@@ -116,12 +116,17 @@ public abstract class Http3Tests : IAsyncDisposable
     /// <summary>The certificates that can be had here: that of browsers needs .NET 11, or AWS-LC.</summary>
     private TlsCertificate[] Certificates => _cryptography.Supports(TlsSignature.EcdsaP384) ? [_cnsa.ToCertificate(), _web.ToCertificate()] : [_cnsa.ToCertificate()];
 
-    private HttpServer NewServer(int mostConnections = int.MaxValue, int? ofOneAddress = null) =>
-        new(_router, new HttpServerOptions { Transport = _transport, Limits = new() { MaxConcurrentConnections = mostConnections, MaxConcurrentConnectionsPerAddress = ofOneAddress }, Cryptography = _cryptography });
+    private HttpServerBuilder NewBuilder(int mostConnections = int.MaxValue, int? ofOneAddress = null) => HttpServer.CreateBuilder().UseRouter(_router).Configure(o =>
+    {
+        o.Transport = _transport;
+        (o.Limits.MaxConcurrentConnections, o.Limits.MaxConcurrentConnectionsPerAddress) = (mostConnections, ofOneAddress);
+    });
+
+    private HttpServerBuilder WithCertificates(HttpServerBuilder builder, params TlsCertificate[] certificates) => builder.UseUsual(certificates.Length == 0 ? Certificates : certificates).UseCryptography(_cryptography);
 
     private void Start(int mostConnections = int.MaxValue, int? ofOneAddress = null)
     {
-        _server = NewServer(mostConnections, ofOneAddress).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Certificates.Usual(), Certificates);
+        _server = WithCertificates(NewBuilder(mostConnections, ofOneAddress).ListenHttp3("https://127.0.0.1:0")).Build();
         _server.Start();
         Assert.True(_transport == HttpTransport.Automatic || _server.IsOnRings == (_transport == HttpTransport.Rings));
     }
@@ -187,7 +192,7 @@ public abstract class Http3Tests : IAsyncDisposable
     {
         Assert.SkipUnless(_cryptography.Supports(TlsSignature.Rsa), "The cryptography below has not all of this.");
         using var identity = new TestIdentity(TlsSignature.Rsa);
-        _server = NewServer().ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), identity.Exchanges, identity.ToCertificate());
+        _server = WithCertificates(NewBuilder().ListenHttp3("https://127.0.0.1:0"), identity.ToCertificate()).Build();
         _server.Start();
         foreach (string groups in (string[])["X25519", "X25519MLKEM768"])
         {
@@ -272,13 +277,13 @@ public abstract class Http3Tests : IAsyncDisposable
         IPEndPoint address;
         for (int attempt = 1; ; attempt++)
         {
-            await using (HttpServer first = NewServer().Listen(new IPEndPoint(IPAddress.IPv6Any, 0), Certificates.Usual(), Certificates))
+            await using (HttpServer first = WithCertificates(NewBuilder().Listen("https://*:0")).Build())
             {
                 first.Start();
                 address = new IPEndPoint(IPAddress.IPv6Any, first.Addresses[0].Port); // which is free once it has stopped
             }
 
-            _server = NewServer().Listen(address, Certificates.Usual(), Certificates).ListenHttp3(address, Certificates.Usual(), Certificates);
+            _server = WithCertificates(NewBuilder().Listen($"https://*:{address.Port}").ListenHttp3($"https://*:{address.Port}")).Build();
             try
             {
                 _server.Start();
@@ -368,21 +373,18 @@ public abstract class Http3Tests : IAsyncDisposable
     public async Task A_port_is_of_one_endpoint()
     {
         Start();
-        await using HttpServer second = NewServer().ListenHttp3(_server.Addresses[0], Certificates.Usual(), Certificates);
+        await using HttpServer second = WithCertificates(NewBuilder().ListenHttp3($"https://{_server.Addresses[0]}")).Build();
         Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(second.Start).SocketErrorCode);
         Assert.Empty(second.Addresses);
         await AssertHelloAsync(await ConnectAsync());
     }
 
     [Fact]
-    public void An_endpoint_has_certificates_that_clients_may_get()
+    public void An_address_of_its_own_is_over_TLS_and_has_a_certificate()
     {
-        const TlsKeyExchanges Any = TlsKeyExchanges.MLKem1024;
-        Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Any));
-        Assert.Throws<ArgumentOutOfRangeException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), 0, _cnsa.ToCertificate()));
-        Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Any, _cnsa.ToCertificate(), _cnsa.ToCertificate()));
-        Assert.Throws<ArgumentNullException>(() => _server.ListenHttp3(null!, Any, _cnsa.ToCertificate()));
-        _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Any, _cnsa.ToCertificate(offersHttp2: true), _web.ToCertificate(offersHttp2: false)); // which is not said here
+        Assert.Throws<ArgumentException>(() => NewBuilder().ListenHttp3("http://127.0.0.1:0"));
+        Assert.Throws<ArgumentNullException>(() => NewBuilder().ListenHttp3(null!));
+        Assert.Contains("'https://127.0.0.1:0' takes a certificate", Assert.Throws<InvalidOperationException>(NewBuilder().ListenHttp3("https://127.0.0.1:0").Build).Message, StringComparison.Ordinal);
     }
 
     // ---- Stopping --------------------------------------------------------------------------------------------------

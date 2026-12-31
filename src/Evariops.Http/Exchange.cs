@@ -57,7 +57,7 @@ public readonly struct Exchange
 
     /// <summary>
     /// Whether the client asked over TLS: that of the server, or that of a proxy that the server was told to trust (<see cref="HttpServerOptions.TrustedProxies"/>), which says so by <c>X-Forwarded-Proto</c>, or as the
-    /// connection began (<see cref="HttpServer.ListenProxyProtocol(string)"/>). It is what a URL of the application begins with, for its clients: <c>https</c> or <c>http</c>.
+    /// connection began (<see cref="HttpServerBuilder.ListenProxyProtocol"/>). It is what a URL of the application begins with, for its clients: <c>https</c> or <c>http</c>.
     /// </summary>
     public bool IsHttps => Core.IsHttps;
 

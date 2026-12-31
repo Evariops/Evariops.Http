@@ -4,7 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 namespace Evariops.Http.Tls;
 
 /// <summary>
-/// By whose algorithms the TLS of a server is made (<see cref="HttpServerOptions.Cryptography"/>), that of HTTP/3 too. Clients see no difference: all that goes over the wire is
+/// By whose algorithms the TLS of a server is made, that of HTTP/3 too. Clients see no difference: all that goes over the wire is
 /// the same. A server that is told nothing has those of the system, by .NET; a library beside this one brings others, as <c>Evariops.Http.AwsLc</c> does.
 /// </summary>
 /// <remarks>Certificates and their keys are read by .NET, whoever signs with them, and numbers that nobody can tell are its own too.</remarks>

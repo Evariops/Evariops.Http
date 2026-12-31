@@ -73,7 +73,7 @@ public sealed class LibraryTests
         Assert.False(AwsLcCryptography.IsSupported);
         Assert.Equal(what == "another version", AwsLcCryptography.Version is not null);
         using var identity = new TestIdentity();
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = AwsLcCryptography.Instance }).Listen(new IPEndPoint(IPAddress.Loopback, 0)).Listen(new IPEndPoint(IPAddress.Loopback, 0), identity.Exchanges, identity.Server);
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0", "https://127.0.0.1:0").UseCertificate(identity.Server).UseAwsLc().Build();
         string why = Assert.Throws<PlatformNotSupportedException>(server.Start).Message;
         Assert.Contains(what == "another version" ? $"is {AwsLcCryptography.Version}, and this is for AWS-LC " : "AWS-LC is not there for this system", why, StringComparison.Ordinal);
         Assert.Empty(server.Addresses); // it does not listen in clear either

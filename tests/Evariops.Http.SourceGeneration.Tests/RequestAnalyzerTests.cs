@@ -137,7 +137,7 @@ public sealed class RequestAnalyzerTests
     [InlineData("public static ValueTask Go(Exchange x) { x.Response.Status = 201; return new ValueTask(Helpers.Slowly(x)); }")]
     [InlineData("public static void Map(HttpServer app) => app.MapGet(\"/\", x => x.Response.SendFileAsync(new System.IO.DirectoryInfo(\"/\"), \"a\")).MapGet(\"/b\", Helpers.Quickly).MapPost(\"/c\", async (int id, Exchange x) => { await Helpers.Slowly(x); return id; });")]
     [InlineData("public static Handler Around(Handler next) => async x => { x.Response.AddHeader(\"a\", \"b\"); await next(x); };")]
-    [InlineData("public static readonly HttpServerOptions Options = new() { Served = (x, elapsed) => Console.WriteLine($\"{x.Client} {x.Response.Status}\") };")]
+    [InlineData("public static HttpServer Build() => HttpServer.CreateBuilder().Configure(o => o.Served = (x, elapsed) => Console.WriteLine($\"{x.Client} {x.Response.Status}\")).Build();")]
     public async Task Nor_of_what_goes_between_methods(string members) => Assert.Empty(await SaidOfAsync(members));
 
     /// <summary>What the generator says of such a lambda is enough.</summary>

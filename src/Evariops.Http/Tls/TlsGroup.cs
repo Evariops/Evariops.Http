@@ -17,8 +17,13 @@ internal sealed class TlsGroup
 
     private static readonly TlsGroup[] s_all = [MlKem1024, X25519MlKem768, X25519]; // the best first
 
-    /// <summary>All that an endpoint may name.</summary>
-    public const TlsKeyExchanges All = TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768 | TlsKeyExchanges.X25519;
+    /// <summary>Makes sure that something was named, and nothing that there is not.</summary>
+    public static void Check(TlsKeyExchanges keyExchanges)
+    {
+        const TlsKeyExchanges All = TlsKeyExchanges.PostQuantum | TlsKeyExchanges.X25519;
+        if (keyExchanges == 0 || (keyExchanges & ~All) != 0)
+            throw new ArgumentOutOfRangeException(nameof(keyExchanges), keyExchanges, "TLS takes a key exchange, or several: TlsKeyExchanges.PostQuantum is those that a quantum computer would not open.");
+    }
 
     /// <summary>Those that it has named, the best first: a client that has it gets that one, and is asked for its key if it did not send it.</summary>
     public static TlsGroup[] Of(TlsKeyExchanges named) => Array.FindAll(s_all, g => (named & g.Its) != 0);

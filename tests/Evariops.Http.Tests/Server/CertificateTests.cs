@@ -30,9 +30,8 @@ public abstract class CertificateTests : IAsyncDisposable
             exchange.Response.Send("text/plain"u8, "hello"u8);
             return default;
         });
-        TlsCertificate[] certificates = [_one.Server, _other.Server];
-        var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Logger = _failures, Cryptography = UnderTest.Cryptography }) { SecondsBetweenFiles = 1 }.Listen(any, certificates.Usual(), certificates).ListenHttp3(any, certificates.Usual(), certificates);
+        _server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").ListenHttp3("https://127.0.0.1:0").UseRouter(router).UseUsual(_one.Server, _other.Server).UseLogger(_failures).Configure(o => o.Transport = transport).Build();
+        _server.SecondsBetweenFiles = 1;
         _server.Start();
     }
 

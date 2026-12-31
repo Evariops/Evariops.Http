@@ -121,7 +121,7 @@ public sealed class BeginningTests
     public async Task One_port_serves_both(HttpTransport transport)
     {
         Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
-        await using HttpServer server = new HttpServer(s_router, new HttpServerOptions { Transport = transport }).Listen(new IPEndPoint(IPAddress.Loopback, 0));
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").UseRouter(s_router).Configure(o => o.Transport = transport).Build();
         server.Start();
         using var client = new HttpClient();
         await Task.WhenAll(Enumerable.Range(0, 40).Select(async i =>

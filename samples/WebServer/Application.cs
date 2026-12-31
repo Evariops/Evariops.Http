@@ -3,15 +3,14 @@ using Evariops.Http;
 
 namespace WebServer;
 
-/// <summary>The application, apart from where it listens: a test builds the same.</summary>
+/// <summary>The application, which is its routes: where a server listens and what it is told is another matter, that <c>Program.cs</c> has, and a test does without.</summary>
 public static class Application
 {
+    /// <param name="app">What they are added to.</param>
     /// <param name="files">The directory that <c>/files</c> shows.</param>
     /// <param name="uploads">Where what clients send is kept.</param>
-    /// <param name="options">Those of the server, when the defaults will not do.</param>
-    public static HttpServer Build(string files, string uploads, HttpServerOptions? options = null)
+    public static HttpServer MapApplication(this HttpServer app, string files, string uploads)
     {
-        var app = new HttpServer(options ?? new HttpServerOptions());
         var sessions = new Sessions();
 
         // A handler says what it needs, and returns its response

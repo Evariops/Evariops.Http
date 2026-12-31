@@ -89,7 +89,7 @@ internal sealed record Scenario(string Name, string Title, int Clients, bool IsC
         new("large", "64 KiB, over a kept connection", 32),
         new("connect", "A connection and a small response, web", 64),
         new("resume", "The same, with a session of before", 64),
-        new("cnsa", "A connection and a small response, by CNSA 2.0", 64, IsCnsa: true),
+        new("cnsa", "A connection and a small response, CNSA 2.0", 64, IsCnsa: true),
         new("http3", "1 MiB over HTTP/3", 8),
     ];
 }

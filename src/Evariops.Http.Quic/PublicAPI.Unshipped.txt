@@ -1,4 +1,4 @@
 #nullable enable
-Evariops.Http.HttpServerExtensions
-static Evariops.Http.HttpServerExtensions.ListenHttp3(this Evariops.Http.HttpServer! server, System.Net.IPEndPoint! address, Evariops.Http.Tls.TlsKeyExchanges keyExchanges, params Evariops.Http.Tls.TlsCertificate![]! certificates) -> Evariops.Http.HttpServer!
-static Evariops.Http.HttpServerExtensions.UseHttp3(this Evariops.Http.HttpServer! server, int? announcedPort = null) -> Evariops.Http.HttpServer!
+Evariops.Http.QuicBuilderExtensions
+static Evariops.Http.QuicBuilderExtensions.ListenHttp3(this Evariops.Http.HttpServerBuilder! builder, params string![]! urls) -> Evariops.Http.HttpServerBuilder!
+static Evariops.Http.QuicBuilderExtensions.UseHttp3(this Evariops.Http.HttpServerBuilder! builder, int? announcedPort = null) -> Evariops.Http.HttpServerBuilder!

@@ -5,12 +5,12 @@ using Evariops.Http.Files;
 namespace Evariops.Http.Tls;
 
 /// <summary>
-/// A certificate of an endpoint, and the versions of HTTP that are spoken under it. How the server signs is by its key, which is of ML-DSA-87, of ECDSA on the curve P-384, or of RSA with 2048 bits or more. An endpoint may
-/// have several, of any of these and of any hosts; the key exchange is the endpoint's to say (<see cref="TlsKeyExchanges"/>).
+/// A certificate of a server. How it signs is by its key, which is of ML-DSA-87, of ECDSA on the curve P-384, or of RSA with 2048 bits or more. A server may have several, of any of these and of any hosts
+/// (<see cref="HttpServerBuilder.UseCertificate(TlsCertificate[])"/>).
 /// </summary>
 /// <remarks>
 /// It is renewed without a restart: a server follows the files, and takes what they have become once they have been left alone for some seconds. Connections that are open are not
-/// touched, and new ones get the new certificate. When the files are wrong, the certificate from before stays, and <see cref="HttpServerOptions.Logger"/> is told. Another host of
+/// touched, and new ones get the new certificate. When the files are wrong, the certificate from before stays, and the log says so (<see cref="HttpServerBuilder.UseLogger"/>). Another host of
 /// <see cref="Hosting.HttpEngine"/> calls <see cref="Renew"/> itself.
 /// </remarks>
 public sealed class TlsCertificate
@@ -27,25 +27,22 @@ public sealed class TlsCertificate
     /// <summary>Who the server is now, by this certificate.</summary>
     internal ServerIdentity Identity => _identity;
 
-    internal bool OffersHttp2 { get; }
-
     /// <summary>Reads the certificate and its key.</summary>
     /// <param name="certificate">The file of the certificate and of those that vouch for it, in PEM.</param>
     /// <param name="key">The file of its private key, in PEM.</param>
-    /// <param name="offersHttp2">Whether clients may choose HTTP/2 as well as HTTP/1.1: they may, unless it is told otherwise.</param>
     /// <exception cref="CryptographicException">They are no certificate and no key, or do not go together.</exception>
     /// <exception cref="NotSupportedException">The key is none of those that a server signs with here.</exception>
     /// <exception cref="PlatformNotSupportedException">The system's cryptography does not know such a key.</exception>
-    public TlsCertificate(string certificate, string key, bool offersHttp2 = true)
-        : this(certificate, key, offersHttp2, TimeProvider.System)
+    public TlsCertificate(string certificate, string key)
+        : this(certificate, key, TimeProvider.System)
     {
     }
 
     /// <summary>One whose sessions are timed by a clock that a test moves.</summary>
-    internal TlsCertificate(string certificate, string key, bool offersHttp2, TimeProvider clock)
+    internal TlsCertificate(string certificate, string key, TimeProvider clock)
     {
         (_certificateFile, _keyFile) = (Path.GetFullPath(certificate), Path.GetFullPath(key));
-        (OffersHttp2, _clock) = (offersHttp2, clock);
+        _clock = clock;
         _read = _seen = Look();
         _identity = Read(before: null);
     }

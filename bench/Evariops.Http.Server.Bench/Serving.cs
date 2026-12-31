@@ -28,13 +28,9 @@ internal static class Serving
                 exchange.Response.SendStatic("application/octet-stream"u8, huge);
                 return default;
             });
-        var options = new HttpServerOptions
-        {
-            Cryptography = cryptography == AwsLc ? AwsLcCryptography.Instance : null,
-            Limits = new() { MaxConcurrentConnections = 10_000, MaxConcurrentConnectionsPerAddress = 10_000 },
-        };
-        var here = new IPEndPoint(IPAddress.Loopback, 0);
-        await using HttpServer server = new HttpServer(router, options).Listen(here).Listen(here, TlsKeyExchanges.X25519MLKem768, web).Listen(here, TlsKeyExchanges.MLKem1024, cnsa).ListenHttp3(here, TlsKeyExchanges.X25519MLKem768, web);
+        HttpServerBuilder builder = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0", "https://127.0.0.1:0", "https://127.0.0.1:0").ListenHttp3("https://127.0.0.1:0").UseRouter(router).UseCertificate(web, cnsa)
+            .Configure(static options => (options.Limits.MaxConcurrentConnections, options.Limits.MaxConcurrentConnectionsPerAddress) = (10_000, 10_000));
+        await using HttpServer server = (cryptography == AwsLc ? builder.UseAwsLc() : builder).Build();
         server.Start();
         Console.WriteLine(string.Join(',', server.Addresses.Select(static a => a.Port)));
         await Console.In.ReadToEndAsync();

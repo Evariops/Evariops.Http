@@ -407,8 +407,7 @@ public sealed class SharedMemory : IDisposable
         {
             string path = Path.Combine(directory.FullName, file);
             await File.WriteAllBytesAsync(path, new byte[file == "small" ? 100_000 : 3 * Megabyte], TestContext.Current.CancellationToken);
-            await using HttpServer server = new HttpServer(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(directory.FullName)), new HttpServerOptions { Transport = HttpTransport.Rings })
-                .ListenHttp2(new IPEndPoint(IPAddress.Loopback, 0));
+            await using HttpServer server = HttpServer.CreateBuilder().ListenHttp2("http://127.0.0.1:0").Configure(static o => o.Transport = HttpTransport.Rings).Build().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(directory.FullName));
             server.Start();
             using var client = new HttpClient();
             HeldBytes.Most = HeldBytes.Now + 50_000; // less than a piece

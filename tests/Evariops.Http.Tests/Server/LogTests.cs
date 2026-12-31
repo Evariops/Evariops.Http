@@ -28,7 +28,14 @@ public abstract class LogTests
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
-    private HttpServer NewServer(int mostConnections = 100) => new HttpServer(new HttpServerOptions { Transport = _transport, Cryptography = UnderTest.Cryptography, Logger = _book, Limits = new() { MaxConcurrentConnections = mostConnections }, ShutdownTimeout = TimeSpan.FromMilliseconds(100) })
+    private HttpServerBuilder NewBuilder(int mostConnections = 100) => HttpServer.CreateBuilder().UseLogger(_book).Configure(o =>
+    {
+        o.Transport = _transport;
+        o.Limits.MaxConcurrentConnections = mostConnections;
+        o.ShutdownTimeout = TimeSpan.FromMilliseconds(100);
+    });
+
+    private HttpServer Build(HttpServerBuilder builder) => builder.Build()
         .MapGet("/hello", static x => x.Response.Text("hello"u8))
         .MapGet("/waits", async _ =>
         {
@@ -42,7 +49,7 @@ public abstract class LogTests
     {
         using TestIdentity cnsa = new(), web = new(TlsSignature.EcdsaP384);
         TlsKeyExchanges keyExchanges = TlsKeyExchanges.MLKem1024 | (UnderTest.Cryptography.Supports(TlsKeyExchanges.X25519MLKem768) ? TlsKeyExchanges.X25519MLKem768 : 0);
-        await using HttpServer server = NewServer().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0").Listen("https://127.0.0.1:0", keyExchanges, web.Server, cnsa.Server).UseHttp3();
+        await using HttpServer server = Build(NewBuilder().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0").Listen("https://127.0.0.1:0").UseUsual(web.Server, cnsa.Server).UseKeyExchanges(keyExchanges).UseHttp3());
         server.Start();
         string tls = $"TLS by MLKEM1024{(keyExchanges == TlsKeyExchanges.MLKem1024 ? "" : " or X25519MLKEM768")}, certificate of ML-DSA-87 or ECDSA P-384";
         Assert.Equal(
@@ -60,7 +67,7 @@ public abstract class LogTests
     [Fact]
     public async Task What_it_has_to_cut_is_counted()
     {
-        await using HttpServer server = NewServer().Listen("http://127.0.0.1:0");
+        await using HttpServer server = Build(NewBuilder().Listen("http://127.0.0.1:0"));
         server.Start();
         using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         await client.ConnectAsync(server.Addresses[0], Cancelled);
@@ -74,7 +81,7 @@ public abstract class LogTests
     [Fact]
     public async Task A_handler_that_fails_is_told_with_its_request_and_without_its_query()
     {
-        await using HttpServer server = NewServer().Listen("http://127.0.0.1:0");
+        await using HttpServer server = Build(NewBuilder().Listen("http://127.0.0.1:0"));
         server.Start();
         using var client = new HttpClient();
         using HttpResponseMessage response = await client.GetAsync(new Uri($"http://{server.Addresses[0]}/fails?token=secret"), Cancelled);
@@ -89,7 +96,7 @@ public abstract class LogTests
     [Fact]
     public async Task One_connection_too_many_is_told_of()
     {
-        await using HttpServer server = NewServer(mostConnections: 1).Listen("http://127.0.0.1:0");
+        await using HttpServer server = Build(NewBuilder(mostConnections: 1).Listen("http://127.0.0.1:0"));
         server.Start();
         using Socket first = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp), second = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         await first.ConnectAsync(server.Addresses[0], Cancelled);
@@ -105,7 +112,7 @@ public abstract class LogTests
 
     private async Task<string> ReasonAsync(Func<HttpServer, Task> connect, TestIdentity identity)
     {
-        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).UseHttp3();
+        await using HttpServer server = Build(NewBuilder().Listen("https://127.0.0.1:0").UseUsual(identity.Server).UseHttp3());
         server.Start();
         await Assert.ThrowsAnyAsync<Exception>(() => connect(server));
         Logbook.Line told = await _book.WaitAsync(30);
@@ -159,7 +166,7 @@ public abstract class LogTests
     public async Task One_that_leaves_without_a_word_is_not()
     {
         using var identity = new TestIdentity();
-        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server);
+        await using HttpServer server = Build(NewBuilder().Listen("https://127.0.0.1:0").UseUsual(identity.Server));
         server.Start();
         for (int i = 0; i < 5; i++)
         {

@@ -63,11 +63,12 @@ public sealed class FilesOfDisksTests : IDisposable
     private static HttpServer Start(Router router, By by, params TlsCertificate[] tls)
     {
         Assert.SkipUnless(by == By.Sockets || Here.HasRings, "io_uring is not available here.");
-        HttpServer server = new HttpServer(router, new HttpServerOptions { Cryptography = UnderTest.Cryptography, Transport = by == By.Sockets ? HttpTransport.Sockets : HttpTransport.Rings, HandlersMayBlock = by == By.RingsAndThreadPool })
-            .Listen(new IPEndPoint(IPAddress.Loopback, 0))
-            .ListenHttp2(new IPEndPoint(IPAddress.Loopback, 0));
-        if (tls.Length > 0)
-            server.Listen(new IPEndPoint(IPAddress.Loopback, 0), tls.Usual(), tls);
+        HttpServerBuilder builder = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0").UseRouter(router).Configure(o =>
+        {
+            o.Transport = by == By.Sockets ? HttpTransport.Sockets : HttpTransport.Rings;
+            o.HandlersMayBlock = by == By.RingsAndThreadPool;
+        });
+        HttpServer server = (tls.Length == 0 ? builder : builder.Listen("https://127.0.0.1:0").UseUsual(tls)).Build();
         server.Start();
         return server;
     }

@@ -383,9 +383,9 @@ public sealed class TypedHandlersTests
     [Fact]
     public async Task A_server_takes_them_as_a_router_does()
     {
-        await using var app = new HttpServer();
+        await using HttpServer app = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").Build();
         app.MapGet("/users/{id}", (int id) => $"user {id}");
-        app.Listen("http://127.0.0.1:0").Start();
+        app.Start();
         using var client = new HttpClient();
         Assert.Equal("user 7", await client.GetStringAsync(new Uri($"http://{app.Addresses[0]}/users/7"), TestContext.Current.CancellationToken));
     }

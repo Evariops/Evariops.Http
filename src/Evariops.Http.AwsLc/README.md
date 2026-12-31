@@ -5,9 +5,12 @@ The cryptography of [AWS-LC](https://github.com/aws/aws-lc) for the TLS of [Evar
 ```csharp
 using Evariops.Http.Tls;
 
-await using var app = new HttpServer(new HttpServerOptions { Cryptography = AwsLcCryptography.Instance });
-app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, certificate);
-app.UseHttp3(); // it is for QUIC as well
+await using HttpServer app = HttpServer.CreateBuilder()
+    .Listen("https://*")
+    .UseCertificate("site.crt", "site.key")
+    .UseHttp3() // it is for QUIC as well
+    .UseAwsLc()
+    .Build();
 ```
 
 Clients see no difference: the key exchanges are the same, and so are the certificates and their files. What changes is what a connection costs. On a core of a Ryzen 9 7950X, with

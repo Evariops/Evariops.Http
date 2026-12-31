@@ -88,7 +88,9 @@ public sealed class LimitsTests
         Assert.Throws<ArgumentOutOfRangeException>(static () => new HttpServerLimits { MaxRequestBodySize = -1 });
         Assert.Throws<ArgumentOutOfRangeException>(static () => new HttpServerLimits { MaxRequestLineSize = 65_536 });
         Assert.Throws<ArgumentOutOfRangeException>(static () => new HttpServerLimits { MaxRequestHeadersTotalSize = 1024 * 1024 + 1 });
-        Assert.Throws<ArgumentNullException>(static () => new HttpServer(new HttpServerOptions { Limits = null! }));
+        Assert.Throws<ArgumentNullException>(static () => new HttpServerOptions { TrustedProxies = null! });
+        Assert.Throws<ArgumentOutOfRangeException>(static () => new HttpServerOptions { Backlog = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(static () => new HttpServerOptions { ShutdownTimeout = TimeSpan.FromSeconds(-1) });
     }
 
     // ---- Heads ------------------------------------------------------------------------------------------------

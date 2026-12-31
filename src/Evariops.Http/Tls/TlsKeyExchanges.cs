@@ -1,8 +1,8 @@
 namespace Evariops.Http.Tls;
 
 /// <summary>
-/// How a client and the server come to a secret that nobody else has, which is what keeps closed all that they say afterwards. An endpoint of TLS names those that it takes (<see cref="HttpServer.Listen(string, TlsKeyExchanges, TlsCertificate[])"/>):
-/// a client gets the best that it has, in the order below, whatever it would rather have, and one that has none of them is refused. How the server signs is another matter, that its certificate says.
+/// How a client and the server come to a secret that nobody else has, which is what keeps closed all that they say afterwards. A server says which it takes (<see cref="HttpServerBuilder.UseKeyExchanges"/>), or takes
+/// those that are post-quantum: a client gets the best that it has, in the order below, whatever it would rather have, and one that has none of them is refused. How the server signs is another matter, that its certificate says.
 /// </summary>
 /// <remarks>What is not a choice: TLS is 1.3, and records are protected by AES-256-GCM.</remarks>
 [Flags]
@@ -24,6 +24,9 @@ public enum TlsKeyExchanges
     /// For clients that have nothing better, as those built on OpenSSL 3.4 or before. <b>What they say can be recorded today, and read once there is a quantum computer.</b> It needs .NET 11.
     /// </summary>
     X25519 = 4,
+
+    /// <summary>Both that a quantum computer would not open, <see cref="MLKem1024"/> and <see cref="X25519MLKem768"/>: what a server takes unless it is told otherwise.</summary>
+    PostQuantum = MLKem1024 | X25519MLKem768,
 }
 
 /// <summary>What may be asked of <see cref="TlsKeyExchanges"/>.</summary>

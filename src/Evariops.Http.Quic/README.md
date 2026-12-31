@@ -3,21 +3,24 @@
 HTTP/3 for [Evariops.Http](https://github.com/Evariops/Evariops.Http): QUIC in C#, without a native library.
 
 ```csharp
-app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, new TlsCertificate("site.crt", "site.key"));
-app.UseHttp3(); // the same port, of UDP
+await using HttpServer app = HttpServer.CreateBuilder()
+    .Listen("https://*")
+    .UseCertificate("site.crt", "site.key")
+    .UseHttp3() // the same port, of UDP
+    .Build();
 
 await app.RunAsync();
 ```
 
-Handlers are those of the other versions of HTTP, and so are the key exchanges and the certificates. A client that has none of those that the endpoint names is refused, and
+Handlers are those of the other versions of HTTP, and so are the key exchanges and the certificates. A client that has none of those that the server takes is refused, and
 .NET's own is one of them unless `X25519` is among them: `HttpClient` offers no post-quantum key exchange over HTTP/3.
 
 Browsers come to it once a response over TLS has told them where it is: `UseHttp3` has the first response of each connection do so, by `alt-svc: h3=":443"`. When clients reach the
 server by another port than the one that it listens to, as behind the ports of a container, say which: `UseHttp3(announcedPort: 443)`.
 
-`ListenHttp3` listens elsewhere than beside the others, or with other certificates, and tells nobody: that field is then your handlers' to add.
+`ListenHttp3` listens elsewhere than beside the others, and tells nobody: that field is then your handlers' to add.
 
-UDP is carried by io_uring where the system has it, and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says for TCP. Handlers are run by the
+UDP is carried by io_uring where the system has it, and by .NET's sockets elsewhere, as `options.Transport` says for TCP. Handlers are run by the
 thread pool either way.
 
 A connection goes on when the router of a client gives it another port or address. On io_uring it slows down when routers say that they fill up (ECN), before they

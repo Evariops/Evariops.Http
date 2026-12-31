@@ -15,7 +15,7 @@ public sealed class MemoryClientTests : IAsyncDisposable
 
     public MemoryClientTests()
     {
-        _app = new HttpServer(new HttpServerOptions { Logger = _book, Limits = new() { MaxRequestBodySize = 1000 } })
+        _app = HttpServer.CreateBuilder().UseLogger(_book).Configure(static o => o.Limits.MaxRequestBodySize = 1000).Build()
             .MapGet("/users/{id}", (int id) => id == 1 ? new User(1, "Ada") : null)
             .MapPost("/users", (User user) => Reply.Created($"/users/{user.Id}", user))
             .MapGet("/version", x => x.Response.Text($"{x.Version} {x.Client?.Address} {Encoding.ASCII.GetString(x.Request.Authority)}"))

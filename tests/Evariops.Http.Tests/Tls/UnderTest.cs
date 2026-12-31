@@ -42,6 +42,13 @@ internal static class UsualTls
     /// <summary>Those that go with several certificates.</summary>
     public static TlsKeyExchanges Usual(this TlsCertificate[] certificates) => certificates.Aggregate(default(TlsKeyExchanges), static (all, c) => all | c.Signature.Exchanges);
 
+    /// <summary>Gives a server these certificates, with the key exchanges that go with them, by the algorithms that all tests have.</summary>
+    public static HttpServerBuilder UseUsual(this HttpServerBuilder builder, params TlsCertificate[] certificates)
+    {
+        builder.UseCryptography(UnderTest.Cryptography).UseCertificate(certificates);
+        return certificates.Length == 0 ? builder : builder.UseKeyExchanges(certificates.Usual());
+    }
+
     /// <summary>Whether a server can have such a certificate here, and those key exchanges.</summary>
     public static bool Supports(this TlsCryptography cryptography, TlsSignature signature) => cryptography.Supports(signature.Exchanges) && (signature != TlsSignature.MLDsa87 || MLDsa.IsSupported);
 }

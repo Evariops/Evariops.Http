@@ -39,8 +39,8 @@ public abstract class EveryPairTests(bool isAwsLc)
             await AgreeAsync(again, new TlsEcho(identity.Server, cryptography: _cryptography, keyExchanges: its));
             Assert.True(again.IsResumed);
 
-            await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = _cryptography, Logger = null }).MapGet("/", static x => x.Response.Text("hello"u8))
-                .ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), its, identity.ToCertificate());
+            await using HttpServer server = HttpServer.CreateBuilder().ListenHttp3("https://127.0.0.1:0").UseCertificate(identity.CertificateFile, identity.KeyFile).UseKeyExchanges(its).UseCryptography(_cryptography).UseLogger(null).Build()
+                .MapGet("/", static x => x.Response.Text("hello"u8));
             server.Start();
             await using OpenSslQuic client = await OpenSslQuic.ConnectAsync(server.Addresses[0], identity.CertificateFile, name);
             using OpenSslQuic.Stream stream = await client.OpenAsync();
@@ -64,6 +64,25 @@ public abstract class EveryPairTests(bool isAwsLc)
         using var browser = new OpenSslClient(identity.CertificateFile, "*X25519MLKEM768:*X25519:P-256");
         await AgreeAsync(browser, new TlsEcho(identity.Server, cryptography: _cryptography, keyExchanges: TlsKeyExchanges.X25519MLKem768));
         Assert.Equal("X25519MLKEM768", browser.Group, ignoreCase: true);
+    }
+
+    /// <summary>A server that is told of no key exchange takes what a quantum computer would not open, and nothing else; and HTTP/2, unless it is told otherwise.</summary>
+    [Fact]
+    public async Task What_a_server_is_not_told_is_safe()
+    {
+        Assert.SkipUnless(_cryptography.Supports(TlsKeyExchanges.PostQuantum), "The cryptography below has not all of this.");
+        using var identity = new TestIdentity(TlsSignature.MLDsa87);
+        HttpServerBuilder NewBuilder() => HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseCertificate(identity.CertificateFile, identity.KeyFile).UseCryptography(_cryptography).UseLogger(null);
+        await using HttpServer server = NewBuilder().ListenHttp3("https://127.0.0.1:0").Build(), old = NewBuilder().Configure(static o => o.OffersHttp2 = false).Build();
+        server.Start();
+        foreach (string group in (string[])["MLKEM1024", "X25519MLKEM768"])
+            await (await OpenSslQuic.ConnectAsync(server.Addresses[1], identity.CertificateFile, group)).DisposeAsync();
+        await Assert.ThrowsAsync<IOException>(() => OpenSslQuic.ConnectAsync(server.Addresses[1], identity.CertificateFile, "X25519"));
+
+        old.Start();
+        await (await OpenSslStream.ConnectAsync(server.Addresses[0], identity.CertificateFile, "h2", Cancelled)).DisposeAsync();
+        await (await OpenSslStream.ConnectAsync(old.Addresses[0], identity.CertificateFile, "http/1.1", Cancelled)).DisposeAsync();
+        await Assert.ThrowsAnyAsync<Exception>(() => OpenSslStream.ConnectAsync(old.Addresses[0], identity.CertificateFile, "h2", Cancelled));
     }
 
     private static async Task AgreeAsync(OpenSslClient client, TlsEcho server)

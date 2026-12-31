@@ -28,7 +28,7 @@ internal static class DevelopmentCertificate
         using FileStream alone = Lock(Path.Combine(directory, "localhost.lock")); // several applications may begin together, and the two files go together
         if (!IsGood(certificate, key, clock.GetUtcNow()))
             Make(certificate, key, clock.GetUtcNow());
-        return new TlsCertificate(certificate, key, offersHttp2: true, clock);
+        return new TlsCertificate(certificate, key, clock);
     }
 
     private static FileStream Lock(string file)

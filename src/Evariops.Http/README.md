@@ -15,10 +15,10 @@ await app.RunAsync("http://*:8080");
 
 | Namespace | Contents |
 |:--|:--|
-| `Evariops.Http` | `HttpServer`; `Routes`, the ways to say what serves a path; and `Exchange`: a request (`HttpRequest`) and its response (`HttpResponse`), the same whatever the version of HTTP |
+| `Evariops.Http` | `HttpServer`, and `HttpServerBuilder`, that says where it listens and what it is; `Routes`, the ways to say what serves a path; and `Exchange`: a request (`HttpRequest`) and its response (`HttpResponse`), the same whatever the version of HTTP |
 | `Evariops.Http.Files` | static files |
 | `Evariops.Http.WebSockets` | the server's side of a WebSocket |
-| `Evariops.Http.Tls` | the certificate of an endpoint, and the key exchanges that its clients may have |
+| `Evariops.Http.Tls` | the certificates of a server, and the key exchanges that its clients may have |
 | `Evariops.Http.Hosting` | for the connections of another transport: `HttpEngine.ServeAsync` serves any `IDuplexPipe` by a `Router`, with a `ConnectionWatch` |
 
 Everything else is internal: `Http1`, `Http2`, `Http3`, `Compression`, `Protocol` (what the versions of HTTP share) and `Buffers`.
@@ -278,7 +278,7 @@ without a question, and not this. To be read, it takes about ten times its lengt
 What the server writes itself, JSON and pages of HTML, is compressed as each client asks (`accept-encoding`): by Brotli or gzip, whichever it would rather have, and not at all for who takes neither. A response of less than 256
 bytes is left as it is, and nobody looks at what the client takes. Bytes of your own go by `exchange.Response.SendCompressed(type, bytes)` for the same, and by `Send` as they are.
 
-Behind a proxy that compresses, or to spare the processor, `HttpServerOptions.CompressesResponses = false` turns it off for the server.
+Behind a proxy that compresses, or to spare the processor, `options.CompressesResponses = false` turns it off for the server.
 
 **A response that has a secret beside something that a stranger may choose is better not compressed**, over TLS too: whoever sees how long it is, and has a browser ask it again and again with other guesses, finds the secret
 bit by bit (that is BREACH, CVE-2013-3587). A page with a token in it that shows what was searched for is one. Cookies are `Lax` here unless you open them, which leaves most of such requests without a session;
@@ -350,36 +350,69 @@ A client that has the beginning of a file may ask for the rest, and a player for
 A file `app.js.br` beside `app.js` is what clients that take Brotli get in its place. Small files are kept in memory (`FileCache`), and are never behind the disk. Replace a file by renaming another onto it: one that is
 written to while it is sent may arrive as a mix of both.
 
-## Where it listens
+## Building a server
+
+`new HttpServer()` is all that a small program takes, and `RunAsync("http://localhost:8080")` has it listen. One that is to be told more has a builder:
 
 ```csharp
-app.Listen("http://localhost:8080");            // this machine alone, by both its addresses
-app.Listen("http://*:8080");                    // whoever reaches it, by IPv4 and IPv6
-app.Listen("http://10.0.0.1");                  // one address, and port 80
-app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, certificate); // port 443, see TLS below
-app.ListenHttp2("http://localhost:8081");       // HTTP/2 in clear, and nothing else
+await using HttpServer app = HttpServer.CreateBuilder()
+    .Listen("http://localhost:8080", "https://localhost:8443")
+    .UseCertificate("site.crt", "site.key")
+    .UseHttp3()
+    .Configure(options =>
+    {
+        options.LogsRequests = true;
+        options.Limits.MaxRequestBodySize = 100 * 1024 * 1024;
+    })
+    .Build();
+
+app.MapGet("/hello", () => "Hello!");
+await app.RunAsync();
 ```
 
-Each serves HTTP/1.1 and HTTP/2. Over TLS a client chooses. In clear it begins to speak the one or the other, as the clients of gRPC do with HTTP/2, and is served so; nobody goes from one to the other on the way.
+| | |
+|:--|:--|
+| `Listen`, `ListenHttp2`, `ListenProxyProtocol`, `ListenHttp3` | where it listens |
+| `UseCertificate`, `UseKeyExchanges` | its TLS (see below) |
+| `UseHttp3`, `UseAwsLc` | what other libraries bring: `Evariops.Http.Quic` and `Evariops.Http.AwsLc` |
+| `UseLogger`, `UseRouter` | where its log goes, and routes that it shares with another server |
+| `Configure` | its settings, whose defaults will do for most: `HttpServerOptions` |
 
-A name that is not of this machine is refused. Port 0 takes a free one, which `Addresses` tells, but not with `localhost`: it is two addresses. Both methods take an `IPEndPoint` as well.
+The order does not count. `Build` looks at all of it together, and an exception says what does not go with the rest and what to write: an address of `https://` without a certificate, or a certificate that no address would show.
+From there on nothing of it can be changed: the server has none of these methods, and `options` that somebody has kept refuse to be.
+
+Addresses are URLs:
+
+| | |
+|:--|:--|
+| `http://localhost:8080` | this machine alone, by both its addresses |
+| `http://*:8080` | whoever reaches it, by IPv4 and IPv6 |
+| `http://10.0.0.1` | one address, and port 80 |
+| `https://*` | over TLS, and port 443 |
+| `http://127.0.0.1:0` | a port that is free, which `server.Addresses` tells. Not with `localhost`: it is two addresses |
+
+Each serves HTTP/1.1 and HTTP/2. Over TLS a client chooses, unless `options.OffersHttp2` is false. In clear it begins to speak the one or the other, as the clients of gRPC do with HTTP/2, and is served so; nobody goes from one
+to the other on the way. `ListenHttp2` is for HTTP/2 in clear and nothing else. A name that is not of this machine is refused.
+
+Two servers may have the same routes, by `UseRouter`, where some addresses are to be told something else than the others: older clients on one, say, or other limits.
 
 ## Handlers do not block
 
 On io_uring, a request is served by the ring that received it, which serves other connections too. A handler that awaits is fine; one that blocks its
-thread (`Task.Result`, a contended lock, a synchronous call) keeps them all waiting. For such code, set `HttpServerOptions.HandlersMayBlock`: the thread
+thread (`Task.Result`, a contended lock, a synchronous call) keeps them all waiting. For such code, set `options.HandlersMayBlock`: the thread
 pool runs it, a little slower.
 
-`HttpServer.IsOnRings` tells what carries the connections, and `HttpServerOptions.Transport` decides it. The default profiles of Docker and Podman refuse
+`HttpServer.IsOnRings` tells what carries the connections, and `options.Transport` decides it. The default profiles of Docker and Podman refuse
 io_uring: allow `io_uring_setup`, `io_uring_enter` and `io_uring_register` in one of your own, or the server runs on .NET's sockets.
 
 ## Limits
 
 ```csharp
-var app = new HttpServer(new HttpServerOptions
+.Configure(options =>
 {
-    Limits = new() { KeepAliveTimeout = TimeSpan.FromMinutes(11), MaxRequestHeadersTotalSize = 64 * 1024 },
-});
+    options.Limits.KeepAliveTimeout = TimeSpan.FromMinutes(11);
+    options.Limits.MaxRequestHeadersTotalSize = 64 * 1024;
+})
 ```
 
 What Kestrel has too has its name and its value here:
@@ -407,7 +440,7 @@ One address has three quarters of them at the most, but for the proxies that you
 
 ## What the server tells
 
-It writes on the standard error, unless it is told where: `HttpServerOptions.Logger` takes any `ILogger`, of ASP.NET Core, of OpenTelemetry or of Serilog, and `null` for nothing.
+It writes on the standard error, unless it is told where: `UseLogger` takes any `ILogger`, of ASP.NET Core, of OpenTelemetry or of Serilog, and `null` for nothing.
 
 ```text
 2026-12-30T18:13:01.297Z info  Listening at https://[::]:8443 (HTTP/1.1, HTTP/2, TLS by X25519MLKEM768, certificate of ECDSA P-384)
@@ -417,11 +450,8 @@ System.InvalidOperationException: ...
 ```
 
 ```csharp
-var options = new HttpServerOptions
-{
-    Logger = loggerFactory.CreateLogger("Evariops.Http"),
-    LogsRequests = true, // see below
-};
+.UseLogger(loggerFactory.CreateLogger("Evariops.Http"))
+.Configure(options => options.LogsRequests = true) // see below
 ```
 
 | | What | Level |
@@ -475,10 +505,11 @@ The `ActivitySource` has an activity for each request, within that of its client
 ## Behind a proxy
 
 ```csharp
-var app = new HttpServer(new HttpServerOptions { TrustedProxies = [IPNetwork.Parse("10.0.0.0/8")] });
-
-app.Listen("http://*:8080");              // for proxies that speak HTTP
-app.ListenProxyProtocol("http://*:8081"); // for those that carry TCP
+await using HttpServer app = HttpServer.CreateBuilder()
+    .Listen("http://*:8080")              // for proxies that speak HTTP
+    .ListenProxyProtocol("http://*:8081") // for those that carry TCP
+    .Configure(options => options.TrustedProxies = [IPNetwork.Parse("10.0.0.0/8")])
+    .Build();
 ```
 
 `Exchange.Client` tells then whom a request is of, and not which proxy it came by, and `Exchange.IsHttps` whether that client asked over TLS, though the proxy may ask in clear. The log, the metrics and the traces say the same.
@@ -511,21 +542,29 @@ app.ListenProxyProtocol("http://*:8081"); // for those that carry TCP
 ## TLS
 
 ```csharp
-app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, new TlsCertificate("site.crt", "site.key"));
+await using HttpServer app = HttpServer.CreateBuilder()
+    .Listen("https://*")
+    .UseCertificate("site.crt", "site.key")
+    .Build();
 ```
 
-An endpoint says how its clients may exchange keys, which is what keeps closed all that is said there. There is no default: whoever reads that line knows. TLS is 1.3 and records are of AES-256-GCM, always.
+TLS is 1.3 and records are of AES-256-GCM, always. What is left to say is how clients may exchange keys, for that is what keeps closed all that they say. Unless it is told, a server takes what is post-quantum, and nothing else.
 
 | `TlsKeyExchanges` | For | Needs |
 |:--|:--|:--|
 | `MLKem1024` | services that you run both ends of. Post-quantum by itself, as the NSA wants it (CNSA 2.0). No browser has it as it is installed | OpenSSL 3.5, or an up-to-date Windows |
 | `X25519MLKem768` | browsers: Chrome and Edge from 131, Firefox from 132, Safari from 26 | the same, and .NET 11 |
+| `PostQuantum` | both of these: what a server takes unless it is told otherwise | |
 | `X25519` | clients that have nothing better, as those built on OpenSSL 3.4 or before. **What they say can be recorded today, and read once there is a quantum computer** | .NET 11 |
 
 With [AWS-LC](#by-whose-algorithms), all three are there with .NET 10 and any OpenSSL.
 
-Several go together, `TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768`: a client gets the first of the table that it has, and is asked for its key if it did not send it. One that has none is refused, and the log says why.
-`TlsKeyExchanges.X25519MLKem768.IsSupported` tells whether this system has one. A server that is told of one that it has not does not start.
+```csharp
+.UseKeyExchanges(TlsKeyExchanges.PostQuantum | TlsKeyExchanges.X25519) // older clients too
+```
+
+A client gets the first of the table that it has, and is asked for its key if it did not send it. One that has none is refused, and the log says why. A server does not start where one of those that it takes is not to be had, and
+says which: `TlsKeyExchanges.PostQuantum.IsSupported` asks beforehand.
 
 ### Certificates
 
@@ -537,14 +576,15 @@ How the server signs is written in the certificate, and there is nothing to say 
 | RSA of 2048 bits or more | the same, for who is given one. It signs by RSA-PSS |
 | ML-DSA-87 | post-quantum, from an authority of your own: no public one gives them, and no browser takes them |
 
-Any other is refused as it is read, P-256 among them, and the message says which it is. An endpoint may have several, of any kinds and of any hosts:
+Any other is refused as it is read, P-256 among them, and the message says which it is. A server may have several, of any kinds and of any hosts:
 
 ```csharp
-app.Listen("https://*", TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768, mine, site);
+.UseCertificate("example.com.crt", "example.com.key")
+.UseCertificate("example.org.crt", "example.org.key")
 ```
 
 A client gets one of the host that it asks for, that it takes, and of those P-384 before RSA. One of ML-DSA is the first for who exchanges keys by `MLKEM1024`, and the last for the others: programs built on OpenSSL 3.5, as curl,
-say that they take such a signature, and trust nobody who gives such a certificate. Where nothing but CNSA 2.0 will do, name `MLKem1024` alone, and give a certificate of ML-DSA-87 alone.
+say that they take such a signature, and trust nobody who gives such a certificate. Where nothing but CNSA 2.0 will do, take `MLKem1024` alone, and give a certificate of ML-DSA-87 alone.
 
 A client that comes back within two hours goes on with its session, with a new key and without the certificate, as long as the process is the same.
 
@@ -553,7 +593,7 @@ A client that comes back within two hours goes on with its session, with a new k
 Those are the system's OpenSSL, by .NET, unless the server is told otherwise. A library beside this one, `Evariops.Http.AwsLc`, brings those of AWS-LC, that take a new connection half as long, or less:
 
 ```csharp
-var options = new HttpServerOptions { Cryptography = AwsLcCryptography.Instance };
+.UseAwsLc()
 ```
 
 Clients see no difference. [Its guide](../Evariops.Http.AwsLc/README.md) has what it brings, and what it takes on: the system does not renew it, as it does its OpenSSL.
@@ -561,7 +601,8 @@ Clients see no difference. [Its guide](../Evariops.Http.AwsLc/README.md) has wha
 ### On your own machine
 
 ```csharp
-app.Listen("https://localhost:8443", TlsKeyExchanges.X25519MLKem768, TlsCertificate.ForDevelopment());
+.Listen("https://localhost:8443")
+.UseCertificate(TlsCertificate.ForDevelopment())
 ```
 
 It is a certificate for `localhost` that signs itself, of ECDSA on P-384. It is made the first time, and stays the same for a year: tell your browser to trust it, or curl, once.
@@ -577,8 +618,9 @@ On Windows it is in `%LocalAppData%\Evariops.Http`. No other machine takes it fo
 It is of a library beside this one, `Evariops.Http.Quic`, which has QUIC in C#:
 
 ```csharp
-app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, site);
-app.UseHttp3(); // the same port, of UDP
+.Listen("https://*")
+.UseCertificate("site.crt", "site.key")
+.UseHttp3() // the same port, of UDP
 ```
 
 Browsers come to it once a response over TLS has told them where it is: the first of each connection does (`alt-svc`).
@@ -586,7 +628,8 @@ Browsers come to it once a response over TLS has told them where it is: the firs
 ## Testing
 
 ```csharp
-await using HttpServer app = MyApplication.Build(); // with its routes. It need not listen, nor start
+await using var app = new HttpServer(); // it need not listen, nor start
+app.MapUsers();                         // your routes, by a method that Program.cs calls too
 using HttpClient client = app.CreateClient();
 
 Assert.Equal("User 42", await client.GetStringAsync("/users/42"));
@@ -600,7 +643,7 @@ A handler may also be called alone: what it returns is a value, or a `Reply` tha
 ## Stopping
 
 `RunAsync` stops on Ctrl+C or SIGTERM; `StopAsync` does the same on demand. Nothing more is accepted, the connections that wait for a request
-end, and the requests that run are answered. What still runs after `HttpServerOptions.ShutdownTimeout`, 30 seconds by default, is cut.
+end, and the requests that run are answered. What still runs after `options.ShutdownTimeout`, 30 seconds by default, is cut.
 
 Requirements: Linux, with the latest long-term kernel (6.18 today; io_uring takes 6.1 at the least), or Windows 11 24H2 or Server 2025, up to date; .NET 10 or 11. On Linux, OpenSSL 3.5 for TLS, unless `Evariops.Http.AwsLc` is there and
 no certificate is of ML-DSA.

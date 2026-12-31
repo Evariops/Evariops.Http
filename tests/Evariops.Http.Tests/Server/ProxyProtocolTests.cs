@@ -19,21 +19,17 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
     /// <summary>Listens to proxies, and to whoever comes by itself.</summary>
-    private HttpServer Start(TlsCertificate[]? tls = null, int ofOneAddress = 100, Action<HttpServer>? also = null)
+    private HttpServer Start(TlsCertificate[]? tls = null, int ofOneAddress = 100, Action<HttpServerBuilder>? also = null)
     {
         Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
-        var server = new HttpServer(new HttpServerOptions
+        HttpServerBuilder builder = HttpServer.CreateBuilder().ListenProxyProtocol(tls is null ? "http://127.0.0.1:0" : "https://127.0.0.1:0").Listen("http://127.0.0.1:0").UseUsual(tls ?? []).UseLogger(_book).Configure(o =>
         {
-            Transport = transport,
-            Logger = _book,
-            Cryptography = UnderTest.Cryptography,
-            TrustedProxies = [IPNetwork.Parse("127.0.0.2/31")],
-            Limits = new() { MaxConcurrentConnections = 100, MaxConcurrentConnectionsPerAddress = ofOneAddress },
+            o.Transport = transport;
+            o.TrustedProxies = [IPNetwork.Parse("127.0.0.2/31")];
+            (o.Limits.MaxConcurrentConnections, o.Limits.MaxConcurrentConnectionsPerAddress) = (100, ofOneAddress);
         });
-        server.MapGet("/", static exchange => exchange.Response.Text($"[{exchange.Client} {(exchange.IsHttps ? "https" : "http")}]"));
-        var any = new IPEndPoint(IPAddress.Loopback, 0);
-        (tls is null ? server.ListenProxyProtocol(any) : server.ListenProxyProtocol(any, tls.Usual(), tls)).Listen(any);
-        also?.Invoke(server);
+        also?.Invoke(builder);
+        HttpServer server = builder.Build().MapGet("/", static exchange => exchange.Response.Text($"[{exchange.Client} {(exchange.IsHttps ? "https" : "http")}]"));
         server.Start();
         return server;
     }
@@ -265,8 +261,8 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
         Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsSignature.EcdsaP384), "The cryptography below has not all of this.");
         using var identity = new TestIdentity(TlsSignature.EcdsaP384);
         TlsCertificate certificate = identity.ToCertificate();
-        Assert.Throws<InvalidOperationException>(() => Start([certificate], also: static server => server.UseHttp3()));
-        await using HttpServer server = Start([certificate], also: server => server.Listen(new IPEndPoint(IPAddress.Loopback, 0), identity.Exchanges, certificate).UseHttp3());
+        Assert.Throws<InvalidOperationException>(() => Start([certificate], also: static builder => builder.UseHttp3()));
+        await using HttpServer server = Start([certificate], also: static builder => builder.Listen("https://127.0.0.1:0").UseHttp3());
         Assert.Equal(4, server.Addresses.Count);
         Assert.Equal(server.Addresses[2].Port, server.Addresses[3].Port);
     }
@@ -313,12 +309,9 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
     [Fact]
     public void The_proxies_are_to_be_named()
     {
-        var server = new HttpServer();
-        Assert.Throws<InvalidOperationException>(() => server.ListenProxyProtocol("http://127.0.0.1:0"));
-        Assert.Throws<InvalidOperationException>(() => server.ListenProxyProtocol(new IPEndPoint(IPAddress.Loopback, 0)));
-        var told = new HttpServer(new HttpServerOptions { TrustedProxies = [IPNetwork.Parse("10.0.0.0/8")] });
-        Assert.Same(told, told.ListenProxyProtocol("http://127.0.0.1:0"));
-        Assert.Throws<ArgumentException>(() => told.ListenProxyProtocol("https://127.0.0.1:0"));
+        HttpServerBuilder builder = HttpServer.CreateBuilder().ListenProxyProtocol("http://127.0.0.1:0");
+        Assert.Contains("'http://127.0.0.1:0' is for proxies", Assert.Throws<InvalidOperationException>(builder.Build).Message, StringComparison.Ordinal);
+        Assert.NotNull(builder.Configure(static o => o.TrustedProxies = [IPNetwork.Parse("10.0.0.0/8")]).Build()); // whoever is told may do it
     }
 }
 

@@ -46,25 +46,20 @@ public sealed class TlsCertificateTests
         Assert.ThrowsAny<IOException>(() => new TlsCertificate(one.CertificateFile + "x", one.KeyFile));
     }
 
-    /// <summary>All of them for the same versions of HTTP, else nobody could tell which one a client gets; and none that no client would get, for that is a mistake of who wrote it.</summary>
+    /// <summary>None that no client would get, for that is a mistake of who wrote it.</summary>
     [Fact]
-    public void An_endpoint_has_certificates_that_clients_may_get()
+    public void A_server_has_certificates_that_clients_may_get()
     {
         using TestIdentity cnsa = new(), same = new(hosts: ["LOCALHOST"]), web = new(TlsSignature.EcdsaP384), more = new(hosts: ["localhost", "a.example"]), star = new(hosts: ["*.example"]), none = new(hosts: []);
-        var any = new IPEndPoint(IPAddress.Loopback, 0);
-        const TlsKeyExchanges Any = TlsKeyExchanges.MLKem1024;
-        var server = new HttpServer(new Router());
-        server.Listen(any, Any, web.ToCertificate(), cnsa.ToCertificate());
-        server.Listen(any, Any, none.ToCertificate(), cnsa.ToCertificate(), more.ToCertificate(), web.ToCertificate(), star.ToCertificate());
-        Assert.Throws<ArgumentException>(() => server.Listen(any, Any, cnsa.ToCertificate(), web.ToCertificate(), same.ToCertificate()));
-        Assert.Throws<ArgumentException>(() => server.Listen(any, Any, more.ToCertificate(), cnsa.ToCertificate()));
-        Assert.Throws<ArgumentException>(() => server.Listen(any, Any, cnsa.ToCertificate(), none.ToCertificate()));
-        Assert.Throws<ArgumentException>(() => server.Listen(any, Any, cnsa.ToCertificate(), web.ToCertificate(offersHttp2: false)));
-        Assert.Throws<ArgumentException>(() => server.Listen(any, Any));
-        Assert.Throws<ArgumentNullException>(() => server.Listen(any, Any, cnsa.ToCertificate(), null!));
-        Assert.Throws<ArgumentNullException>(() => server.Listen(any, Any, null!));
-        Assert.Throws<ArgumentOutOfRangeException>(() => server.Listen(any, 0, cnsa.ToCertificate())); // no key exchange, and one that there is not
-        Assert.Throws<ArgumentOutOfRangeException>(() => server.Listen(any, Any | (TlsKeyExchanges)8, cnsa.ToCertificate()));
+        static HttpServer Build(params TestIdentity[] all) => HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseCertificate([.. all.Select(static i => i.ToCertificate())]).Build();
+        Build(web, cnsa);
+        Build(none, cnsa, more, web, star);
+        Assert.Throws<ArgumentException>(() => Build(cnsa, web, same));
+        Assert.Throws<ArgumentException>(() => Build(more, cnsa));
+        Assert.Throws<ArgumentException>(() => Build(cnsa, none));
+        Assert.Throws<ArgumentException>(() => HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseCertificate(cnsa.CertificateFile, cnsa.KeyFile).UseCertificate(same.ToCertificate()).Build()); // one after the other too
+        Assert.Throws<ArgumentNullException>(() => HttpServer.CreateBuilder().UseCertificate(cnsa.ToCertificate(), null!));
+        Assert.Throws<ArgumentNullException>(() => HttpServer.CreateBuilder().UseCertificate((TlsCertificate[])null!));
     }
 
     // ---- Renewing -----------------------------------------------------------------------------------------------
@@ -183,8 +178,7 @@ public sealed class TlsCertificateTests
     {
         Assert.SkipWhen(TlsKeyExchanges.X25519MLKem768.IsSupported, "It is to be had here.");
         using TestIdentity web = new(TlsSignature.EcdsaP384), cnsa = new();
-        var any = new IPEndPoint(IPAddress.Loopback, 0);
-        await using HttpServer server = new HttpServer(new Router()).Listen(any).Listen(any, TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768, cnsa.ToCertificate(), web.ToCertificate());
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0", "https://127.0.0.1:0").UseCertificate(cnsa.ToCertificate(), web.ToCertificate()).Build();
         string why = Assert.Throws<PlatformNotSupportedException>(server.Start).Message;
         Assert.Contains("X25519MLKEM768 is not to be had here", why, StringComparison.Ordinal);
         Assert.Contains(".NET 11", why, StringComparison.Ordinal);

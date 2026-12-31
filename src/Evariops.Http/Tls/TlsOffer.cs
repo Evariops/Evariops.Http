@@ -43,25 +43,29 @@ internal sealed class TlsOffer
     /// <param name="keyExchanges">Those that clients may have.</param>
     /// <param name="certificates">Who the server is.</param>
     /// <param name="cryptography">By whose algorithms.</param>
-    /// <param name="protocol">The one protocol above, or null: the versions of HTTP that the certificates offer.</param>
-    /// <exception cref="ArgumentException">There is no key exchange or no certificate, one that no client would get, or they do not offer the same versions of HTTP.</exception>
-    public static TlsOffer Of(TlsKeyExchanges keyExchanges, IReadOnlyList<TlsCertificate> certificates, TlsCryptography cryptography, byte[]? protocol = null)
+    /// <param name="protocols">The protocols above: <see cref="Http"/>, or <see cref="Http3"/>.</param>
+    /// <exception cref="ArgumentException">There is no key exchange or no certificate, or one that no client would get.</exception>
+    public static TlsOffer Of(TlsKeyExchanges keyExchanges, IReadOnlyList<TlsCertificate> certificates, TlsCryptography cryptography, byte[][] protocols)
     {
         ArgumentNullException.ThrowIfNull(certificates);
         foreach (TlsCertificate one in certificates)
             ArgumentNullException.ThrowIfNull(one, nameof(certificates));
-        if (keyExchanges == 0 || (keyExchanges & ~TlsGroup.All) != 0)
-            throw new ArgumentOutOfRangeException(nameof(keyExchanges), keyExchanges, "TLS takes a key exchange, or several: TlsKeyExchanges.X25519MLKem768 is that of browsers.");
+        TlsGroup.Check(keyExchanges);
         if (certificates.Count == 0)
             throw new ArgumentException("TLS takes a certificate.", nameof(certificates));
         if (certificates.Count > 1 && certificates.GroupBy(static c => c.Signature).Any(HasOneOfNobody))
             throw new ArgumentException("No client would get one of the certificates: others that sign as it does, before it, are of all its hosts.", nameof(certificates));
-        if (protocol is not null)
-            return new TlsOffer(keyExchanges, [.. certificates], [protocol], cryptography);
-        if (certificates.DistinctBy(static c => c.OffersHttp2).Count() != 1)
-            throw new ArgumentException("The certificates of an endpoint offer the same versions of HTTP.", nameof(certificates));
-        return new TlsOffer(keyExchanges, [.. certificates], certificates[0].OffersHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()], cryptography);
+        return new TlsOffer(keyExchanges, [.. certificates], protocols, cryptography);
     }
+
+    /// <summary>The same, for other protocols above.</summary>
+    public TlsOffer For(byte[][] protocols) => new(KeyExchanges, Certificates, protocols, Cryptography);
+
+    /// <summary>What is spoken over TCP.</summary>
+    public static byte[][] Http(bool hasHttp2) => hasHttp2 ? ["h2"u8.ToArray(), "http/1.1"u8.ToArray()] : ["http/1.1"u8.ToArray()];
+
+    /// <summary>And over QUIC.</summary>
+    public static byte[][] Http3 => ["h3"u8.ToArray()];
 
     /// <summary>Whether one of these, that sign alike, is of no host that those before it are not of: it would be chosen for none.</summary>
     private static bool HasOneOfNobody(IEnumerable<TlsCertificate> alike)
@@ -118,6 +122,6 @@ internal sealed class TlsOffer
     public void ThrowUnlessSupported()
     {
         if (Array.Find(Groups, g => !Cryptography.Supports(g.Its)) is { } missing)
-            throw new PlatformNotSupportedException($"The key exchange {missing.Name} is not to be had here. {Cryptography.Lacks}");
+            throw new PlatformNotSupportedException($"The key exchange {missing.Name} is not to be had here. {Cryptography.Lacks} UseKeyExchanges names others, and a server that has no address of https:// needs none.");
     }
 }

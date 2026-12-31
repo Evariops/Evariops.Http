@@ -81,8 +81,8 @@ public sealed class DevelopmentCertificateTests : IDisposable
     public async Task A_client_that_trusts_it_is_served()
     {
         Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsSignature.EcdsaP384), "The cryptography below has not all of this.");
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography, Logger = null })
-            .Listen(new IPEndPoint(IPAddress.Loopback, 0), TlsKeyExchanges.X25519MLKem768, TlsCertificate.ForDevelopment(_directory)).MapGet("/", static x => x.Response.Text("hello"u8));
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseCertificate(TlsCertificate.ForDevelopment(_directory)).UseCryptography(UnderTest.Cryptography).UseLogger(null).Build()
+            .MapGet("/", static x => x.Response.Text("hello"u8));
         server.Start();
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {

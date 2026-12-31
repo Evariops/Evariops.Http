@@ -8,18 +8,17 @@ using WebServer;
 string files = args is [var directory, ..] ? directory : Directory.GetCurrentDirectory();
 DirectoryInfo uploads = Directory.CreateTempSubdirectory("evariops-uploads-");
 
-await using HttpServer app = Application.Build(files, uploads.FullName, new HttpServerOptions
-{
-    LogsRequests = true,
-    Limits = new() { MaxRequestBodySize = 100 * 1024 * 1024 },
-});
+await using HttpServer app = HttpServer.CreateBuilder()
+    .Listen("http://localhost:8080", "https://localhost:8443")
+    .UseCertificate(TlsCertificate.ForDevelopment()) // made the first time, and kept in this account
+    .UseHttp3()
+    .Configure(options =>
+    {
+        options.LogsRequests = true;
+        options.Limits.MaxRequestBodySize = 100 * 1024 * 1024;
+    })
+    .Build();
 
-app.Listen("http://localhost:8080");
-if (TlsKeyExchanges.X25519MLKem768.IsSupported) // on a system that is too old for it, this is served in clear alone
-{
-    app.Listen("https://localhost:8443", TlsKeyExchanges.X25519MLKem768, TlsCertificate.ForDevelopment()); // made the first time, and kept in this account
-    app.UseHttp3();
-}
-
+app.MapApplication(files, uploads.FullName);
 await app.RunAsync(); // until Ctrl+C
 uploads.Delete(recursive: true);

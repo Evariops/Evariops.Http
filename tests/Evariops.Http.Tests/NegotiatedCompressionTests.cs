@@ -97,7 +97,7 @@ public sealed class NegotiatedCompressionTests
         Assert.Null((await AskAsync("/users", "br", compresses: false)).Coding);
         foreach (bool compresses in (bool[])[true, false])
         {
-            await using HttpServer server = new HttpServer(s_router, new HttpServerOptions { CompressesResponses = compresses, Logger = null }).Listen(new IPEndPoint(IPAddress.Loopback, 0));
+            await using HttpServer server = HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").UseRouter(s_router).UseLogger(null).Configure(o => o.CompressesResponses = compresses).Build();
             server.Start();
             using var client = new HttpClient();
             client.DefaultRequestHeaders.Add("Accept-Encoding", "gzip");

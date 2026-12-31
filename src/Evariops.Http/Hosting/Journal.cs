@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Evariops.Http.Hosting;
 
 /// <summary>
-/// What the server writes of itself, to the logger that it is given (<see cref="HttpServerOptions.Logger"/>). What the application or the system is to answer for has a line each time. What clients bring about has
+/// What the server writes of itself, to the logger that it is given (<see cref="HttpServerBuilder.UseLogger"/>). What the application or the system is to answer for has a line each time. What clients bring about has
 /// one for each reason and each minute at the most, however many they are: nobody fills a disk by failing.
 /// </summary>
 internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = null)

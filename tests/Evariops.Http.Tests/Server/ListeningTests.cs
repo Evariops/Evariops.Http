@@ -18,17 +18,19 @@ public abstract class ListeningTests
 {
     private static readonly TimeSpan s_guard = TimeSpan.FromSeconds(20);
 
-    private readonly HttpServerOptions _options;
+    private readonly HttpTransport _transport;
 
     protected ListeningTests(HttpTransport transport)
     {
         Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
-        _options = new HttpServerOptions { Transport = transport, Cryptography = UnderTest.Cryptography };
+        _transport = transport;
     }
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
-    private HttpServer NewServer() => new HttpServer(_options).MapGet("/hello", static exchange => exchange.Response.Text("hello"u8));
+    private HttpServerBuilder NewBuilder() => HttpServer.CreateBuilder().UseCryptography(UnderTest.Cryptography).Configure(o => o.Transport = _transport);
+
+    private static HttpServer Build(HttpServerBuilder builder) => builder.Build().MapGet("/hello", static exchange => exchange.Response.Text("hello"u8));
 
     /// <summary>A port that was free a moment ago, of TCP and of UDP. It is none of those that the system gives, which the other tests get at any moment.</summary>
     private static int FreePort()
@@ -104,22 +106,60 @@ public abstract class ListeningTests
     [InlineData("http://[::1:80")]
     public void One_that_does_not_is_refused(string url)
     {
-        using var identity = new TestIdentity();
-        Assert.Throws<ArgumentException>(() => NewServer().Listen(url));
-        Assert.Throws<ArgumentException>(() => NewServer().Listen(url, identity.Exchanges, identity.Server));
-        Assert.Throws<ArgumentException>(() => NewServer().ListenHttp2(url));
+        Assert.Throws<ArgumentException>(() => NewBuilder().Listen(url));
+        Assert.Throws<ArgumentException>(() => NewBuilder().Listen("http://127.0.0.1:0", url));
+        Assert.Throws<ArgumentException>(() => NewBuilder().ListenHttp2(url));
+        Assert.Throws<ArgumentException>(() => NewBuilder().ListenProxyProtocol(url));
     }
 
+    /// <summary>What nobody could see at one line alone is said once they are all there, whatever their order: what it is about, and what to write.</summary>
     [Fact]
-    public void Certificates_are_for_https_and_for_it_alone()
+    public void What_does_not_go_together_is_said_as_it_is_built()
     {
         using var identity = new TestIdentity();
-        Assert.Contains("TlsKeyExchanges.X25519MLKem768", Assert.Throws<ArgumentException>(() => NewServer().Listen("https://localhost:8443")).Message, StringComparison.Ordinal); // which says what to write
-        Assert.Throws<ArgumentException>(() => NewServer().Listen("https://localhost:8443", identity.Exchanges));
-        Assert.Throws<ArgumentOutOfRangeException>(() => NewServer().Listen("https://localhost:8443", 0, identity.Server));
-        Assert.Throws<ArgumentException>(() => NewServer().Listen("http://localhost:8080", identity.Exchanges, identity.Server));
-        Assert.Throws<ArgumentException>(() => NewServer().ListenHttp2("https://localhost:8443"));
-        Assert.Throws<ArgumentNullException>(() => NewServer().Listen((string)null!));
+        AssertRefused("'https://localhost:8443' takes a certificate: UseCertificate(\"site.crt\", \"site.key\")", b => b.Listen("http://localhost:8080", "https://localhost:8443"));
+        AssertRefused("'https://localhost:8443' takes a certificate", b => b.Listen("https://localhost:8443").UseHttp3().UseCertificate());
+        AssertRefused("There is a certificate, and no address of https://", b => b.UseCertificate(identity.Server).Listen("http://localhost:8080"));
+        AssertRefused("There is a certificate, and no address of https://", b => b.UseCertificate(identity.Server));
+        AssertRefused("HTTP/3 goes beside an address of https://", b => b.UseHttp3().Listen("http://localhost:8080"));
+        AssertRefused("HTTP/3 goes beside an address of https://", b => b.UseHttp3().ListenProxyProtocol("https://localhost:8443").UseCertificate(identity.Server));
+        AssertRefused("'https://localhost:8444' is one of its own, by ListenHttp3", b => b.ListenHttp3("https://localhost:8444").Listen("https://localhost:8443").UseCertificate(identity.Server).UseHttp3());
+        AssertRefused("'http://localhost:8080' is for proxies", b => b.ListenProxyProtocol("http://localhost:8080"));
+        Assert.Throws<ArgumentException>(() => NewBuilder().ListenHttp2("https://localhost:8443"));
+        Assert.Throws<ArgumentNullException>(() => NewBuilder().Listen(null!));
+        Assert.Throws<ArgumentNullException>(() => NewBuilder().Listen("http://localhost:8080", null!));
+        Assert.Throws<ArgumentNullException>(() => NewBuilder().Configure(null!));
+        Assert.Throws<ArgumentNullException>(() => NewBuilder().UseRouter(null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => NewBuilder().UseKeyExchanges(0)); // none, and one that there is not
+        Assert.Throws<ArgumentOutOfRangeException>(() => NewBuilder().UseKeyExchanges((TlsKeyExchanges)8 | TlsKeyExchanges.MLKem1024));
+
+        void AssertRefused(string why, Func<HttpServerBuilder, HttpServerBuilder> tells) => Assert.Contains(why, Assert.Throws<InvalidOperationException>(() => tells(NewBuilder()).Build()).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A server is what it was told by then: what is said later would be known to nobody, and is an error wherever it is said.</summary>
+    [Fact]
+    public void Nothing_is_changed_once_it_is_built()
+    {
+        HttpServerOptions? kept = null;
+        HttpServerBuilder builder = NewBuilder().Configure(o => kept = o);
+        kept!.LogsRequests = true; // it is not built yet
+        builder.Build();
+        foreach (Action change in (Action[])[() => kept.LogsRequests = false, () => kept.Backlog = 1, () => kept.Transport = default, () => kept.TrustedProxies = [], () => kept.Limits.MaxRequestBodySize = 1, () => kept.Limits.MaxConcurrentConnections = 1,
+            () => builder.Listen("http://localhost:8080"), () => builder.Configure(static _ => { }), () => builder.UseLogger(null), () => builder.UseHttp3(), () => builder.Build()])
+            Assert.Throws<InvalidOperationException>(change);
+        Assert.Throws<InvalidOperationException>(static () => HttpServerLimits.Default.MaxRequestBodySize = 1); // which are those of all that are told nothing
+    }
+
+    /// <summary>The routes may be shared: two servers have them then, and each its own addresses, its own certificates and its own settings.</summary>
+    [Fact]
+    public async Task Two_servers_may_have_the_same_routes()
+    {
+        Router router = new Router().MapGet("/hello", static x => x.Response.Text("hello"u8));
+        await using HttpServer one = NewBuilder().Listen("http://127.0.0.1:0").UseRouter(router).Build(), other = NewBuilder().Listen("http://127.0.0.1:0").UseRouter(router).Build();
+        one.Start();
+        other.Start();
+        await AssertHelloAsync($"127.0.0.1:{one.Addresses[0].Port}");
+        await AssertHelloAsync($"127.0.0.1:{other.Addresses[0].Port}");
     }
 
     [Fact]
@@ -127,7 +167,7 @@ public abstract class ListeningTests
     {
         Assert.SkipUnless(Socket.OSSupportsIPv6, "There is no IPv6 here.");
         int port = FreePort();
-        await using HttpServer server = NewServer().Listen($"http://localhost:{port}");
+        await using HttpServer server = Build(NewBuilder().Listen($"http://localhost:{port}"));
         server.Start();
         Assert.Equal([new IPEndPoint(IPAddress.Loopback, port), new IPEndPoint(IPAddress.IPv6Loopback, port)], server.Addresses);
         Assert.Throws<InvalidOperationException>(() => server.MapGet("/late", static exchange => exchange.Response.Text("late"u8)));
@@ -139,7 +179,7 @@ public abstract class ListeningTests
     public async Task All_the_addresses_are_of_both_kinds()
     {
         Assert.SkipUnless(Socket.OSSupportsIPv6, "There is no IPv6 here.");
-        await using HttpServer server = NewServer().Listen("http://*:0").ListenHttp2("http://*:0");
+        await using HttpServer server = Build(NewBuilder().Listen("http://*:0").ListenHttp2("http://*:0"));
         server.Start();
         await AssertHelloAsync($"127.0.0.1:{server.Addresses[0].Port}");
         await AssertHelloAsync($"[::1]:{server.Addresses[0].Port}");
@@ -150,7 +190,7 @@ public abstract class ListeningTests
     [Fact]
     public async Task An_address_that_the_machine_has_not_is_a_failure()
     {
-        await using HttpServer server = NewServer().Listen("http://192.0.2.1:8080"); // of documentation: nobody has it
+        await using HttpServer server = Build(NewBuilder().Listen("http://192.0.2.1:8080")); // of documentation: nobody has it
         Assert.Equal(SocketError.AddressNotAvailable, Assert.Throws<SocketException>(server.Start).SocketErrorCode);
         Assert.Empty(server.Addresses);
     }
@@ -166,8 +206,9 @@ public abstract class ListeningTests
         await AssertHelloAsync($"localhost:{port}");
         Assert.False(running.IsCompleted);
         await app.StopAsync(Cancelled);
-        Assert.Throws<InvalidOperationException>(() => { app.Listen("http://localhost:8080"); });
-        await Assert.ThrowsAsync<ArgumentException>(() => new HttpServer().RunAsync("https://localhost:8443"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => app.RunAsync("http://localhost:8080"));
+        Assert.Contains("UseCertificate", (await Assert.ThrowsAsync<ArgumentException>(static () => new HttpServer().RunAsync("https://localhost:8443"))).Message, StringComparison.Ordinal);
+        Assert.Contains("RunAsync(\"http://localhost:8080\")", Assert.Throws<InvalidOperationException>(static () => new HttpServer().Start()).Message, StringComparison.Ordinal);
     }
 
     // ---- HTTP/3 beside the others -------------------------------------------------------------------------------
@@ -207,7 +248,7 @@ public abstract class ListeningTests
     public async Task Clients_over_TLS_are_told_where_HTTP3_is(string protocol, string path)
     {
         using var identity = new TestIdentity();
-        await using HttpServer server = NewServer().UseHttp3().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).Listen("http://127.0.0.1:0")
+        await using HttpServer server = Build(NewBuilder().UseHttp3().Listen("https://127.0.0.1:0", "http://127.0.0.1:0").UseUsual(identity.Server))
             .MapGet("/pieces", static async exchange =>
             {
                 exchange.Response.Start("text/plain"u8, -1);
@@ -228,12 +269,11 @@ public abstract class ListeningTests
     public async Task They_are_told_the_port_that_they_reach_it_by()
     {
         using var identity = new TestIdentity();
-        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).UseHttp3(announcedPort: 443);
+        await using HttpServer server = Build(NewBuilder().Listen("https://127.0.0.1:0").UseUsual(identity.Server).UseHttp3(announcedPort: 443));
         server.Start();
         Assert.Equal(("h3=\":443\"", null), await AltSvcAsync(server.Addresses[0], identity, "h2"));
-        Assert.Throws<ArgumentOutOfRangeException>(() => server.UseHttp3(0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => server.UseHttp3(65536));
-        Assert.Throws<InvalidOperationException>(() => server.UseHttp3());
+        Assert.Throws<ArgumentOutOfRangeException>(() => NewBuilder().UseHttp3(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => NewBuilder().UseHttp3(65536));
     }
 
     [Fact]
@@ -242,7 +282,7 @@ public abstract class ListeningTests
         Assert.SkipUnless(Socket.OSSupportsIPv6, "There is no IPv6 here.");
         using var identity = new TestIdentity();
         int port = FreePort();
-        await using HttpServer server = NewServer().Listen($"https://localhost:{port}", identity.Exchanges, identity.Server).UseHttp3();
+        await using HttpServer server = Build(NewBuilder().Listen($"https://localhost:{port}").UseUsual(identity.Server).UseHttp3());
         server.Start();
         Assert.Equal(4, server.Addresses.Count);
         await AssertHelloOverQuicAsync(new IPEndPoint(IPAddress.Loopback, port), identity);
@@ -255,11 +295,11 @@ public abstract class ListeningTests
     {
         using var identity = new TestIdentity();
         var asked = new List<int>();
-        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).UseHttp3((address, offer, context) =>
+        await using HttpServer server = Build(NewBuilder().Listen("https://127.0.0.1:0").UseUsual(identity.Server).UseHttp3((address, offer, context) =>
         {
             asked.Add(address.Port);
             return asked.Count < 3 ? throw new SocketException((int)SocketError.AddressAlreadyInUse) : new Http.Quic.QuicEndpoint(address, offer, context);
-        }, null);
+        }, null));
         server.Start();
         Assert.True(asked.Count >= 3); // another program may have the third for true
         Assert.Equal([asked[^1], asked[^1]], server.Addresses.Select(static a => a.Port));
@@ -274,7 +314,7 @@ public abstract class ListeningTests
         using var other = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         other.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var taken = (IPEndPoint)other.LocalEndPoint!;
-        await using HttpServer server = NewServer().Listen($"https://{taken}", identity.Exchanges, identity.Server).UseHttp3();
+        await using HttpServer server = Build(NewBuilder().Listen($"https://{taken}").UseUsual(identity.Server).UseHttp3());
         Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(server.Start).SocketErrorCode);
         Assert.Empty(server.Addresses);
         using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -282,30 +322,19 @@ public abstract class ListeningTests
         await Assert.ThrowsAsync<SocketException>(async () => await client.ConnectAsync(taken, late.Token));
     }
 
-    [Fact]
-    public async Task HTTP3_goes_beside_TLS_and_is_listened_to_once()
-    {
-        using var identity = new TestIdentity();
-        await using HttpServer inClear = NewServer().Listen("http://127.0.0.1:0").UseHttp3();
-        Assert.Throws<InvalidOperationException>(inClear.Start);
-        await using HttpServer twice = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), identity.Exchanges, identity.Server).UseHttp3();
-        Assert.Throws<InvalidOperationException>(twice.Start);
-    }
-
-    /// <summary>However an endpoint of TLS is added, and HTTP/3 beside it, its connections have the algorithms that the server was told.</summary>
+    /// <summary>Whatever an address is for, and HTTP/3 beside it, its connections have the algorithms that the server was told.</summary>
     [Fact]
     public async Task All_of_TLS_is_by_the_cryptography_of_the_server()
     {
         using var identity = new TestIdentity();
         TlsCryptography awsLc = UnderTest.AwsLc;
         TlsCryptography? beside = null;
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Transport = _options.Transport, Cryptography = awsLc }).MapGet("/hello", static exchange => exchange.Response.Text("hello"u8))
-            .Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server)
+        await using HttpServer server = Build(NewBuilder().Listen("https://127.0.0.1:0").UseUsual(identity.Server).UseAwsLc()
             .UseHttp3((address, offer, context) =>
             {
                 beside = offer.Cryptography;
                 return new Http.Quic.QuicEndpoint(address, offer, context);
-            }, announcedPort: null);
+            }, announcedPort: null));
         server.Start();
         Assert.Same(awsLc, beside);
         Assert.False(identity.Server.Identity.IsSignedBy(awsLc));

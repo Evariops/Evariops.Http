@@ -24,7 +24,7 @@ server slower than it was is not taken.
 | HTTP/3, over a QUIC of our own | there, in a library beside the server (`Evariops.Http.Quic`); its table of headers is not used, and its speed was not looked at yet |
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it: `MapWebSocket`, `AcceptWebSocket` | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
-| TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by the key exchanges that each endpoint names, post-quantum by themselves, for browsers or for older clients (see below). No version before it | there; no early data (0-RTT), by choice |
+| TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by key exchanges that are post-quantum, or by those of older clients for who asks for them (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method, with parameters | there: the most precise route serves, whatever their order and their number. No constraint on a parameter, nor two in a segment. A path is one however its client writes it (RFC 3986, 6.2.2): needless escapes and segments of dots are gone before a route is looked for, and an escaped slash ends no segment. Empty segments stay, and a proxy in front may see that otherwise |
 | Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them, or sent from the system's cache without being read; no index of a directory. Each has the type that the end of its name says, for what browsers and players know (`FileTypes`); another is `application/octet-stream`, and an application cannot add to them yet |
 | Files that a client has already, wholly or in part: `ETag`, `Last-Modified`, the five conditions of RFC 9110 and `Range` | there (see below), one part at a time: who asks for several gets the whole file, as from ASP.NET Core |
@@ -42,6 +42,7 @@ server slower than it was is not taken.
 | Telling clients that HTTP/3 is there (`alt-svc`) | there with `UseHttp3`: the first response of each connection over TLS does, and not the others, which would cost its bytes each time |
 | Telling a handler that its client has left, or was cut (`Exchange.ClientLeft`) | there, over each version. Over HTTP/1.1, a client that ends its side is taken to have left, and answered all the same if the handler goes on |
 | A bound to what all clients together make the server hold | there (see below) |
+| A server that is told all that it is before it is one (`HttpServer.CreateBuilder`), and says what does not go together | there: nothing of it can be changed later |
 | Limits that an application sets, by the names of Kestrel (`HttpServerOptions.Limits`) | there, for those that applications differ by. The others are constants, most of them with the value that Kestrel has |
 | Metrics and traces, by what .NET has for them and the names of OpenTelemetry | there |
 | A log of what the server does, of what fails and of the clients that it refuses, by the `ILogger` of .NET, and on the standard error when it is given none | there. What clients bring about has a line a minute for each reason, whoever tries. For .NET 10, it takes a package that .NET 11 has in it |
@@ -153,8 +154,8 @@ secrets, and is made to serve QUIC (RFC 9001) as well as TCP. QUIC needs those s
 The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later, or those of AWS-LC (`TlsCryptography`). Whose they are is told to a server, and each of its connections has them of one: the
 handshake, the records and the packets know neither.
 
-TLS 1.3 has two matters agreed on apart, and so are they here. **How keys are exchanged is what an endpoint says** (`TlsKeyExchanges`): it is what keeps closed all that goes over it, and there is no default, so that it is read where the
-server is told to listen. **How the server signs is what its certificate says**, by its key: there is nothing to add to that.
+TLS 1.3 has two matters agreed on apart, and so are they here. **How keys are exchanged is for the server to say** (`UseKeyExchanges`): it is what keeps closed all that goes over it. Unless it is told, that is by what is post-quantum,
+and nothing else. **How the server signs is what its certificate says**, by its key: there is nothing to add to that.
 
 | Key exchange, the best first | | .NET |
 |:--|:--|:--|
@@ -177,7 +178,7 @@ would have a server take AES-128-GCM and P-256 as well, unless a profile says ot
 
 What follows, in December 2026:
 
-- **An endpoint that has several is as good as each client.** Who lies between a client and the server cannot lead it to a lesser one unseen, for the server signs
+- **A server that has several is as good as each client.** Who lies between a client and the server cannot lead it to a lesser one unseen, for the server signs
   all that was said; but a signature of P-384 or of RSA is one that a quantum computer would forge. Where nothing but CNSA 2.0 will do, the server is given that alone, and the
   client takes nothing else.
 - **No browser has CNSA 2.0.** They offer `X25519MLKEM768`. Firefox 162 adds `MLKEM1024` with `security.tls.enable_mlkem1024`, and takes no signature of ML-DSA: it gets that key exchange, with a
@@ -190,7 +191,7 @@ What follows, in December 2026:
 - **ANSSI and BSI advise a hybrid** for the key exchange, for as long as ML-KEM is young: `X25519MLKEM768` is one, and by `MLKEM1024` a flaw found in ML-KEM would be enough. The NSA asks
   for none.
 
-**An endpoint has as many certificates as its hosts take**, and a client gets one by the host that it asks for (SNI, RFC 6066):
+**A server has as many certificates as its hosts take**, and a client gets one by the host that it asks for (SNI, RFC 6066):
 
 - A certificate of that host goes before any other; of those, the one that signs best, as above; and of those, one that names the host before one that has a star for it. A
   star is one label, the first (RFC 9525, 6.3). The hosts are those of the certificate itself (`subjectAltName`): there is nothing to configure.
@@ -207,7 +208,7 @@ key are not written at the same time. Links are followed, as those of certbot an
 
 **A client that comes back goes on with its session** (RFC 9846, 4.7.1): the server shows no certificate and signs nothing, and by CNSA 2.0 it sends 1.8 KB in the place of 13.8.
 
-- There is a new exchange of keys each time, by one that the endpoint names, so who learns the secret of a session later reads nothing of its connections.
+- There is a new exchange of keys each time, by one that the server takes, so who learns the secret of a session later reads nothing of its connections.
 - Nothing is taken before the handshake (0-RTT): who hears it could say it again, and the profile of the NSA forbids it.
 - The server keeps no session. Each client has its own, sealed by a key that never leaves the memory of the process, and that changes every two hours. By choice, nothing shares
   that key: behind a balancer, or once the server has started again, a client makes a whole handshake.
@@ -243,7 +244,7 @@ default are not.
 
 One address has three quarters of those connections at the most, or as many as `MaxConcurrentConnectionsPerAddress` says. One of IPv6 counts with all those of its network of 64 bits. That leaves places to the others when a
 client wants them all, and does nothing against one that has many addresses. **Behind a proxy, all clients come from one address**. One that speaks
-HTTP is to be named in `TrustedProxies`, and may have as many as there are. One that carries TCP says whose each connection is at an endpoint of its own (`ListenProxyProtocol`), and those of each client are counted. One
+HTTP is to be named in `TrustedProxies`, and may have as many as there are. One that carries TCP says whose each connection is at an address of its own (`ListenProxyProtocol`), and those of each client are counted. One
 that carries TCP and says nothing is not to be named, for then its clients could say what they like: `MaxConcurrentConnectionsPerAddress` may be raised.
 
 ## The QUIC in C#
@@ -260,7 +261,7 @@ library beside the server, which it knows and which does not know it: who has no
 | UDP, by io_uring where the system has it and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says: several ports at an address, that the kernel shares the clients among, and up to 54 datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, both ways, with the QUIC of OpenSSL, curl and Firefox as clients |
 | Handlers run by the ring that received their request, as for HTTP/1.1 and HTTP/2 | to be measured first: the thread pool runs them |
 
-- **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, of which `X25519` alone is taken, where an endpoint names it.
+- **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, of which `X25519` alone is taken, where a server is told to take it.
   Browsers have `X25519MLKEM768` over QUIC as over TCP.
 - **Until a client has shown that it is where it says, it is sent three times what came at the most**, and nothing of the application comes or goes before the handshake is over: what
   comes too early is dropped, and the client sends it again.

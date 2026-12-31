@@ -34,18 +34,19 @@ public static class HttpEngine
     /// <param name="transport">The bytes of the connection. The host ends it once this has.</param>
     /// <param name="router">What serves its requests.</param>
     /// <param name="watch">The watch of this connection.</param>
-    /// <param name="keyExchanges">Those that clients may have, as <see cref="HttpServer.Listen(System.Net.IPEndPoint, TlsKeyExchanges, TlsCertificate[])"/> takes them.</param>
-    /// <param name="certificates">Who the server is, as the same takes them. The host renews them (<see cref="TlsCertificate.Renew"/>).</param>
+    /// <param name="certificates">Who the server is, as <see cref="HttpServerBuilder.UseCertificate(TlsCertificate[])"/> takes them. The host renews them (<see cref="TlsCertificate.Renew"/>).</param>
+    /// <param name="keyExchanges">Those that clients may have, as <see cref="HttpServerBuilder.UseKeyExchanges"/> takes them.</param>
     /// <param name="cryptography">By whose algorithms, or null: those of the system.</param>
-    /// <exception cref="ArgumentException">There is no key exchange or no certificate, one that no client would get, or they do not offer the same versions of HTTP.</exception>
+    /// <param name="offersHttp2">Whether clients may choose HTTP/2 as well as HTTP/1.1.</param>
+    /// <exception cref="ArgumentException">There is no key exchange or no certificate, or one that no client would get.</exception>
     /// <exception cref="PlatformNotSupportedException">A key exchange is not to be had here (<see cref="TlsCryptography.Supports"/>).</exception>
-    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsKeyExchanges keyExchanges, IReadOnlyList<TlsCertificate> certificates, TlsCryptography? cryptography = null)
+    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, IReadOnlyList<TlsCertificate> certificates, TlsKeyExchanges keyExchanges = TlsKeyExchanges.PostQuantum, TlsCryptography? cryptography = null, bool offersHttp2 = true)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(watch);
         router.Close();
-        TlsOffer offer = TlsOffer.Of(keyExchanges, certificates, cryptography ?? TlsCryptography.OfSystem);
+        TlsOffer offer = TlsOffer.Of(keyExchanges, certificates, cryptography ?? TlsCryptography.OfSystem, TlsOffer.Http(offersHttp2));
         offer.ThrowUnlessSupported();
         return ServeTls(transport, router, watch, offer);
     }

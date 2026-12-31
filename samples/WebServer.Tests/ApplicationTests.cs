@@ -17,7 +17,7 @@ public sealed class ApplicationTests : IAsyncDisposable
     public ApplicationTests()
     {
         File.WriteAllText(Path.Combine(_directory.FullName, "cat.txt"), "meow");
-        _app = Application.Build(_directory.FullName, _directory.CreateSubdirectory("uploads").FullName);
+        _app = new HttpServer().MapApplication(_directory.FullName, _directory.CreateSubdirectory("uploads").FullName);
         _client = _app.CreateClient();
     }
 

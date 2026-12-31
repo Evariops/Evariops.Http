@@ -77,8 +77,7 @@ public sealed class SeveralCertificatesTests : IDisposable
     [Fact]
     public async Task An_application_is_served_by_a_certificate_of_RSA()
     {
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography }).MapGet("/", static x => x.Response.Text(x.IsHttps ? "https" : "http"))
-            .Listen(new IPEndPoint(IPAddress.Loopback, 0), _rsa.Exchanges, _rsa.ToCertificate());
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).Build().MapGet("/", static x => x.Response.Text(x.IsHttps ? "https" : "http"));
         server.Start();
         using var handler = new SocketsHttpHandler();
         handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
@@ -95,7 +94,7 @@ public sealed class SeveralCertificatesTests : IDisposable
     [Fact]
     public async Task Over_TLS_nobody_begins_to_speak_HTTP2_unasked()
     {
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography }).Listen(new IPEndPoint(IPAddress.Loopback, 0), _rsa.Exchanges, _rsa.ToCertificate());
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).Build();
         server.Start();
         using var client = new TcpClient();
         await client.ConnectAsync(server.Addresses[0], Cancelled);
