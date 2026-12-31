@@ -32,6 +32,9 @@ public sealed class LateFieldTests
         Assert.Throws<InvalidOperationException>(() => x.Response.AddHeader("x-late", "1"));
         Assert.Throws<InvalidOperationException>(() => x.Response.AddCookie("late", "1"));
         Assert.Throws<InvalidOperationException>(() => x.Response.DeleteCookie("late"));
+        Assert.Throws<InvalidOperationException>(() => x.Response.Status = 500);
+        Assert.Throws<InvalidOperationException>(() => x.Response.MayBeCompressed = false);
+        Assert.Equal(200, x.Response.Status); // what the client has, and what the log of the server says
     }
 
     [Theory]

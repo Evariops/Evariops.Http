@@ -71,6 +71,8 @@ app.MapGet("/count", async exchange =>
 });
 ```
 
+The status and the fields leave with the head of the response, at `Start` or with a body that is whole. What is said of them later is an `InvalidOperationException`: nobody would get it.
+
 The body of a request is waited for, and is then `Body`:
 
 ```csharp

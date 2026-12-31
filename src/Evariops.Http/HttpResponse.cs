@@ -19,10 +19,11 @@ public readonly struct HttpResponse
     internal static void Renumber(in HttpResponse response, int number) => Exchange.Renumber(in response._exchange, number);
 
     /// <summary>The status of the response, 200 unless it is told another.</summary>
+    /// <exception cref="InvalidOperationException">It is told another once the response has started: the client has it already.</exception>
     public int Status
     {
         get => _exchange.Core.Status;
-        set => _exchange.Core.Status = value;
+        set => InTime().Status = value;
     }
 
     /// <summary>Whether a response was given or started. Its status and its fields have left then, or are about to.</summary>
@@ -33,10 +34,11 @@ public readonly struct HttpResponse
     /// <see cref="HttpServerOptions.CompressesResponses"/> says, unless the handler says otherwise before it responds. One whose response has a secret beside something that somebody else may choose is to say no: over TLS
     /// too, its length would tell of that secret, guess after guess (BREACH).
     /// </summary>
+    /// <exception cref="InvalidOperationException">It is said once the response has started, compressed or not.</exception>
     public bool MayBeCompressed
     {
         get => _exchange.Core.MayBeCompressed;
-        set => _exchange.Core.MayBeCompressed = value;
+        set => InTime().MayBeCompressed = value;
     }
 
     /// <summary>One more field.</summary>
@@ -89,12 +91,15 @@ public readonly struct HttpResponse
         AddHeader(into[..length], value);
     }
 
-    /// <summary>A field that comes too late is an error of the handler: it cannot go with this response, and is of no other.</summary>
-    private void Add(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    private void Add(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => InTime().AddKnown(name, value);
+
+    /// <summary>What is said of a response too late is an error of the handler: it cannot go with this one, and is of no other.</summary>
+    private ExchangeCore InTime()
     {
-        if (HasStarted)
-            throw new InvalidOperationException("The response has started, and its fields have left with it.");
-        _exchange.Core.AddKnown(name, value);
+        ExchangeCore core = _exchange.Core;
+        if (core.HasStarted)
+            throw new InvalidOperationException("The response has started: its status and its fields have left with it.");
+        return core;
     }
 
     private const int OnStack = 256;
