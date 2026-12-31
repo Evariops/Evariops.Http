@@ -9,6 +9,13 @@ internal sealed class PooledBuffer : IBufferWriter<byte>
     private int _start, _end;
 
     public int Length => _end - _start;
+
+    /// <summary>What it takes, whatever is written there.</summary>
+    public int Capacity => _bytes.Length;
+
+    /// <summary>What may be written before it takes more.</summary>
+    public int Free => _bytes.Length - _end;
+
     public ReadOnlySpan<byte> Written => _bytes.AsSpan(_start, _end - _start);
     public ReadOnlyMemory<byte> WrittenMemory => _bytes.AsMemory(_start, _end - _start);
     public Span<byte> WrittenSpan => _bytes.AsSpan(_start, _end - _start);

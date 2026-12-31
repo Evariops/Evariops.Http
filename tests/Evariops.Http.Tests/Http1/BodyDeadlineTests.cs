@@ -91,4 +91,26 @@ public sealed class BodyDeadlineTests
         await connection.SendAsync("7890");
         Assert.EndsWith("\r\n\r\n10", await connection.EndAsync());
     }
+
+    /// <summary>One that the kernel puts where it goes says nothing before all of it is there: the kernel is asked how much has come. It is as late as any other, and no sooner.</summary>
+    [Theory]
+    [InlineData(100, 5)]
+    [InlineData(250, int.MaxValue)]
+    [InlineData(100_000, int.MaxValue)]
+    public void A_body_that_goes_straight_to_its_place_has_to_come_too(int bytesPerSecond, int most)
+    {
+        var connection = new EngineConnection(Reads()) { Come = 12_345_678 }; // of requests before this one
+        connection.Clock.BodyBegins();
+        connection.Clock.WaitsForFill();
+        for (int i = 0; i < 600 && connection.Aborted is null; i++)
+        {
+            connection.Come += bytesPerSecond;
+            connection.Wait(1);
+            Assert.True(connection.Aborted is null || i >= most, $"{i} s");
+        }
+
+        Assert.Equal(most == int.MaxValue ? null : CutReasons.TooSlow, connection.Aborted);
+        connection.Wait(61); // nothing more, though much had come
+        Assert.Equal(CutReasons.TooSlow, connection.Aborted);
+    }
 }

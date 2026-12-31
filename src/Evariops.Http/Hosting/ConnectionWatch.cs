@@ -24,6 +24,9 @@ public abstract class ConnectionWatch
         /// <summary>A body, which has to come at some speed.</summary>
         Body,
 
+        /// <summary>The same, of one that the kernel puts where it goes: nothing is told before all of it is there, but by the kernel to who asks.</summary>
+        Fill,
+
         /// <summary>A client that reads its responses. They are kept for it meanwhile: it has less time once there is little memory left.</summary>
         Room,
 
@@ -80,6 +83,9 @@ public abstract class ConnectionWatch
 
     /// <summary>The connection, when a ring serves its requests: one that waits for a disk keeps every other of that ring waiting. Null when a thread of the pool does, which may.</summary>
     internal virtual IRingConnection? ServingRing => null;
+
+    /// <summary>The connection, when it is on a ring, whoever serves its requests: it sends memory from where it is, and receives where it is told to. Null when it is not.</summary>
+    internal virtual IRingConnection? OnRing => null;
 
     /// <summary>When its client is one of these: it says whom each request is of.</summary>
     internal TrustedProxies? Proxies { get; set; }
@@ -157,6 +163,18 @@ public abstract class ConnectionWatch
     /// <summary>The bytes that the client has taken since the connection began, whatever they are of. -1: nobody knows. Asked once a second while it is waited for, and not otherwise.</summary>
     private protected virtual long Taken => -1;
 
+    /// <summary>The bytes that the client has sent since the connection began, whatever they are of. -1: nobody knows. Asked as <see cref="Taken"/> is.</summary>
+    private protected virtual long Come => -1;
+
+    private long _comeBefore; // that a body is waited for
+
+    /// <summary>The rest of a body is waited for, that the kernel puts where it goes.</summary>
+    internal void WaitsForFill()
+    {
+        _comeBefore = Come;
+        Waits(For.Fill);
+    }
+
     /// <summary>The body of another request is waited for.</summary>
     internal void BodyBegins() => _patience.BodyBegins();
 
@@ -196,7 +214,7 @@ public abstract class ConnectionWatch
             End(); // whoever reads asks the client, and waits again
         else if (what == For.Request && seconds > Limits.KeepAliveSeconds)
             End(); // nothing is under way: it ends as it does when the server stops
-        else if (what == For.Room && _patience.What == For.Room ? _taking.IsLate(seconds, Taken) : _patience.IsLate(what, seconds))
+        else if (what == For.Room && _patience.What == For.Room ? _taking.IsLate(seconds, Taken) : what == For.Fill ? _patience.IsFillLate(Math.Max(Come - _comeBefore, 0)) : _patience.IsLate(what, seconds))
             Cut(CutReasons.TooSlow);
     }
 }

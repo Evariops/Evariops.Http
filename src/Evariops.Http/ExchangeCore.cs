@@ -314,8 +314,16 @@ internal abstract class ExchangeCore
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
         async ValueTask WaitAsync(ValueTask<ReadOnlyMemory<byte>> reading)
         {
-            Lend(await reading.ConfigureAwait(false));
-            _turn.HasWhole = true;
+            _isReading = 1;
+            try
+            {
+                Lend(await reading.ConfigureAwait(false));
+                _turn.HasWhole = true;
+            }
+            finally
+            {
+                EndRead();
+            }
         }
     }
 
@@ -327,7 +335,41 @@ internal abstract class ExchangeCore
         return reading.IsCompletedSuccessfully ? new(Lend(reading.Result)) : WaitAsync(reading);
 
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        async ValueTask<bool> WaitAsync(ValueTask<ReadOnlyMemory<byte>> reading) => Lend(await reading.ConfigureAwait(false));
+        async ValueTask<bool> WaitAsync(ValueTask<ReadOnlyMemory<byte>> reading)
+        {
+            _isReading = 1;
+            try
+            {
+                return Lend(await reading.ConfigureAwait(false));
+            }
+            finally
+            {
+                EndRead();
+            }
+        }
+    }
+
+    // A read that its handler does not wait for, and that goes on once it is done. These are of the exchange, and not of one request: that is what they are looked at for
+    private int _isReading;
+    private TaskCompletionSource? _readOver;
+
+    /// <summary>Whether a handler waits for more of the body, or somebody still does though the handler is done.</summary>
+    private protected bool IsReading => Volatile.Read(ref _isReading) != 0;
+
+    /// <summary>Over once nobody does.</summary>
+    private protected async Task ReadOverAsync()
+    {
+        var over = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Interlocked.Exchange(ref _readOver, over); // before the read is looked at again: one side sees the other
+        if (IsReading)
+            await over.Task.ConfigureAwait(false);
+        _readOver = null;
+    }
+
+    private void EndRead()
+    {
+        Interlocked.Exchange(ref _isReading, 0);
+        Volatile.Read(ref _readOver)?.TrySetResult();
     }
 
     private bool Lend(ReadOnlyMemory<byte> bytes)

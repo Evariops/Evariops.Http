@@ -27,7 +27,10 @@ namespace Evariops.Http.Http1;
 internal sealed class Http1Connection(PipeReader input, PipeWriter output, Router router, ConnectionWatch watch, bool mayBeHttp2 = false) : ExchangeCore
 {
     private const int MostUnflushed = 32 * 1024;
-    private const int MostDrained = 256 * 1024; // of a body that its handler did not read
+    private const int LeastDropped = 256 * 1024; // of a body that nobody has read, however little a handler may read: another connection would cost more
+    private const int WorthLending = 128 * 1024; // to the ring, for it to send: below, a copy costs less than to wait for the kernel to have done with it
+    private const int WorthFilling = 64 * 1024;  // of a body, by the kernel: the same
+    private const int Ahead = 8;                 // times what has come of a body: the memory that its client gets for the rest of it
 
     private enum Stage : byte
     {
@@ -46,7 +49,14 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private long _copied;        // of a large response, since what was written last left
     private bool _isCounted;     // it has its share already
     private bool _unflushed;
-    private bool _isReading;     // the rest of a body is waited for
+    private CancellationTokenSource? _givesUp; // the body that the kernel puts where it goes: made for the first of them
+    private volatile bool _isGivenUp;          // the read of a handler that is done
+    private bool _mayBeCancelled;              // by that, and for nothing: the read that was to end was over already
+    private ValueTask<FlushResult>? _lent;     // memory of the application is on its way: nothing is written before that is over
+
+    /// <summary>The connection, when nothing stands between it and what is read and written here: TLS does.</summary>
+    private readonly IRingConnection? _ring = watch.OnRing is { } ring && ReferenceEquals(ring.Output, output) ? ring : null;
+
     // What was answered before a handler that waits leaves meanwhile. That handler may go on elsewhere at that very moment, and begin its response
     private Lock? _gate;
     private bool _isShared;                    // there is something of that kind: whoever writes makes sure that nobody else does
@@ -113,7 +123,12 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 _buffer = read.Buffer;
                 _inputEnded = read.IsCompleted;
                 if (read.IsCanceled && _buffer.IsEmpty)
-                    return; // the server stops, or no request came for long. One that came at that very moment is served
+                {
+                    if (!_mayBeCancelled || watch.IsStopping)
+                        return; // the server stops, or no request came for long. One that came at that very moment is served
+                    _mayBeCancelled = false; // whoever wants the connection to end asks again
+                }
+
                 if (mayBeHttp2 && !_buffer.IsEmpty)
                 {
                     bool? isHttp2 = Http2Connection.IsSpokenBy(_buffer);
@@ -147,6 +162,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         }
                         catch (Exception e) when (e is not RequestException)
                         {
+                            if (IsReading)
+                                await GiveReadUp().ConfigureAwait(false);
                             _turn.Failure = CauseOf(e);
                             if (_turn.Stage == Stage.Upgraded)
                                 watch.Observer.Failed(_turn.Failure, null, watch.Client); // the request that began the WebSocket is forgotten
@@ -162,8 +179,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                     }
 
                     EndTurn();
-                    if (_isReading)
-                        _turn.KeepsAlive = false; // its handler gave up waiting for the body: the connection is that of a read that nobody can take back, and serves no other request
+                    if (IsReading)
+                        await GiveReadUp().ConfigureAwait(false);
                     if (_turn.Stage == Stage.Upgraded)
                         return;
                     if (_turn.Stage == Stage.Whole && !_turn.IsChunked && _turn.BodyLeft == _turn.Held)
@@ -179,7 +196,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                     }
 
                     // Many that came together: a client that does not read their responses is not to make us hold them all
-                    if (!_buffer.IsEmpty && output.UnflushedBytes >= MostUnflushed && !await Flush().ConfigureAwait(false))
+                    if (!_buffer.IsEmpty && (_lent is not null || output.UnflushedBytes >= MostUnflushed) && !await Flush().ConfigureAwait(false))
                         return;
                 }
 
@@ -212,6 +229,22 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
     }
 
+    /// <summary>
+    /// A handler is done, and somebody still waits for the body that it had begun to read: that is told at once that it is over. Nothing else goes on before, for it has the connection, and the kernel may be writing into
+    /// its memory. What the client still sends is then as what no handler has read (<see cref="End"/>).
+    /// </summary>
+    private async ValueTask GiveReadUp()
+    {
+        Task over = ReadOverAsync();
+        _isGivenUp = true;
+        GivesUp.Cancel();
+        input.CancelPendingRead(); // whichever of the two it waits for, or is about to
+        await over.ConfigureAwait(false);
+        _isGivenUp = false;
+        _givesUp = null;
+        _mayBeCancelled = true;
+    }
+
     /// <summary>What a handler throws at once is told as what it throws later.</summary>
     private ValueTask Serve()
     {
@@ -236,21 +269,32 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             WriteLastChunk();
         else if (_turn.Stage == Stage.Started && _turn.ToWrite > 0 && Verb != Verb.Head)
             _turn.KeepsAlive = false; // shorter than was told: the client sees it by the end of the connection
-        long drained = 0;
         if (_turn.AwaitsContinue && BodyIsLeft)
             _turn.KeepsAlive = false; // it was not told to send it
         if (_turn.KeepsAlive && BodyIsLeft)
-            MaxRequestBodySize = null; // what nobody has read has a bound of its own
-        while (_turn.KeepsAlive && BodyIsLeft)
-        {
-            ReadOnlyMemory<byte> piece = await ReadAsync().ConfigureAwait(false);
-            if ((drained += piece.Length) > MostDrained)
-                _turn.KeepsAlive = false;
-        }
+            await DropBody().ConfigureAwait(false);
 
         if (_turn.KeepsAlive)
             await ReadAsync().ConfigureAwait(false); // gives the last piece back
         _body?.Release();
+    }
+
+    /// <summary>
+    /// What nobody has read of a body is dropped as it comes, once the response has left, and the connection serves the next request. It costs no more than a body that a handler reads: it has to come at the same speed, and
+    /// one that is much larger than a handler would get ends the connection.
+    /// </summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask DropBody()
+    {
+        long most = Math.Max(MostOfBody, LeastDropped), dropped = 0;
+        MaxRequestBodySize = null; // nobody is to be told that it is too large: there is a response already
+        while (BodyIsLeft && _turn.KeepsAlive)
+        {
+            if (_turn.BodyLeft > most || dropped > most || watch.IsStopping)
+                _turn.KeepsAlive = false;
+            else
+                dropped += (await ReadAsync().ConfigureAwait(false)).Length;
+        }
     }
 
     private void WriteLastChunk()
@@ -296,6 +340,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _spareHead?.Return();
         _spareHead = null;
     }
+
+    /// <summary>The memory of a body that comes in several pieces: what it takes, and not only what has come.</summary>
+    private long OfBody => _body?.Capacity ?? 0;
 
     private void TakeHeld()
     {
@@ -630,14 +677,83 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         PooledBuffer whole = _body ??= new PooledBuffer();
         while (true)
         {
-            ReadOnlySequence<byte> come = _buffer.Slice(0, Math.Min(_buffer.Length, _turn.BodyLeft));
-            whole.Write(come);
-            _turn.BodyLeft -= come.Length;
-            _buffer = _buffer.Slice(come.End);
+            if (!_buffer.IsEmpty)
+            {
+                ReadOnlySequence<byte> come = _buffer.Slice(0, Math.Min(_buffer.Length, _turn.BodyLeft));
+                if (whole.Free < come.Length)
+                    MakeRoom(whole, (int)come.Length);
+                whole.Write(come);
+                _turn.BodyLeft -= come.Length;
+                _buffer = _buffer.Slice(come.End);
+            }
+
             if (_turn.BodyLeft == 0)
                 return whole.WrittenMemory;
-            await ReadMore().ConfigureAwait(false);
+            if (_ring is not null && _turn.BodyLeft >= WorthFilling && whole.Free < WorthFilling)
+                MakeRoom(whole, 0);
+            int length = (int)Math.Min(whole.Free, _turn.BodyLeft);
+            await (_ring is not null && length >= WorthFilling ? Fill(whole, length) : ReadMore()).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Room for what comes of a body, of which there are <paramref name="more"/> bytes: for all of it, if its client has sent some part of it already. One that only says how large it is gets a few times what it sent,
+    /// that counts as if it had come; and once there is little memory, no more than what came.
+    /// </summary>
+    private void MakeRoom(PooledBuffer whole, int more)
+    {
+        long come = whole.Length + more, wanted = Math.Min(whole.Length + _turn.BodyLeft, come * Ahead);
+        if (!_share.TryHold(wanted))
+            wanted = come;
+        if (wanted > whole.Length)
+            whole.GetSpan((int)(wanted - whole.Length));
+    }
+
+    /// <summary>What cancels the reads that have the kernel put a body where it goes.</summary>
+    private CancellationTokenSource GivesUp => Volatile.Read(ref _givesUp) ?? Interlocked.CompareExchange(ref _givesUp, new CancellationTokenSource(), null) ?? _givesUp;
+
+    /// <summary>Has the kernel put the next bytes of a body behind those that are there: nobody copies them.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask Fill(PooledBuffer whole, int length)
+    {
+        AskForBody();
+        if (_unflushed && !await Flush().ConfigureAwait(false))
+            throw new ClientGoneException(Gone);
+        HoldBody(0);
+        input.AdvanceTo(_buffer.Start, _buffer.End);
+        _buffer = default;
+        int come;
+        _body = null; // as long as the kernel writes there, it is nobody's: whatever becomes of the connection, it does not go to another request
+        try
+        {
+            ValueTask<int> filling = _ring!.ReadIntoAsync(whole.GetMemory()[..length], GivesUp.Token);
+            if (!filling.IsCompleted)
+            {
+                WaitsForBody();
+                watch.WaitsForFill();
+            }
+
+            come = await filling.ConfigureAwait(false);
+        }
+        catch (Exception e) when (ClientGoneException.IsBehind(e))
+        {
+            throw new ClientGoneException(_isGivenUp ? Over : Gone, e);
+        }
+        finally
+        {
+            _body = whole; // it writes there no more
+            watch.Waits(ConnectionWatch.For.Nothing);
+        }
+
+        whole.Advance(come);
+        _turn.BodyLeft -= come;
+        watch.Received(come);
+        if (_isGivenUp)
+            throw new ClientGoneException(Over);
+        if (come == length)
+            return;
+        _turn.KeepsAlive = false;
+        throw new ClientGoneException(Short);
     }
 
     private ValueTask<ReadOnlyMemory<byte>> ReadWholeChunked(int most)
@@ -746,17 +862,11 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask ReadMore()
     {
-        if (_turn.AwaitsContinue && _turn.Stage == Stage.Nothing)
-        {
-            _turn.AwaitsContinue = false;
-            WriteContinue();
-        }
-
+        AskForBody();
         if (_unflushed && !await Flush().ConfigureAwait(false))
-            throw new ClientGoneException("The client is gone.");
+            throw new ClientGoneException(Gone);
         long had = _buffer.Length;
-        if (!_share.TryHold(had + (_body?.Length ?? 0)))
-            RequestException.Throw(503, "There is no memory left for a body that does not come whole.");
+        HoldBody(had);
         input.AdvanceTo(_buffer.Start, _buffer.End);
         _buffer = default;
         ReadResult read;
@@ -769,32 +879,36 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             }
             else
             {
-                if (!_turn.HasWaitedForBody)
-                    watch.BodyBegins();
-                _turn.HasWaitedForBody = true;
+                WaitsForBody();
                 watch.Waits(ConnectionWatch.For.Body);
-                _isReading = true;
                 read = await reading.ConfigureAwait(false);
-                _isReading = false;
                 watch.Waits(ConnectionWatch.For.Nothing); // from here on, the handler takes the time it likes
             }
         }
         catch (Exception e) when (ClientGoneException.IsBehind(e))
         {
-            throw new ClientGoneException("The client is gone.", e);
+            throw new ClientGoneException(Gone, e);
         }
 
         _buffer = read.Buffer;
         watch.Received(_buffer.Length - had);
+        if (_isGivenUp)
+            throw new ClientGoneException(Over);
         if (read.IsCompleted && _buffer.Length <= had) // one that is cancelled, by a stop that came just before this request, reads again
         {
             _turn.KeepsAlive = false;
-            throw new ClientGoneException("The body ended before its end.");
+            throw new ClientGoneException(Short);
         }
     }
 
-    private void WriteContinue()
+    private const string Gone = "The client is gone.", Short = "The body ended before its end.", Over = "The request is over.";
+
+    /// <summary>A client that waits to be told sends its body from now on.</summary>
+    private void AskForBody()
     {
+        if (!_turn.AwaitsContinue || _turn.Stage != Stage.Nothing)
+            return;
+        _turn.AwaitsContinue = false;
         if (!IsApart)
         {
             Write(Continue);
@@ -806,6 +920,20 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     }
 
     private static ReadOnlySpan<byte> Continue => "HTTP/1.1 100 Continue\r\n\r\n"u8;
+
+    /// <summary>What there is of a body is held until the rest has come, with so many bytes <paramref name="beside"/> it.</summary>
+    private void HoldBody(long beside)
+    {
+        if (!_share.TryHold(beside + OfBody))
+            RequestException.Throw(503, "There is no memory left for a body that does not come whole.");
+    }
+
+    private void WaitsForBody()
+    {
+        if (!_turn.HasWaitedForBody)
+            watch.BodyBegins();
+        _turn.HasWaitedForBody = true;
+    }
 
     // ---- The response ---------------------------------------------------------------------------------------
 
@@ -873,7 +1001,48 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _unflushed = true;
     }
 
+    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
+    {
+        if (_ring is null || body.Length < WorthLending || Verb == Verb.Head)
+        {
+            Respond(contentType, body.Span);
+            return;
+        }
+
+        if (!_isShared)
+        {
+            Lend(contentType, body);
+            return;
+        }
+
+        lock (_gate!)
+        {
+            if (_beside is null || TookBeside())
+                Lend(contentType, body);
+            else
+                RespondNow(contentType, body.Span); // its client does not take what came before
+        }
+    }
+
+    /// <summary>The response goes from where it is, with its head and with what else was written before.</summary>
+    private void Lend(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
+    {
+        Check(contentType, hasBody: true, _turn.Stage != Stage.Nothing);
+        WriteHead(contentType, body.Length);
+        _turn.Stage = Stage.Whole;
+        _unflushed = true;
+        _lent = _ring!.WriteLentAsync(body);
+    }
+
     private const int MostHead = 320;
+
+    /// <summary>The head of a response whose body comes behind it.</summary>
+    private void WriteHead(ReadOnlySpan<byte> contentType, long length)
+    {
+        Announce(watch);
+        Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0));
+        output.Advance(WriteHead(span, contentType, length));
+    }
 
     /// <summary>The head of a response. A length of -1: it comes in chunks, or lasts as long as the connection for a client that knows none.</summary>
     private int WriteHead(Span<byte> span, ReadOnlySpan<byte> contentType, long length)
@@ -959,7 +1128,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         const int Small = 64 * 1024;
         if (bytes <= Small)
             return true;
-        return _share.TryHold((_body?.Length ?? 0) + _copied + bytes + HeldShare.OfKernel) && (_isCounted = true); // so much is there to be counted if it waits
+        return _share.TryHold(OfBody + _copied + bytes + HeldShare.OfKernel) && (_isCounted = true); // so much is there to be counted if it waits
     }
 
     private void WriteLarge(ReadOnlySpan<byte> bytes)
@@ -994,9 +1163,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         Check(contentType, hasBody: false, _turn.Stage != Stage.Nothing);
         if (HasNoBody)
             length = 0;
-        Announce(watch);
-        Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0));
-        output.Advance(WriteHead(span, contentType, length));
+        WriteHead(contentType, length);
         _turn.ToWrite = length;
         _turn.Stage = length < 0 && !_turn.IsOld ? Stage.StartedInChunks : Stage.Started;
         _unflushed = true;
@@ -1040,7 +1207,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     }
 
     [SupportedOSPlatformGuard("linux")]
-    internal override bool TakesFiles => watch.ServingRing is { } ring && ReferenceEquals(ring.Output, output); // otherwise there is TLS between them
+    internal override bool TakesFiles => _ring is not null && watch.ServingRing is not null;
 
     [SupportedOSPlatform("linux")]
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -1052,7 +1219,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         int length;
         try
         {
-            length = await file.WriteAsync(watch.ServingRing!, offset, count, Longest).ConfigureAwait(false);
+            length = await file.WriteAsync(_ring!, offset, count, Longest).ConfigureAwait(false);
         }
         catch (EndOfStreamException)
         {
@@ -1069,7 +1236,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private async ValueTask FlushOrThrow()
     {
         if (!await Flush().ConfigureAwait(false))
-            throw new ClientGoneException("The client is gone.");
+            throw new ClientGoneException(Gone);
     }
 
     /// <summary>False once the client is gone.</summary>
@@ -1120,7 +1287,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _unflushed = false;
         long copied = _copied;
         _copied = 0;
-        ValueTask<FlushResult> flushing = output.FlushAsync();
+        ValueTask<FlushResult> flushing = _lent ?? output.FlushAsync();
+        _lent = null;
         if (!flushing.IsCompletedSuccessfully)
             return FlushSlowly(flushing, copied);
         if (_isCounted)
@@ -1132,14 +1300,14 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private void Uncount()
     {
         _isCounted = false;
-        _share.TryHold(_body?.Length ?? 0);
+        _share.TryHold(OfBody);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied)
     {
         watch.WaitsForRoom(copied);
-        if (!_share.TryHold((_body?.Length ?? 0) + copied + HeldShare.OfKernel))
+        if (!_share.TryHold(OfBody + copied + HeldShare.OfKernel))
             watch.Cut(CutReasons.NoMemory);
         try
         {
@@ -1147,7 +1315,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
         catch (Exception e) when (ClientGoneException.IsBehind(e))
         {
-            throw new ClientGoneException("The client is gone.", e);
+            throw new ClientGoneException(Gone, e);
         }
         finally
         {
@@ -1160,6 +1328,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask Refuse(RequestException refused)
     {
+        if (IsReading)
+            await GiveReadUp().ConfigureAwait(false);
         _turn.KeepsAlive = false;
         watch.ClientStillSends = true;
         if (_turn.Stage == Stage.Upgraded || (_turn.Stage != Stage.Nothing && Head is not null))

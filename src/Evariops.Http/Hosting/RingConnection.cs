@@ -17,7 +17,12 @@ internal sealed class RingConnection(IRingConnection connection, bool handlersMa
     /// <summary>What it has acknowledged, by what the kernel knows of the connection.</summary>
     private protected override long Taken => connection.BytesAcknowledged ?? -1;
 
+    /// <summary>What came from it, by what the kernel knows too.</summary>
+    private protected override long Come => connection.BytesReceived ?? -1;
+
     internal override IRingConnection? ServingRing => handlersMayBlock ? null : connection;
+
+    internal override IRingConnection? OnRing => connection;
 
     public override async Task EndAsync()
     {

@@ -48,6 +48,7 @@ server slower than it was is not taken.
 | A log of what the server does, of what fails and of the clients that it refuses, by the `ILogger` of .NET, and on the standard error when it is given none | there. What clients bring about has a line a minute for each reason, whoever tries. For .NET 10, it takes a package that .NET 11 has in it |
 | A log of requests, by the lines of ASP.NET Core and within the same scopes (`LogsRequests`) | there, for who asks for it. It has no address of the client, as that one has none. Whoever wants another form is told of each request (`Served`) |
 | Connections on io_uring, by Evariops.IO.Rings.Network | there, and used wherever the system has it |
+| Large bodies that nobody copies, over HTTP/1.1 in clear on io_uring | there. From 128 KB on, `SendStatic` and the files that are kept in memory are sent from where they are: 1 MB takes 13 % less of the processor, and 27 % more of them leave. A body of which 64 KB or more are still to come is written by the kernel where its handler reads it: 17 % less for 1 MB. Over TLS there is nothing to gain by it: what is encrypted is written elsewhere anyway |
 | Connections on .NET's sockets, where io_uring is refused, as in a container by default | there, taken without being asked |
 
 ## What it leaves out
@@ -227,6 +228,10 @@ below them could still fill the memory, so there is a bound for all of them toge
   `ENHANCE_YOUR_CALM`; over HTTP/3 a 503 or `H3_EXCESSIVE_LOAD`; on a WebSocket the code 1013; in a handshake `internal_error`. A response that has begun is cut. The first 16 KB of a connection are not counted: whoever asks for little does not feel it.
 - **Once three quarters of it are taken, patience is short**: a client that takes nothing of its response, or sends nothing of its body, has 5 seconds in the place of 60.
 - **A body has to come at 240 bytes a second**, over each version of HTTP, after its first 5 seconds, and is not waited for after 60 of silence.
+- **A body has memory for what has come of it, and not for what its client says.** It gets eight times that at the most, for it not to be copied again each time that there is more, and that counts as if it had come. Once there
+  is no room for so much, it has that of what came.
+- **A body that nobody reads is dropped, and the connection goes on**, as HAProxy does: when a handler has answered without it, or has given up waiting for the rest. It costs no more than one that is read: it has to come at the
+  same speed, and past `MaxRequestBodySize`, and 256 KB at the least, the connection ends. A client that waits to be told before it sends (`100-continue`) is not told to, and its connection ends too.
 - **A response takes the time that its client needs.** One that takes nothing for a minute is cut, and over HTTP/1.1, so is one that has had a minute and takes less than 240 bytes a second: over the others, a client may
   leave a response for later, and go on with the rest. The kernel tells what was taken: what that of the
   client has acknowledged. It is asked once a second, and only of a client that keeps the server waiting.

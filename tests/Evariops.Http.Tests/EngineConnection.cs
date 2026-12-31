@@ -17,6 +17,8 @@ internal sealed class EngineConnection : WireInMemory
         protected internal override void Abort(string reason) => connection.Aborted = reason;
 
         private protected override long Taken => connection.Taken;
+
+        private protected override long Come => connection.Come;
     }
 
     private readonly CancellationTokenSource _stopping = new();
@@ -30,6 +32,9 @@ internal sealed class EngineConnection : WireInMemory
 
     /// <summary>What its transport says that the client has taken, or -1: it says nothing of that.</summary>
     public long Taken { get; set; } = -1;
+
+    /// <summary>The same of what the client has sent.</summary>
+    public long Come { get; set; } = -1;
 
     /// <summary>Where the client is.</summary>
     public IPEndPoint? Client { get; set; }

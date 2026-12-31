@@ -15,6 +15,7 @@ internal struct Patience
     private int _seconds;
     private int _bodySeconds; // spent waiting for the body of this request
     private long _bodyBytes;  // that came meanwhile
+    private long _filled;     // of a body that the kernel puts where it goes, by the last look
 
     public ConnectionWatch.For What { get; private set; }
 
@@ -24,6 +25,7 @@ internal struct Patience
             return; // the time goes on
         What = what;
         _seconds = 0;
+        _filled = 0;
     }
 
     /// <summary>
@@ -51,6 +53,14 @@ internal struct Patience
         ConnectionWatch.For.Body or ConnectionWatch.For.RestOfMessage => IsBodyLate(++_bodySeconds, _bodyBytes) || IsStuck(seconds),
         _ => what == ConnectionWatch.For.End,
     };
+
+    /// <summary>The same of a body that the kernel puts where it goes (<see cref="ConnectionWatch.For.Fill"/>): it is one wait, however large it is, and so it is told how much has <paramref name="come"/> of it by now.</summary>
+    public bool IsFillLate(long come)
+    {
+        if (come != _filled)
+            (_filled, _seconds) = (come, 0);
+        return IsBodyLate(++_bodySeconds, _bodyBytes + come) || IsStuck(_seconds);
+    }
 
     /// <summary>Whether a head that has begun for so long is to be waited for no more.</summary>
     public static bool IsHeadLate(int seconds) => seconds > ForHead;

@@ -63,7 +63,7 @@ app.MapGet("/hello", exchange =>
 | `Text`, `Html`, `Json`, `Number` | that, with its type |
 | `Problem(422, "...")` | what is wrong, in JSON (see below) |
 | `SendStatus(401)` | a status, without a body |
-| `Send("image/png"u8, bytes)`, `SendCompressed` | bytes of any type, as they are or compressed for who takes that. `SendStatic`, for bytes that never change, spares a copy |
+| `Send("image/png"u8, bytes)`, `SendCompressed` | bytes of any type, as they are or compressed for who takes that. `SendStatic`, for bytes that never change, spares a copy: over HTTP/1.1 in clear, on io_uring, a large one is sent from where it is |
 | `SendFileAsync(directory, "7.pdf")` | a file (see below) |
 
 A response is given once: a second one is an `InvalidOperationException`. Nothing of a request is read before it is asked for: of a field, the server makes sure that it is one and remembers where it is, and no more.
@@ -108,6 +108,9 @@ app.MapPut("/files/one", async exchange =>
 
 It is the memory of the server itself, that nothing was copied for, and that serves again: so it is a `ReadOnlySpan<byte>`, which C# lets nobody keep, neither in a field nor until after an `await`. What has to last longer is copied:
 `Body.ToArray()`.
+
+A handler may answer without the body, or before all of it has come. Its client has the response at once. Whoever still waits for the body in that handler is told that it is over, by an `IOException`; what the client goes on
+sending is dropped as it comes, and the connection serves the next request.
 
 Any other lambda or method is given what its parameters say, and what it returns is the response:
 

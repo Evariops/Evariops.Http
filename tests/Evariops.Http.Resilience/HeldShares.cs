@@ -1,3 +1,4 @@
+using System.Text;
 using Evariops.Http.Buffers;
 
 namespace Evariops.Http.Resilience;
@@ -83,6 +84,35 @@ public sealed class HeldShares : IDisposable
         Assert.Equal(HeldBytes.Default, HeldBytes.Most);
 
         static HttpServer NewServer(long? most) => HttpServer.CreateBuilder().Listen("http://127.0.0.1:0").UseLogger(null).Configure(o => o.Limits.MaxTotalBufferSize = most ?? o.Limits.MaxTotalBufferSize).Build();
+    }
+
+    /// <summary>
+    /// A body has memory before it comes, for it not to be copied each time that there is more of it: a few times what its client has sent, whatever it says that it will send. That counts as if it had come.
+    /// </summary>
+    [Fact]
+    public async Task A_body_has_no_memory_for_what_its_client_only_says()
+    {
+        var connection = new EngineConnection(new Router().MapPost("/", static async x => await x.Request.ReadWholeAsync()));
+        await connection.SendAsync("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 30000000\r\n\r\n");
+        Assert.Equal(0, Counted);
+        await connection.SendAsync(new byte[20_000]);
+        Assert.InRange(Counted, 20_000, 8 * 40_000); // an array has a power of two
+        await connection.EndAsync();
+    }
+
+    /// <summary>Nor is anybody refused for what was meant for the rest of it: once there is little memory, a body has that of what came.</summary>
+    [Fact]
+    public async Task A_body_comes_though_there_is_no_memory_beforehand()
+    {
+        HeldBytes.Most = _before + 5 * Step;
+        var connection = new EngineConnection(new Router().MapPost("/", static async x => await x.Request.ReadWholeAsync()));
+        await connection.SendAsync("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000\r\n\r\n");
+        await connection.SendWholeAsync(new byte[100_000]); // eight times that is too much
+        Assert.InRange(Counted, 100_000, 5 * Step);
+        Assert.Empty(connection.TakeAnswer());
+        _ = connection.SendWholeAsync(new byte[500_000]); // and so is this: nobody reads it
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.StartsWith("HTTP/1.1 503 ", Encoding.Latin1.GetString(connection.TakeAnswer()));
     }
 
     /// <summary>A large JSON takes ten times its length while it is read, or is not read: a few of them would take all the memory. A small one asks nobody.</summary>

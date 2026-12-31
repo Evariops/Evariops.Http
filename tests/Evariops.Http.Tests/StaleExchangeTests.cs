@@ -273,9 +273,11 @@ public sealed class StaleExchangeTests
         await Assert.ThrowsAnyAsync<IOException>(() => waiting!.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
     }
 
-    /// <summary>Over HTTP/1.1 that read has the connection: its client has its response, and asks for the rest on another one.</summary>
-    [Fact]
-    public async Task Over_a_connection_of_HTTP_1_what_still_waits_is_the_last()
+    /// <summary>Over HTTP/1.1 that read has the connection: it ends first, what is left of the body is dropped, and the next request is served.</summary>
+    [Theory]
+    [InlineData("Content-Length: 10\r\n\r\nabc", "defghij")]
+    [InlineData("Transfer-Encoding: chunked\r\n\r\n5\r\nab", "cde\r\n5\r\nfghij\r\n0\r\n\r\n")]
+    public async Task Over_a_connection_of_HTTP_1_what_still_waits_is_told_so(string begun, string rest)
     {
         Task? waiting = null;
         var connection = new EngineConnection(new Router()
@@ -285,10 +287,24 @@ public sealed class StaleExchangeTests
                 x.Response.Text("gone"u8);
             })
             .MapGet("/next", static x => x.Response.Text("next"u8)));
-        await connection.SendAsync("POST /gives/up HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc");
-        await connection.Served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        Assert.EndsWith("\r\n\r\ngone", Encoding.Latin1.GetString(connection.TakeAnswer()));
-        Assert.False(waiting!.IsCompleted);
+        await connection.SendAsync("POST /gives/up HTTP/1.1\r\nHost: a\r\n" + begun);
+        await Assert.ThrowsAnyAsync<IOException>(() => waiting!.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        await connection.SendAsync(rest + "GET /next HTTP/1.1\r\nHost: a\r\n\r\n");
+        string answer = await connection.EndAsync();
+        Assert.Contains("\r\n\r\ngoneHTTP/1.1 200 OK\r\n", answer);
+        Assert.EndsWith("\r\n\r\nnext", answer);
+    }
+
+    /// <summary>What still comes of it has to come at the speed of any body.</summary>
+    [Fact]
+    public async Task What_is_dropped_is_not_waited_for_for_ever()
+    {
+        var connection = new EngineConnection(new Router().MapPost("/", static x => x.Response.Text("no"u8)));
+        await connection.SendAsync("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000\r\n\r\nabc");
+        connection.Wait(5);
+        Assert.Null(connection.Aborted);
+        connection.Wait(1);
+        Assert.Equal(Hosting.CutReasons.TooSlow, connection.Aborted);
     }
 
     /// <summary>A list of sockets to tell something to, one of which is over: its stream is that of another request by now.</summary>
