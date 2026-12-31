@@ -79,7 +79,7 @@ internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = nul
         if (exchange is not null)
         {
             HandlerFailed(exchange.Verb.ToString().ToUpperInvariant(), System.Text.Encoding.ASCII.GetString(exchange.Path), NameOf(client), // without the query, which may tell secrets
-                exchange.HasBegun ? "its response had begun, and the client sees that it is not whole" : "the client got a 500", exception);
+                exchange.HasStarted ? "its response had begun, and the client sees that it is not whole" : "the client got a 500", exception);
         }
         else if (client is not null)
         {

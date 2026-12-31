@@ -58,13 +58,13 @@ public sealed class Neighbours
             Tell(exchange, default);
             return default;
         })
-        .Map(Verb.Post, "/tells", static async exchange => Tell(exchange, await exchange.ReadWholeAsync(1_000)))
-        .Map(Verb.Post, "/little", static async exchange => Tell(exchange, await exchange.ReadWholeAsync(10)))
+        .Map(Verb.Post, "/tells", static async exchange => Tell(exchange, await exchange.Request.ReadWholeAsync(1_000)))
+        .Map(Verb.Post, "/little", static async exchange => Tell(exchange, await exchange.Request.ReadWholeAsync(10)))
         .Map(Verb.Post, "/late", static async exchange =>
         {
-            exchange.Status = 203;
-            exchange.AddHeader("x-late"u8, "yes"u8); // which waits for a response that may never be
-            Tell(exchange, await exchange.ReadWholeAsync(1_000));
+            exchange.Response.Status = 203;
+            exchange.Response.AddHeader("x-late"u8, "yes"u8); // which waits for a response that may never be
+            Tell(exchange, await exchange.Request.ReadWholeAsync(1_000));
         })
         .Map(Verb.Post, "/unread", static exchange =>
         {
@@ -73,24 +73,24 @@ public sealed class Neighbours
         })
         .Map(Verb.Post, "/pieces", static async exchange =>
         {
-            exchange.AddHeader("x-pieces"u8, "yes"u8);
-            exchange.Start("text/plain"u8, -1);
-            for (ReadOnlySequence<byte> piece; !(piece = await exchange.ReadAsync()).IsEmpty;)
-                await exchange.WriteAsync(new ReadOnlySequence<byte>(piece.ToArray()));
-            if (exchange.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum))
-                exchange.AddTrailer("x-sum"u8, sum);
+            exchange.Response.AddHeader("x-pieces"u8, "yes"u8);
+            exchange.Response.Start("text/plain"u8, -1);
+            for (ReadOnlySequence<byte> piece; !(piece = await exchange.Request.ReadAsync()).IsEmpty;)
+                await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(piece.ToArray()));
+            if (exchange.Request.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum))
+                exchange.Response.AddTrailer("x-sum"u8, sum);
         })
         .Map(Verb.Get, "/own", static exchange =>
         {
-            exchange.Status = 201;
-            exchange.AddHeader("x-own"u8, exchange.Query);
+            exchange.Response.Status = 201;
+            exchange.Response.AddHeader("x-own"u8, exchange.Request.Query);
             exchange.Respond("text/own"u8, "own"u8);
             return default;
         })
         .Map(Verb.Get, "/fails", static exchange =>
         {
-            exchange.Status = 202;
-            exchange.AddHeader("x-failed"u8, "yes"u8);
+            exchange.Response.Status = 202;
+            exchange.Response.AddHeader("x-failed"u8, "yes"u8);
             throw new InvalidOperationException("It is meant to.");
         })
         .Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task));
@@ -98,16 +98,16 @@ public sealed class Neighbours
     /// <summary>All that a handler sees of a request.</summary>
     private static void Tell(Exchange exchange, ReadOnlySequence<byte> body)
     {
-        var text = new StringBuilder($"{exchange.Verb} {Encoding.Latin1.GetString(exchange.Path)}?{Encoding.Latin1.GetString(exchange.Query)}@{Encoding.Latin1.GetString(exchange.Authority)}");
-        for (int i = 0; i < exchange.HeaderCount; i++)
+        var text = new StringBuilder($"{exchange.Request.Verb} {Encoding.Latin1.GetString(exchange.Request.Path)}?{Encoding.Latin1.GetString(exchange.Request.Query)}@{Encoding.Latin1.GetString(exchange.Request.Authority)}");
+        for (int i = 0; i < exchange.Request.HeaderCount; i++)
         {
-            exchange.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
+            exchange.Request.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
             text.Append(CultureInfo.InvariantCulture, $"[{Encoding.Latin1.GetString(name)}={Encoding.Latin1.GetString(value)}]");
         }
 
         text.Append(CultureInfo.InvariantCulture, $"({Encoding.Latin1.GetString(body)})");
         foreach (string name in (string[])["x-sum", "x-other", "x-1"])
-            text.Append(exchange.TryGetTrailer(Encoding.ASCII.GetBytes(name), out ReadOnlySpan<byte> value) ? $"<{name}={Encoding.Latin1.GetString(value)}>" : "");
+            text.Append(exchange.Request.TryGetTrailer(Encoding.ASCII.GetBytes(name), out ReadOnlySpan<byte> value) ? $"<{name}={Encoding.Latin1.GetString(value)}>" : "");
         exchange.Respond("text/plain"u8, Encoding.Latin1.GetBytes(text.ToString()));
     }
 

@@ -62,7 +62,7 @@ public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = fals
             .Map(Verb.Get, "/fields", static exchange =>
             {
                 for (int i = 0; i < 50; i++)
-                    exchange.AddHeader(Encoding.ASCII.GetBytes($"x-{i}"), Encoding.ASCII.GetBytes(new string((char)('a' + i % 26), 800)));
+                    exchange.Response.AddHeader(Encoding.ASCII.GetBytes($"x-{i}"), Encoding.ASCII.GetBytes(new string((char)('a' + i % 26), 800)));
                 exchange.Respond("text/plain"u8, "hello"u8);
                 return default;
             })

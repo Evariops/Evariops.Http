@@ -11,7 +11,7 @@ public sealed class Paths
 {
     private static ValueTask Tell(Exchange exchange)
     {
-        exchange.Respond("text/plain"u8, [.. exchange.Path, .. "|"u8, .. exchange.Rest, .. "|"u8, .. exchange.Query, .. "|"u8, .. exchange.Target]);
+        exchange.Respond("text/plain"u8, [.. exchange.Request.Path, .. "|"u8, .. exchange.Request.Rest, .. "|"u8, .. exchange.Request.Query, .. "|"u8, .. exchange.Request.Target]);
         return default;
     }
 

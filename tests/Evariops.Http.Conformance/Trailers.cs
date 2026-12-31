@@ -16,12 +16,12 @@ public sealed class Trailers
         })
         .Map(Verb.Post, "/whole", static async exchange =>
         {
-            await exchange.ReadWholeAsync(1_000);
+            await exchange.Request.ReadWholeAsync(1_000);
             exchange.Respond("text/plain"u8, "read"u8);
         })
         .Map(Verb.Post, "/pieces", static async exchange =>
         {
-            while (!(await exchange.ReadAsync()).IsEmpty)
+            while (!(await exchange.Request.ReadAsync()).IsEmpty)
             {
             }
 

@@ -5,7 +5,7 @@ namespace Evariops.Http;
 
 /// <summary>
 /// Finds what serves a request, by its path and its method. Of the routes that serve a path, the most precise does, in whatever order they were added: <c>/users/me</c> goes before <c>/users/{id}</c>, and that one
-/// before <c>/users/{*path}</c>. However a client writes a path, it is the same one here (<see cref="Exchange.Path"/>).
+/// before <c>/users/{*path}</c>. However a client writes a path, it is the same one here (<see cref="HttpRequest.Path"/>).
 /// </summary>
 public sealed class Router : IRoutes
 {
@@ -72,7 +72,7 @@ public sealed class Router : IRoutes
         if (allowed != 0)
         {
             // The path is known, and not by this method: the client is told those it has (RFC 9110, 15.5.6)
-            exchange.AddHeader("allow"u8, Encoding.ASCII.GetBytes(string.Join(", ", Enum.GetValues<Verb>().Where(v => (allowed & 1u << (int)v) != 0).Select(static v => v.ToString().ToUpperInvariant()))));
+            exchange.AddKnown("allow"u8, Encoding.ASCII.GetBytes(string.Join(", ", Enum.GetValues<Verb>().Where(v => (allowed & 1u << (int)v) != 0).Select(static v => v.ToString().ToUpperInvariant()))));
             exchange.Respond(405);
         }
         else if (exchange.Verb == Verb.Options && path.SequenceEqual("*"u8))

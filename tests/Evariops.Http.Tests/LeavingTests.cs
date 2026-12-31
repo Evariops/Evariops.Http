@@ -24,12 +24,12 @@ public sealed class LeavingTests
 
     public LeavingTests()
     {
-        _observer = new Observer(new HttpServerOptions { Served = (exchange, _) => _served.Enqueue(Encoding.ASCII.GetString(exchange.Rest)), Logger = _failed }, isTls: false);
+        _observer = new Observer(new HttpServerOptions { Served = (exchange, _) => _served.Enqueue(Encoding.ASCII.GetString(exchange.Request.Rest)), Logger = _failed }, isTls: false);
         _router = new Router()
             // Waits for something that never comes, for as long as its client does
             .Map(Verb.Get, "/waits/{*rest}", async exchange =>
             {
-                string name = Encoding.ASCII.GetString(exchange.Rest);
+                string name = Encoding.ASCII.GetString(exchange.Request.Rest);
                 try
                 {
                     CancellationToken left = exchange.ClientLeft;
@@ -63,7 +63,7 @@ public sealed class LeavingTests
             })
             .Map(Verb.Get, "/quick/{*rest}", exchange =>
             {
-                Begun(Encoding.ASCII.GetString(exchange.Rest)).SetResult(exchange.ClientLeft);
+                Begun(Encoding.ASCII.GetString(exchange.Request.Rest)).SetResult(exchange.ClientLeft);
                 exchange.Respond("text/plain"u8, "quick"u8);
                 return default;
             })

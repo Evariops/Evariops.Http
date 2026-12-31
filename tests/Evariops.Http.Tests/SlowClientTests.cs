@@ -23,11 +23,11 @@ public sealed class SlowClientTests
             exchange.Respond("text/plain"u8, "root"u8);
             return default;
         })
-        .Map(Verb.Post, "/whole", static async exchange => exchange.RespondNumber((await exchange.ReadWholeAsync(2_000_000)).Length))
+        .Map(Verb.Post, "/whole", static async exchange => exchange.RespondNumber((await exchange.Request.ReadWholeAsync(2_000_000)).Length))
         .Map(Verb.Post, "/pieces", static async exchange =>
         {
             long length = 0;
-            while (await exchange.ReadAsync() is { IsEmpty: false } piece)
+            while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
                 length += piece.Length;
             exchange.RespondNumber(length);
         })

@@ -159,13 +159,13 @@ public sealed class TypedHandlersTests
         Router router = new Router()
             .MapPost("/users/{id}", (Exchange exchange, int id) =>
             {
-                exchange.Status = 201;
-                exchange.AddHeader("location"u8, "/users/1"u8);
-                return $"{exchange.Verb} {id}";
+                exchange.Response.Status = 201;
+                exchange.Response.AddHeader("location"u8, "/users/1"u8);
+                return $"{exchange.Request.Verb} {id}";
             })
             .MapGet("/given", (Exchange exchange, string? name) => exchange.Text($"given {name}"))
             .MapGet("/left", (CancellationToken left) => $"{left.CanBeCanceled} {left.IsCancellationRequested}")
-            .MapGet("/gone", (Exchange exchange) => { exchange.Status = 410; })
+            .MapGet("/gone", (Exchange exchange) => { exchange.Response.Status = 410; })
             .MapGet("/itself", (Exchange exchange) =>
             {
                 exchange.Respond(403);
@@ -290,7 +290,7 @@ public sealed class TypedHandlersTests
             .MapGet("/nothing", async (Exchange exchange) =>
             {
                 await Task.Yield();
-                exchange.Status = 202;
+                exchange.Response.Status = 202;
             })
             .MapGet("/method/{id}", Later)
             .MapGet("/fails", async Task<string> (int id = 0) =>

@@ -47,7 +47,7 @@ public sealed class QueryTests
     [InlineData("?first%20name=x", "first name", "x")]
     [InlineData("?a%26b=x%26y", "a&b", "x&y")]
     public async Task A_value_is_found_by_its_name(string query, string name, string? value) =>
-        Assert.Equal(value ?? "none", await ReadAsync(query, x => x.TryGetQuery(Encoding.UTF8.GetBytes(name), out ReadOnlySpan<byte> found) ? Encoding.UTF8.GetString(found) : "none"));
+        Assert.Equal(value ?? "none", await ReadAsync(query, x => x.Request.TryGetQuery(Encoding.UTF8.GetBytes(name), out ReadOnlySpan<byte> found) ? Encoding.UTF8.GetString(found) : "none"));
 
     /// <summary>Whole numbers have a way of their own, which is not to be seen: they are what .NET reads.</summary>
     [Theory]
@@ -77,7 +77,7 @@ public sealed class QueryTests
     {
         string text = Uri.UnescapeDataString(written.Replace('+', ' '));
         Assert.Equal($"{(int.TryParse(text, CultureInfo.InvariantCulture, out int i) ? i : "none")} {(long.TryParse(text, CultureInfo.InvariantCulture, out long l) ? l : "none")} {(short.TryParse(text, CultureInfo.InvariantCulture, out short s) ? s : "none")}",
-            await ReadAsync("?n=" + written, static x => $"{(x.TryGetQuery("n"u8, out int i) ? i : "none")} {(x.TryGetQuery("n"u8, out long l) ? l : "none")} {(x.TryGetQuery("n"u8, out short s) ? s : "none")}"));
+            await ReadAsync("?n=" + written, static x => $"{(x.Request.TryGetQuery("n"u8, out int i) ? i : "none")} {(x.Request.TryGetQuery("n"u8, out long l) ? l : "none")} {(x.Request.TryGetQuery("n"u8, out short s) ? s : "none")}"));
     }
 
     [Fact]
@@ -85,9 +85,9 @@ public sealed class QueryTests
     {
         Assert.Equal("1.5 01234567-89ab-cdef-0123-456789abcdef 10.0.0.1", await ReadAsync("?a=1.5&b=01234567-89ab-cdef-0123-456789abcdef&c=10.0.0.1", static x =>
         {
-            Assert.True(x.TryGetQuery("a"u8, out double a) & x.TryGetQuery("b"u8, out Guid b) & x.TryGetQuery<System.Net.IPAddress>("c"u8, out var c));
-            Assert.False(x.TryGetQuery("b"u8, out a) || x.TryGetQuery("d"u8, out b));
-            return string.Create(CultureInfo.InvariantCulture, $"1.5 {(x.TryGetQuery("b"u8, out b) ? b : default)} {c}");
+            Assert.True(x.Request.TryGetQuery("a"u8, out double a) & x.Request.TryGetQuery("b"u8, out Guid b) & x.Request.TryGetQuery<System.Net.IPAddress>("c"u8, out var c));
+            Assert.False(x.Request.TryGetQuery("b"u8, out a) || x.Request.TryGetQuery("d"u8, out b));
+            return string.Create(CultureInfo.InvariantCulture, $"1.5 {(x.Request.TryGetQuery("b"u8, out b) ? b : default)} {c}");
         }));
     }
 }

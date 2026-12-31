@@ -18,9 +18,9 @@ public sealed class Http1Requests
         .Map(Verb.Get, "/fields", static exchange =>
         {
             var text = new StringBuilder();
-            for (int i = 0; i < exchange.HeaderCount; i++)
+            for (int i = 0; i < exchange.Request.HeaderCount; i++)
             {
-                exchange.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
+                exchange.Request.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
                 text.Append(CultureInfo.InvariantCulture, $"[{Encoding.Latin1.GetString(name)}={Encoding.Latin1.GetString(value)}]");
             }
 
@@ -29,12 +29,12 @@ public sealed class Http1Requests
         })
         .Map(Verb.Get, "/query", static exchange =>
         {
-            exchange.Respond("text/plain"u8, exchange.Query);
+            exchange.Respond("text/plain"u8, exchange.Request.Query);
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(100_000);
+            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(100_000);
             exchange.Respond("text/plain"u8, body);
         });
 

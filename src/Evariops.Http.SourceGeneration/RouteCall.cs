@@ -175,7 +175,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 _hasBody = true;
 
                 // A value that may not be null is one that a client has to send
-                string read = $"await exchange.{(isList ? "ReadJsonArrayAsync" : "ReadJsonAsync")}<{item.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full)}>().ConfigureAwait(false)";
+                string read = $"await exchange.Request.{(isList ? "ReadJsonArrayAsync" : "ReadJsonAsync")}<{item.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full)}>().ConfigureAwait(false)";
                 Line($"var {argument} = {read};", _body);
                 if (!isOptional && type.IsReferenceType)
                     Line($"if ({argument} is null) {Refuse("The body is missing, or null.")}", _body);
@@ -190,7 +190,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             string name = SymbolDisplay.FormatLiteral(ofPath ?? parameter.Name, quote: true) + "u8";
             if (ofPath is not null)
                 _taken.Add(ofPath);
-            string? get = ofPath is not null ? "exchange.TryGetParameter" : _path is not null && IsWhole(call.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "routes")?.Value) ? "exchange.TryGetQuery" : null;
+            string? get = ofPath is not null ? "exchange.Request.TryGetParameter" : _path is not null && IsWhole(call.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "routes")?.Value) ? "exchange.Request.TryGetQuery" : null;
             string find = get is null ? $"Reading.TryFind(exchange, {name}, out {Bytes} {text})" : $"{get}({name}, out {Bytes} {text})";
 
             // The exchange reads what .NET reads from UTF-8, and has a faster way for whole numbers

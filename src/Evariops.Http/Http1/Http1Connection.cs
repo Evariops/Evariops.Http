@@ -62,9 +62,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private PooledBuffer? _fields, _trailers;
     private bool _unflushed;
 
-    public override long? ContentLength => _isChunked ? null : _length < 0 ? 0 : _length;
+    internal override long? ContentLength => _isChunked ? null : _length < 0 ? 0 : _length;
 
-    public override bool HasStarted => _stage != Stage.Nothing;
+    internal override bool HasStarted => _stage != Stage.Nothing;
 
     public async Task RunAsync()
     {
@@ -237,8 +237,6 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private protected override CancellationToken Leaving => watch.ClientLeft;
 
     public override Version Version => _isOld ? HttpVersion.Version10 : HttpVersion.Version11;
-
-    internal override bool HasBegun => _stage != Stage.Nothing;
 
     private bool BodyIsLeft => _isChunked ? !_chunks.IsOver : _bodyLeft > 0;
 
@@ -570,7 +568,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     // ---- The body of a request ------------------------------------------------------------------------------
 
-    public override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
+    internal override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
     {
         if (_isChunked)
             return ReadWholeChunked(most);
@@ -653,7 +651,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
     }
 
-    public override ValueTask<ReadOnlySequence<byte>> ReadAsync()
+    internal override ValueTask<ReadOnlySequence<byte>> ReadAsync()
     {
         const int Piece = 64 * 1024;
         if (_isChunked)
@@ -736,13 +734,13 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private protected override void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(_fields ??= new PooledBuffer(), name, value);
 
-    private protected override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    internal override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
         if (_stage == Stage.StartedInChunks)
             WriteField(_trailers ??= new PooledBuffer(), name, value);
     }
 
-    public override ValueTask FlushAsync() => _unflushed ? FlushOrThrow() : default;
+    internal override ValueTask FlushAsync() => _unflushed ? FlushOrThrow() : default;
 
     private static void WriteField(PooledBuffer fields, ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
@@ -887,7 +885,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _unflushed = true;
     }
 
-    public override void Start(ReadOnlySpan<byte> contentType, long length)
+    internal override void Start(ReadOnlySpan<byte> contentType, long length)
     {
         Check(contentType, hasBody: false, _stage != Stage.Nothing);
         if (HasNoBody)
@@ -900,7 +898,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _unflushed = true;
     }
 
-    public override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
+    internal override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
     {
         CheckPiece(_stage is Stage.Started or Stage.StartedInChunks);
         if (piece.IsEmpty || Verb == Verb.Head)

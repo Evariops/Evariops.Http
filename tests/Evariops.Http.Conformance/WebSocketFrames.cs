@@ -24,7 +24,7 @@ public abstract class WebSocketFrames(int overHttp)
         using WebSocketLink? socket = exchange.AcceptWebSocket(new() { DangerousEnableCompression = true });
         if (socket is null)
         {
-            if (!exchange.HasStarted)
+            if (!exchange.Response.HasStarted)
                 exchange.Respond(400);
             return;
         }

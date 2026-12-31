@@ -48,10 +48,10 @@ public abstract class Crowds : IAsyncLifetime
             })
             .Map(Verb.Get, "/pieces", static async exchange =>
             {
-                exchange.Start("text/plain"u8, -1);
+                exchange.Response.Start("text/plain"u8, -1);
                 for (int i = 0; i < 20; i++)
                 {
-                    await exchange.WriteAsync(new ReadOnlySequence<byte>(new byte[10_000]));
+                    await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(new byte[10_000]));
                     await Task.Yield();
                 }
             })
@@ -62,7 +62,7 @@ public abstract class Crowds : IAsyncLifetime
             })
             .Map(Verb.Post, "/length", static async exchange =>
             {
-                ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(1_000_000);
+                ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1_000_000);
                 exchange.RespondNumber(body.Length);
             });
         var any = new IPEndPoint(IPAddress.Loopback, 0);

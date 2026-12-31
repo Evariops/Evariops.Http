@@ -56,9 +56,9 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
     public bool IsAborted => _isAborted;
 
-    public override bool HasStarted => _started;
+    internal override bool HasStarted => _started;
 
-    public override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _bodyReceived == 0 ? 0 : null;
+    internal override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _bodyReceived == 0 ? 0 : null;
 
     public void Begin(IQuicStream quic)
     {
@@ -83,8 +83,6 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private protected override CancellationToken Leaving => _quic.ClientLeft;
 
     public override Version Version => HttpVersion.Version30;
-
-    internal override bool HasBegun => _started;
 
     /// <summary>Once a second, by the connection's timer: a client that is waited for too long loses this request, and no other.</summary>
     public void Look()
@@ -288,7 +286,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
     // ---- The body of the request ----------------------------------------------------------------------------
 
-    public override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
+    internal override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
     {
         if (Length > most)
             RequestException.ThrowTooLarge(most);
@@ -315,7 +313,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     /// <summary>
     /// A client may stream for as long as it likes, and is late when nothing at all comes. It has to be quicker with what it told the length of, or has begun: a body, or a large message of a WebSocket.
     /// </summary>
-    public override ValueTask<ReadOnlySequence<byte>> ReadAsync()
+    internal override ValueTask<ReadOnlySequence<byte>> ReadAsync()
     {
         if (IsSocket)
             return ReadAsync(IsInsideMessage ? For.RestOfMessage : For.Message);
@@ -439,7 +437,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
     private protected override void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(_fields ??= new PooledBuffer(), name, value);
 
-    private protected override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(_trailers ??= new PooledBuffer(), name, value);
+    internal override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(_trailers ??= new PooledBuffer(), name, value);
 
     private static void WriteField(PooledBuffer fields, ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) =>
         fields.Advance(QpackEncoder.WriteField(fields.GetSpan(name.Length + value.Length + 16), name, value));
@@ -524,7 +522,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         Leave();
     }
 
-    public override void Start(ReadOnlySpan<byte> contentType, long length)
+    internal override void Start(ReadOnlySpan<byte> contentType, long length)
     {
         Check(contentType, hasBody: false, _started);
         if (HasNoBody)
@@ -538,7 +536,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         }
     }
 
-    public override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
+    internal override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
     {
         CheckPiece(_started && !_ended);
         if (piece.IsEmpty || Verb == Verb.Head)
@@ -573,7 +571,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         return room;
     }
 
-    public override ValueTask FlushAsync()
+    internal override ValueTask FlushAsync()
     {
         Leave();
         return default;

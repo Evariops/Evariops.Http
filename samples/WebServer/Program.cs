@@ -15,7 +15,7 @@ static async ValueTask Echo(Exchange exchange)
     using WebSocketLink? socket = exchange.AcceptWebSocket();
     if (socket is null)
     {
-        if (!exchange.HasStarted)
+        if (!exchange.Response.HasStarted)
             exchange.Respond(400);
         return;
     }

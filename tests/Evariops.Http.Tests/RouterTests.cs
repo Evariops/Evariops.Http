@@ -19,7 +19,7 @@ public sealed class RouterTests
         foreach (string piece in route.Split('{').Skip(1))
         {
             string name = piece[..piece.IndexOf('}')].TrimStart('*');
-            Assert.True(exchange.TryGetParameter(Encoding.UTF8.GetBytes(name), out ReadOnlySpan<byte> value));
+            Assert.True(exchange.Request.TryGetParameter(Encoding.UTF8.GetBytes(name), out ReadOnlySpan<byte> value));
             text.Append('|').Append(Encoding.UTF8.GetString(value));
         }
 
@@ -95,14 +95,14 @@ public sealed class RouterTests
         Router router = new Router()
             .MapGet("/number/{n}", static x =>
             {
-                if (x.TryGetParameter("n"u8, out int n))
+                if (x.Request.TryGetParameter("n"u8, out int n))
                     x.Text($"{n}");
                 else
                     x.Respond(400);
             })
-            .MapGet("/id/{id}", static x => x.Text($"{x.TryGetParameter("id"u8, out Guid id)} {id:N}"))
-            .MapGet("/none/{id}", static x => x.Text($"{x.TryGetParameter("ID"u8, out ReadOnlySpan<byte> _)} {x.TryGetParameter("other"u8, out int _)}"))
-            .MapGet("/exact", static x => x.Text($"{x.TryGetParameter("id"u8, out ReadOnlySpan<byte> _)}"));
+            .MapGet("/id/{id}", static x => x.Text($"{x.Request.TryGetParameter("id"u8, out Guid id)} {id:N}"))
+            .MapGet("/none/{id}", static x => x.Text($"{x.Request.TryGetParameter("ID"u8, out ReadOnlySpan<byte> _)} {x.Request.TryGetParameter("other"u8, out int _)}"))
+            .MapGet("/exact", static x => x.Text($"{x.Request.TryGetParameter("id"u8, out ReadOnlySpan<byte> _)}"));
         Assert.Equal((200, "-42"), await AskAsync(router, "/number/-42"));
         Assert.Equal((200, "42"), await AskAsync(router, "/number/%34%32"));
         Assert.Equal((400, ""), await AskAsync(router, "/number/4x"));
@@ -117,8 +117,8 @@ public sealed class RouterTests
     public async Task A_request_has_no_parameter_of_another()
     {
         Router router = new Router()
-            .MapGet("/users/{id}", static x => x.Text($"[{(x.TryGetParameter("id"u8, out ReadOnlySpan<byte> id) ? Encoding.UTF8.GetString(id) : "none")}|{Encoding.UTF8.GetString(x.Rest)}]"))
-            .MapGet("/exact", static x => x.Text($"[{(x.TryGetParameter("id"u8, out ReadOnlySpan<byte> _) ? "some" : "none")}|{Encoding.UTF8.GetString(x.Rest)}]"));
+            .MapGet("/users/{id}", static x => x.Text($"[{(x.Request.TryGetParameter("id"u8, out ReadOnlySpan<byte> id) ? Encoding.UTF8.GetString(id) : "none")}|{Encoding.UTF8.GetString(x.Request.Rest)}]"))
+            .MapGet("/exact", static x => x.Text($"[{(x.Request.TryGetParameter("id"u8, out ReadOnlySpan<byte> _) ? "some" : "none")}|{Encoding.UTF8.GetString(x.Request.Rest)}]"));
         string answer = await EngineConnection.AnswerAsync(router, string.Concat(((string[])["/users/one", "/exact", "/users/2", "/exact"]).Select(static p => $"GET {p} HTTP/1.1\r\nHost: a\r\n\r\n")));
         Assert.Equal(["[one|]", "[none|]", "[2|]", "[none|]"], answer.Split('[').Skip(1).Select(static p => "[" + p[..(p.IndexOf(']') + 1)]));
     }

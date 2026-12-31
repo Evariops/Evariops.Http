@@ -9,18 +9,18 @@ public sealed class SilentHandlerTests
 {
     private static readonly Router s_router = new Router()
         .MapGet("/nothing", static _ => { })
-        .MapGet("/status", static x => x.Status = 410)
+        .MapGet("/status", static x => x.Response.Status = 410)
         .MapGet("/moved", static x =>
         {
-            x.Status = 302;
-            x.AddHeader("location"u8, "/there"u8);
+            x.Response.Status = 302;
+            x.Response.AddHeader("location"u8, "/there"u8);
         })
         .MapGet("/later", static async x =>
         {
             await Task.Yield();
-            x.Status = 202;
+            x.Response.Status = 202;
         })
-        .MapGet("/wrong", static x => x.Status = 99);
+        .MapGet("/wrong", static x => x.Response.Status = 99);
 
     /// <summary>The status, and whether the field that the handler added is there.</summary>
     private static async Task<(int Status, bool HasField)> AskAsync(int version, string path)

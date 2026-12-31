@@ -34,9 +34,9 @@ internal sealed class TrustedProxies(IReadOnlyList<IPNetwork> networks)
     {
         IPEndPoint known = peer;
         count = 1;
-        for (int i = exchange.HeaderCount - 1; i >= 0; i--)
+        for (int i = exchange.Request.HeaderCount - 1; i >= 0; i--)
         {
-            exchange.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
+            exchange.Request.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
             if (!Ascii.EqualsIgnoreCase(name, "x-forwarded-for"u8))
                 continue;
             while (true)
@@ -65,9 +65,9 @@ internal sealed class TrustedProxies(IReadOnlyList<IPNetwork> networks)
     {
         ClientOf(exchange, peer, out int count);
         ReadOnlySpan<byte> scheme = default;
-        for (int i = exchange.HeaderCount - 1; i >= 0 && count > 0; i--)
+        for (int i = exchange.Request.HeaderCount - 1; i >= 0 && count > 0; i--)
         {
-            exchange.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
+            exchange.Request.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
             if (!Ascii.EqualsIgnoreCase(name, "x-forwarded-proto"u8))
                 continue;
             for (int comma = value.Length; comma >= 0 && count > 0; count--)

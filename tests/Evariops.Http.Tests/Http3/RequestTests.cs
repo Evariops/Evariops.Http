@@ -20,9 +20,9 @@ public sealed class RequestTests
         })
         .Map(Verb.Get, "/pieces", static async exchange =>
         {
-            exchange.Start("text/plain"u8, 300_000);
+            exchange.Response.Start("text/plain"u8, 300_000);
             for (int i = 0; i < 30; i++)
-                await exchange.WriteAsync(new ReadOnlySequence<byte>(s_large.AsMemory(i * 10_000, 10_000)));
+                await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(s_large.AsMemory(i * 10_000, 10_000)));
         })
         .Map(Verb.Get, "/twice", static exchange =>
         {
@@ -32,13 +32,13 @@ public sealed class RequestTests
         })
         .Map(Verb.Get, "/short", static async exchange =>
         {
-            exchange.Start("text/plain"u8, 100);
-            await exchange.WriteAsync(new ReadOnlySequence<byte>(new byte[10]));
+            exchange.Response.Start("text/plain"u8, 100);
+            await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(new byte[10]));
         })
         .Map(Verb.Get, "/none", static exchange =>
         {
-            exchange.Status = 204;
-            exchange.Start(default, -1);
+            exchange.Response.Status = 204;
+            exchange.Response.Start(default, -1);
             return default;
         })
         .Map(Verb.Get, "/type", static exchange =>
@@ -48,21 +48,21 @@ public sealed class RequestTests
         })
         .Map(Verb.Get, "/cookies", static exchange =>
         {
-            exchange.TryGetHeader("cookie"u8, out ReadOnlySpan<byte> cookies);
+            exchange.Request.TryGetHeader("cookie"u8, out ReadOnlySpan<byte> cookies);
             exchange.Respond("text/plain"u8, cookies);
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(1_000_000);
+            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1_000_000);
             exchange.Respond("text/plain"u8, body);
         })
         .Map(Verb.Post, "/echo", static async exchange =>
         {
-            exchange.Start("text/plain"u8, -1);
-            while (await exchange.ReadAsync() is { IsEmpty: false } piece)
-                await exchange.WriteAsync(piece);
-            exchange.AddTrailer("x-end"u8, exchange.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum) ? sum : "none"u8);
+            exchange.Response.Start("text/plain"u8, -1);
+            while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
+                await exchange.Response.WriteAsync(piece);
+            exchange.Response.AddTrailer("x-end"u8, exchange.Request.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum) ? sum : "none"u8);
         })
         .Map(Verb.Post, "/ignores", static exchange =>
         {

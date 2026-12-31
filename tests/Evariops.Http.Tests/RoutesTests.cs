@@ -49,7 +49,7 @@ public sealed class RoutesTests
 
         static async Task SlowlyAsync(Exchange exchange)
         {
-            ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(1000);
+            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1000);
             await Task.Delay(20);
             exchange.Text($"length {body.Length}");
         }
@@ -77,7 +77,7 @@ public sealed class RoutesTests
     {
         Router router = new Router().MapGet("/", static exchange =>
         {
-            if (exchange.Query.IsEmpty)
+            if (exchange.Request.Query.IsEmpty)
                 throw new InvalidOperationException("on purpose");
         });
         Assert.StartsWith("HTTP/1.1 500 ", await AskAsync(router, "GET", "/"));
@@ -141,7 +141,7 @@ public sealed class RoutesTests
     {
         string answer = await EngineConnection.AnswerAsync(new Router().MapGet("/", static exchange =>
         {
-            exchange.Status = 418;
+            exchange.Response.Status = 418;
             exchange.Text("I'm a teapot");
         }), "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
         Assert.StartsWith("HTTP/1.1 418 ", answer);

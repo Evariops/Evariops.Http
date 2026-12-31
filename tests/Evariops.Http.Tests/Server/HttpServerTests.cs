@@ -67,12 +67,12 @@ public abstract class HttpServerTests
         })
         .Map(Verb.Post, "/length", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(16 * 1024 * 1024);
+            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(16 * 1024 * 1024);
             exchange.RespondNumber(body.Length);
         })
         .Map(Verb.Post, "/small", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(1024);
+            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1024);
             exchange.RespondNumber(body.Length);
         })
         .Map(Verb.Get, "/large", static exchange =>
@@ -82,8 +82,8 @@ public abstract class HttpServerTests
         })
         .Map(Verb.Get, "/fails", static async exchange =>
         {
-            exchange.Start("text/plain"u8, -1);
-            await exchange.WriteAsync(new ReadOnlySequence<byte>("begun"u8.ToArray()));
+            exchange.Response.Start("text/plain"u8, -1);
+            await exchange.Response.WriteAsync(new ReadOnlySequence<byte>("begun"u8.ToArray()));
             throw new NotSupportedException("on purpose");
         });
 
@@ -389,10 +389,10 @@ public abstract class HttpServerTests
         long written = 0;
         await using HttpServer server = Started(new Router().Map(Verb.Get, "/endless", async exchange =>
         {
-            exchange.Start("text/plain"u8, -1);
+            exchange.Response.Start("text/plain"u8, -1);
             while (true)
             {
-                await exchange.WriteAsync(new ReadOnlySequence<byte>(new byte[16 * 1024]));
+                await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(new byte[16 * 1024]));
                 Interlocked.Add(ref written, 16 * 1024);
             }
         }), new HttpServerOptions { Transport = _transport });

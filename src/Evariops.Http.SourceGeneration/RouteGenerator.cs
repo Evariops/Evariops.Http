@@ -63,7 +63,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
 
                     /// <summary>For a route that may be of a group, whose path is not known here: a parameter of its path goes before the query.</summary>
                     public static bool TryFind(global::Evariops.Http.Exchange exchange, global::System.ReadOnlySpan<byte> name, out global::System.ReadOnlySpan<byte> text) =>
-                        exchange.TryGetParameter(name, out text) || exchange.TryGetQuery(name, out text);
+                        exchange.Request.TryGetParameter(name, out text) || exchange.Request.TryGetQuery(name, out text);
 
                     public static bool TryParse<TValue>(global::System.ReadOnlySpan<byte> text, [global::System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out TValue value) where TValue : global::System.IUtf8SpanParsable<TValue> =>
                         TValue.TryParse(text, global::System.Globalization.CultureInfo.InvariantCulture, out value);
@@ -80,7 +80,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
                     /// <summary>A null that the handler may return is that there is nothing there. Any other is a mistake: it is told to whom the server tells of failures, and not to the client as if all was well.</summary>
                     private static void Missing(global::Evariops.Http.Exchange exchange, bool mayBeNull)
                     {
-                        if (exchange.HasStarted)
+                        if (exchange.Response.HasStarted)
                             return;
                         if (!mayBeNull)
                             throw new global::System.InvalidOperationException("The handler returned null, and its code says that it never does. One that may is to say so, by a type as 'string?': its client gets a 404 then.");

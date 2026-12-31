@@ -15,7 +15,7 @@ namespace Evariops.Http;
 /// <item>the <see cref="Exchange"/> itself, or a <see cref="CancellationToken"/>, which is <see cref="Exchange.ClientLeft"/>;</item>
 /// <item>a parameter of the path that has its name, or else a value of the query: a <see cref="string"/>, a number, a <see cref="Guid"/>, an <see cref="Enum"/>, whatever is an <see cref="IParsable{TSelf}"/>, or
 /// the bytes of the text as a <c>ReadOnlySpan&lt;byte&gt;</c>. One that is not what it has to be gets a 400 that says so, and so does one that is missing, unless it may be null or has a default value;</item>
-/// <item>the body of the request, in JSON: a type that is marked <c>[SimdJsonSerializable]</c>, or an array of them (<see cref="Exchange.ReadJsonAsync{T}(int)"/>).</item>
+/// <item>the body of the request, in JSON: a type that is marked <c>[SimdJsonSerializable]</c>, or an array of them (<see cref="HttpRequest.ReadJsonAsync{T}(int)"/>).</item>
 /// </list>
 /// <para>
 /// A result is a text, a <see cref="string"/> or its bytes as a <c>ReadOnlySpan&lt;byte&gt;</c>; bytes that are none, a <c>byte[]</c> or a <see cref="ReadOnlyMemory{T}"/>; or a type that is marked <c>[SimdJsonSerializable]</c>, many of them, a whole number or a <see cref="bool"/>, in JSON. A null is a

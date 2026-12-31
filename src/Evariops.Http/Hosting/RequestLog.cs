@@ -60,7 +60,7 @@ internal sealed class RequestLog
     public Line Ends(Exchange exchange, Exception? error, TimeSpan elapsed)
     {
         int status = exchange.Status;
-        if (error is ClientGoneException && (!exchange.HasBegun || status == 500)) // a 500 that nobody gets
+        if (error is ClientGoneException && (!exchange.HasStarted || status == 500)) // a 500 that nobody gets
             (status, _sentType, _sentLength) = (ClientClosedRequest, null, null);
         double milliseconds = elapsed.TotalMilliseconds;
         return new Line(string.Create(CultureInfo.InvariantCulture, $"Request finished {_protocol} {_method} {_scheme}://{_host}{_path}{_query} - {status} {Told(_sentLength)} {InOne(_sentType)} {milliseconds:F4}ms"),

@@ -20,9 +20,9 @@ public sealed class Http3Frames
         .Map(Verb.Get, "/fields", static exchange =>
         {
             var all = new StringBuilder();
-            for (int i = 0; i < exchange.HeaderCount; i++)
+            for (int i = 0; i < exchange.Request.HeaderCount; i++)
             {
-                exchange.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
+                exchange.Request.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value);
                 all.Append(Encoding.Latin1.GetString(name)).Append('=').Append(Encoding.Latin1.GetString(value)).Append(';');
             }
 
@@ -31,7 +31,7 @@ public sealed class Http3Frames
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(1_000_000);
+            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1_000_000);
             exchange.RespondNumber(body.Length);
         });
 

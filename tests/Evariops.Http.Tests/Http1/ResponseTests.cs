@@ -31,8 +31,8 @@ public sealed class ResponseTests
     {
         Router router = new Router().Map(Verb.Get, "/", static async exchange =>
         {
-            exchange.Start("text/plain"u8, -1);
-            await exchange.WriteAsync(new ReadOnlySequence<byte>("piece"u8.ToArray()));
+            exchange.Response.Start("text/plain"u8, -1);
+            await exchange.Response.WriteAsync(new ReadOnlySequence<byte>("piece"u8.ToArray()));
         });
         string answer = await EngineConnection.AnswerAsync(router, Get + "\0\0\0\0");
         Assert.Equal(2, CountOf(answer));
@@ -54,9 +54,9 @@ public sealed class ResponseTests
             .Map(Verb.Get, "/pieces", async exchange =>
             {
                 await mayEnd.Task;
-                exchange.Start("text/plain"u8, 5 * piece.Length);
+                exchange.Response.Start("text/plain"u8, 5 * piece.Length);
                 for (int i = 0; i < 5; i++)
-                    await exchange.WriteAsync(new ReadOnlySequence<byte>(piece));
+                    await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(piece));
             });
         var connection = new EngineConnection(router);
         await connection.SendAsync("GET /large HTTP/1.1\r\nHost: a\r\n\r\nGET /pieces HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
@@ -117,7 +117,7 @@ public sealed class ResponseTests
     {
         string answer = await EngineConnection.AnswerAsync(Answers(exchange =>
         {
-            Assert.Throws<ArgumentException>(() => exchange.AddHeader(Encoding.Latin1.GetBytes(name), Encoding.Latin1.GetBytes(value)));
+            Assert.Throws<ArgumentException>(() => exchange.Response.AddHeader(Encoding.Latin1.GetBytes(name), Encoding.Latin1.GetBytes(value)));
             exchange.Respond("text/plain"u8, "fine"u8);
         }), Get);
         Assert.StartsWith("HTTP/1.1 200 ", answer);
@@ -139,7 +139,7 @@ public sealed class ResponseTests
     {
         string answer = await EngineConnection.AnswerAsync(Answers(static exchange =>
         {
-            exchange.AddHeader("content-encoding"u8, "br"u8);
+            exchange.Response.AddHeader("content-encoding"u8, "br"u8);
             throw new NotSupportedException("on purpose");
         }), Get);
         Assert.StartsWith("HTTP/1.1 500 ", answer);
@@ -154,8 +154,8 @@ public sealed class ResponseTests
         string whole = await EngineConnection.AnswerAsync(Answers(exchange => exchange.Respond(status)), Get);
         string started = await EngineConnection.AnswerAsync(Answers(exchange =>
         {
-            exchange.Status = status;
-            exchange.Start(default, -1);
+            exchange.Response.Status = status;
+            exchange.Response.Start(default, -1);
         }), Get);
         foreach (string answer in new[] { whole, started })
         {
@@ -168,7 +168,7 @@ public sealed class ResponseTests
 
         string withBody = await EngineConnection.AnswerAsync(Answers(exchange =>
         {
-            exchange.Status = status;
+            exchange.Response.Status = status;
             exchange.Respond("text/plain"u8, "a body"u8);
         }), Get);
         Assert.StartsWith("HTTP/1.1 500 ", withBody); // an error of the handler, that a client would take for the next response
@@ -226,7 +226,7 @@ public sealed class ResponseTests
         Router router = new Router().Map(Verb.Get, "/", exchange =>
         {
             if (begins)
-                exchange.Start("text/plain"u8, -1);
+                exchange.Response.Start("text/plain"u8, -1);
             else
                 exchange.Respond("text/plain"u8, "first"u8);
             exchange.Respond("text/plain"u8, "second"u8);
@@ -251,11 +251,11 @@ public sealed class ResponseTests
         {
             if (responds)
                 exchange.Respond("text/plain"u8, "first"u8);
-            await exchange.WriteAsync(new ReadOnlySequence<byte>("second"u8.ToArray()));
+            await exchange.Response.WriteAsync(new ReadOnlySequence<byte>("second"u8.ToArray()));
         }).Map(Verb.Get, "/pieces", static async exchange =>
         {
-            exchange.Start("text/plain"u8, -1);
-            await exchange.WriteAsync(new ReadOnlySequence<byte>("piece"u8.ToArray()));
+            exchange.Response.Start("text/plain"u8, -1);
+            await exchange.Response.WriteAsync(new ReadOnlySequence<byte>("piece"u8.ToArray()));
         });
         var connection = new EngineConnection(router);
         await connection.SendAsync("GET /pieces HTTP/1.1\r\nHost: a\r\n\r\n"); // what it leaves behind is not to count

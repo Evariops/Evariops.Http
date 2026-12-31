@@ -29,7 +29,7 @@ public sealed class ObservingTests
     {
         _options = new HttpServerOptions
         {
-            Served = (exchange, elapsed) => _served.Enqueue($"{exchange.Verb} {Encoding.ASCII.GetString(exchange.Path)[_root.Length..]} {exchange.Status} {exchange.Version.ToString(2)} {elapsed >= TimeSpan.Zero}"),
+            Served = (exchange, elapsed) => _served.Enqueue($"{exchange.Request.Verb} {Encoding.ASCII.GetString(exchange.Request.Path)[_root.Length..]} {exchange.Response.Status} {exchange.Version.ToString(2)} {elapsed >= TimeSpan.Zero}"),
             Logger = _failed,
             LogsRequests = true,
         };
@@ -43,7 +43,7 @@ public sealed class ObservingTests
             {
                 await Task.Yield();
                 _within = Activity.Current;
-                exchange.Status = 202;
+                exchange.Response.Status = 202;
                 exchange.Respond("text/plain"u8, "later"u8);
             })
             .Map(Verb.Get, _root + "/fails", static _ => throw new InvalidDataException("It fails."))
@@ -54,12 +54,12 @@ public sealed class ObservingTests
             })
             .Map(Verb.Get, _root + "/fails-midway", static async exchange =>
             {
-                exchange.Start("text/plain"u8, -1);
-                await exchange.WriteAsync(new ReadOnlySequence<byte>("some"u8.ToArray()));
+                exchange.Response.Start("text/plain"u8, -1);
+                await exchange.Response.WriteAsync(new ReadOnlySequence<byte>("some"u8.ToArray()));
                 await Task.Yield();
                 throw new InvalidDataException("It fails.");
             })
-            .Map(Verb.Post, _root + "/small", static async exchange => exchange.RespondNumber((await exchange.ReadWholeAsync(10)).Length))
+            .Map(Verb.Post, _root + "/small", static async exchange => exchange.RespondNumber((await exchange.Request.ReadWholeAsync(10)).Length))
             .Map(Verb.Get, _root + "/ws", static async exchange =>
             {
                 using WebSocketLink socket = exchange.AcceptWebSocket()!;

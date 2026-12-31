@@ -44,7 +44,7 @@ public sealed class HttpServerLimits
 
     /// <summary>
     /// The bytes that the body of a request may have, whether its handler reads it whole, in JSON or piece by piece: 30,000,000 by default, and null for no bound. A request with more gets a 413, once its handler
-    /// reads it. A handler may say otherwise for its own request (<see cref="Exchange.MaxRequestBodySize"/>).
+    /// reads it. A handler may say otherwise for its own request (<see cref="HttpRequest.MaxRequestBodySize"/>).
     /// </summary>
     /// <remarks>
     /// JSON takes several times its length in memory while it is read. Ten times that is counted in <see cref="MaxTotalBufferSize"/> for a body of more than 1 MB, and a request for which there is no room gets a 503.

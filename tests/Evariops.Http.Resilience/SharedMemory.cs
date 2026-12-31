@@ -52,14 +52,14 @@ public sealed class SharedMemory : IDisposable
         })
         .Map(Verb.Get, "/large-piece", static async exchange =>
         {
-            exchange.Start("application/octet-stream"u8, Megabyte);
-            await exchange.WriteAsync(new ReadOnlySequence<byte>(new byte[Megabyte]));
+            exchange.Response.Start("application/octet-stream"u8, Megabyte);
+            await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(new byte[Megabyte]));
         })
-        .Map(Verb.Post, "/whole", static async exchange => exchange.RespondNumber((await exchange.ReadWholeAsync(2 * Megabyte)).Length))
+        .Map(Verb.Post, "/whole", static async exchange => exchange.RespondNumber((await exchange.Request.ReadWholeAsync(2 * Megabyte)).Length))
         .Map(Verb.Post, "/pieces", static async exchange =>
         {
             long length = 0;
-            while (await exchange.ReadAsync() is { IsEmpty: false } piece)
+            while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
                 length += piece.Length;
             exchange.RespondNumber(length);
         })

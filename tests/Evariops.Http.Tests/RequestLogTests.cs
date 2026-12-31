@@ -19,14 +19,14 @@ public sealed partial class RequestLogTests
 
     public RequestLogTests() => _router = new Router()
         .MapGet("/text", static x => x.Text("Hello!"u8))
-        .MapGet("/none", static x => x.Status = 204)
+        .MapGet("/none", static x => x.Response.Status = 204)
         .MapGet("/fails", static _ => throw new InvalidOperationException("on purpose"))
         .MapGet("/stream", static async x =>
         {
-            x.Start("text/plain"u8, -1);
-            await x.WriteAsync(new ReadOnlySequence<byte>("a"u8.ToArray()));
+            x.Response.Start("text/plain"u8, -1);
+            await x.Response.WriteAsync(new ReadOnlySequence<byte>("a"u8.ToArray()));
         })
-        .MapPost("/post", static async x => x.Json([new Spot((int)(await x.ReadWholeAsync(100)).Length, 0)]))
+        .MapPost("/post", static async x => x.Json([new Spot((int)(await x.Request.ReadWholeAsync(100)).Length, 0)]))
         .MapGet("/logs", async x =>
         {
             await Task.Yield();
@@ -53,6 +53,12 @@ public sealed partial class RequestLogTests
         await connection.SendAsync(request);
         await connection.EndAsync();
         return Lines();
+    }
+
+    private async Task FinishedAsync(int count)
+    {
+        for (int i = 0; i < 500 && _book.Named(RequestLog.Finished).Length < count; i++)
+            await Task.Delay(10, TestContext.Current.CancellationToken);
     }
 
     private string[] Lines() => [.. _book.Lines.Where(static l => l.Id is 1 or 2).Select(static l =>
@@ -116,11 +122,11 @@ public sealed partial class RequestLogTests
         {
             var quic = new QuicInMemory(_router, observer);
             await (await quic.AskAsync(Http3Client.Get("/text?a=b"))).AnswerAsync();
+            await FinishedAsync(1); // its line comes behind its response, and the next request does not wait for it
             await (await quic.AskAsync(Http3Client.Get("/none"))).AnswerAsync();
         }
 
-        for (int i = 0; i < 500 && _book.Named(RequestLog.Finished).Length < 2; i++)
-            await Task.Delay(10, TestContext.Current.CancellationToken);
+        await FinishedAsync(2);
         string host = (string)_book.Lines[0].Of["Host"]!;
         Assert.NotEmpty(host);
         Assert.Equal(

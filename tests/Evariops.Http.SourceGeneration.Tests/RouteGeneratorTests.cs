@@ -116,7 +116,7 @@ public sealed class RouteGeneratorTests
     [InlineData("""app.MapGet("/", x => x.ToString());""", "EVHTTP004 x.ToString()")]
     [InlineData("""app.MapGet("/", x => Reply.NotFound());""", "EVHTTP004 Reply.NotFound()")]
     [InlineData("""app.MapGet("/", x => x.Text("a"));""")]
-    [InlineData("""app.MapGet("/", x => x.Status = 404);""")]
+    [InlineData("""app.MapGet("/", x => x.Response.Status = 404);""")]
     [InlineData("""app.MapGet("/", x => { Tries(x); });""")]
     [InlineData("""app.MapGet("/", async x => await Slowly(x));""")]
     public void A_result_that_nobody_gets_is_told_of(string call, params string[] said) => Assert.Equal(said, SaidOf(call));

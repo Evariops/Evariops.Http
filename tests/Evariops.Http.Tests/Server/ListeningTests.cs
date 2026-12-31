@@ -207,8 +207,8 @@ public abstract class ListeningTests
         await using HttpServer server = NewServer().UseHttp3().Listen("https://127.0.0.1:0", identity.Server).Listen("http://127.0.0.1:0")
             .MapGet("/pieces", static async exchange =>
             {
-                exchange.Start("text/plain"u8, -1);
-                await exchange.WriteAsync(new("piece"u8.ToArray()));
+                exchange.Response.Start("text/plain"u8, -1);
+                await exchange.Response.WriteAsync(new("piece"u8.ToArray()));
             });
         server.Start();
         Assert.Equal(3, server.Addresses.Count); // that of HTTP/3 comes behind those that were added

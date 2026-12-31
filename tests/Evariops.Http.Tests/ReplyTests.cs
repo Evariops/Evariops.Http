@@ -108,8 +108,8 @@ public sealed class ReplyTests
             })
             .MapGet("/six", (Exchange exchange) =>
             {
-                exchange.Status = 203;
-                exchange.AddHeader("location"u8, "/here"u8);
+                exchange.Response.Status = 203;
+                exchange.Response.AddHeader("location"u8, "/here"u8);
                 return (Reply<int>)6;
             });
         const string Left = """{"title":"Not Found","status":404,"detail":"This user has left."}""";

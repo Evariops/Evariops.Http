@@ -19,26 +19,26 @@ public sealed class ResponseTests
         })
         .Map(Verb.Get, "/field", static exchange =>
         {
-            exchange.AddHeader("content-encoding"u8, "br"u8);
-            exchange.AddHeader("x-name"u8, "a\r\nb"u8);
+            exchange.Response.AddHeader("content-encoding"u8, "br"u8);
+            exchange.Response.AddHeader("x-name"u8, "a\r\nb"u8);
             return default;
         })
         .Map(Verb.Get, "/status", static exchange =>
         {
-            exchange.Status = 204;
+            exchange.Response.Status = 204;
             exchange.Respond("text/plain"u8, "a body"u8);
             return default;
         })
         .Map(Verb.Get, "/none", static exchange =>
         {
-            exchange.Status = 204;
-            exchange.Start(default, -1);
+            exchange.Response.Status = 204;
+            exchange.Response.Start(default, -1);
             return default;
         })
         .Map(Verb.Get, "/pieces", static async exchange =>
         {
-            exchange.Start("text/plain"u8, 5);
-            await exchange.WriteAsync(new ReadOnlySequence<byte>("hello"u8.ToArray()));
+            exchange.Response.Start("text/plain"u8, 5);
+            await exchange.Response.WriteAsync(new ReadOnlySequence<byte>("hello"u8.ToArray()));
         })
         .Map(Verb.Get, "/twice", static exchange =>
         {
@@ -48,7 +48,7 @@ public sealed class ResponseTests
         })
         .Map(Verb.Get, "/begun", static exchange =>
         {
-            exchange.Start("text/plain"u8, -1);
+            exchange.Response.Start("text/plain"u8, -1);
             exchange.Respond("text/plain"u8, "second"u8);
             return default;
         });

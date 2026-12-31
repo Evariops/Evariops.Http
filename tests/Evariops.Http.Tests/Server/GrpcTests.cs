@@ -23,7 +23,7 @@ public abstract class GrpcTests : IAsyncDisposable
     {
         Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         _server = new HttpServer(new Router()
-            .Map(Verb.Post, "/test.Echo/{*rest}", static exchange => Encoding.ASCII.GetString(exchange.Rest) switch
+            .Map(Verb.Post, "/test.Echo/{*rest}", static exchange => Encoding.ASCII.GetString(exchange.Request.Rest) switch
             {
                 "Fail" => Fail(exchange),
                 _ => Echo(exchange),
@@ -44,10 +44,10 @@ public abstract class GrpcTests : IAsyncDisposable
     /// <summary>Each message goes back as it comes, twice for one that ends with an exclamation mark.</summary>
     private static async ValueTask Echo(Exchange exchange)
     {
-        exchange.Start("application/grpc"u8, -1);
-        await exchange.FlushAsync();
+        exchange.Response.Start("application/grpc"u8, -1);
+        await exchange.Response.FlushAsync();
         var held = new ArrayBufferWriter<byte>();
-        while (await exchange.ReadAsync() is { IsEmpty: false } piece)
+        while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
         {
             foreach (ReadOnlyMemory<byte> one in piece)
                 held.Write(one.Span);
@@ -57,18 +57,18 @@ public abstract class GrpcTests : IAsyncDisposable
                 held.ResetWrittenCount();
                 held.Write(rest);
                 for (int times = message[^1] == '!' ? 2 : 1; times > 0; times--)
-                    await exchange.WriteAsync(new ReadOnlySequence<byte>(message));
+                    await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(message));
             }
         }
 
-        exchange.AddTrailer("grpc-status"u8, "0"u8);
+        exchange.Response.AddTrailer("grpc-status"u8, "0"u8);
     }
 
     /// <summary>A status without a message goes with the head.</summary>
     private static ValueTask Fail(Exchange exchange)
     {
-        exchange.AddHeader("grpc-status"u8, "5"u8);
-        exchange.AddHeader("grpc-message"u8, "no such thing"u8);
+        exchange.Response.AddHeader("grpc-status"u8, "5"u8);
+        exchange.Response.AddHeader("grpc-message"u8, "no such thing"u8);
         exchange.Respond("application/grpc"u8, default(ReadOnlySpan<byte>));
         return default;
     }

@@ -29,9 +29,9 @@ internal static class ResponseCompression
         bool isDone = isBrotli
             ? (t_brotli ??= new BrotliCompressor(quality: 1)).TryCompress(body, into, out int length)
             : (t_gzip ??= new ZlibCompressor(1, ZlibFormat.Gzip)).TryCompress(body, into, out length);
-        exchange.AddHeader("vary"u8, "accept-encoding"u8);
+        exchange.AddKnown("vary"u8, "accept-encoding"u8);
         if (isDone)
-            exchange.AddHeader("content-encoding"u8, isBrotli ? "br"u8 : "gzip"u8);
+            exchange.AddKnown("content-encoding"u8, isBrotli ? "br"u8 : "gzip"u8);
         exchange.Respond(contentType, isDone ? into.AsSpan(0, length) : body);
         ArrayPool<byte>.Shared.Return(into);
     }

@@ -92,7 +92,7 @@ public sealed class HeldShares : IDisposable
         long during = 0;
         Router router = new Router().MapPost("/", async exchange =>
         {
-            Number?[]? numbers = await exchange.ReadJsonArrayAsync<Number>();
+            Number?[]? numbers = await exchange.Request.ReadJsonArrayAsync<Number>();
             during = Number.Held;
             exchange.RespondNumber(numbers!.Length);
         });

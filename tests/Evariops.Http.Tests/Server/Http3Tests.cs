@@ -56,9 +56,9 @@ public abstract class Http3Tests : IAsyncDisposable
             {
                 try
                 {
-                    exchange.Start("text/plain"u8, -1);
+                    exchange.Response.Start("text/plain"u8, -1);
                     while (true)
-                        await exchange.WriteAsync(new ReadOnlySequence<byte>(s_large.AsMemory(0, 10_000)));
+                        await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(s_large.AsMemory(0, 10_000)));
                 }
                 catch (Exception e)
                 {
@@ -68,12 +68,12 @@ public abstract class Http3Tests : IAsyncDisposable
             })
             .Map(Verb.Post, "/whole", static async exchange =>
             {
-                ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(10_000_000);
+                ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(10_000_000);
                 exchange.Respond("application/octet-stream"u8, body);
             })
             .Map(Verb.Post, "/ignores", static exchange =>
             {
-                exchange.Status = 403;
+                exchange.Response.Status = 403;
                 exchange.Respond("text/plain"u8, "no thanks"u8);
                 return default;
             })
@@ -103,11 +103,11 @@ public abstract class Http3Tests : IAsyncDisposable
     /// <summary>What it gets goes back, as it comes; and what a client of gRPC wants behind it.</summary>
     private static async ValueTask Echo(Exchange exchange)
     {
-        exchange.Start("application/grpc"u8, -1);
-        await exchange.FlushAsync();
-        while (await exchange.ReadAsync() is { IsEmpty: false } piece)
-            await exchange.WriteAsync(piece);
-        exchange.AddTrailer("grpc-status"u8, "0"u8);
+        exchange.Response.Start("application/grpc"u8, -1);
+        await exchange.Response.FlushAsync();
+        while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
+            await exchange.Response.WriteAsync(piece);
+        exchange.Response.AddTrailer("grpc-status"u8, "0"u8);
     }
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;

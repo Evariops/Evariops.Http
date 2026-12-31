@@ -10,16 +10,16 @@ public sealed class FieldTests
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            string text = $"{Encoding.Latin1.GetString(exchange.Authority)}|{exchange.HeaderCount}|{(exchange.TryGetHeader("cookie"u8, out ReadOnlySpan<byte> cookie) ? Encoding.Latin1.GetString(cookie) : "none")}";
+            string text = $"{Encoding.Latin1.GetString(exchange.Request.Authority)}|{exchange.Request.HeaderCount}|{(exchange.Request.TryGetHeader("cookie"u8, out ReadOnlySpan<byte> cookie) ? Encoding.Latin1.GetString(cookie) : "none")}";
             exchange.Respond("text/plain"u8, Encoding.Latin1.GetBytes(text));
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
-            ReadOnlySequence<byte> body = await exchange.ReadWholeAsync(1000);
-            exchange.Start("text/plain"u8, -1);
-            await exchange.WriteAsync(new ReadOnlySequence<byte>(body.ToArray()));
-            exchange.AddTrailer("x-sum"u8, exchange.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum) ? sum : "none"u8);
+            ReadOnlySequence<byte> body = await exchange.Request.ReadWholeAsync(1000);
+            exchange.Response.Start("text/plain"u8, -1);
+            await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(body.ToArray()));
+            exchange.Response.AddTrailer("x-sum"u8, exchange.Request.TryGetTrailer("x-sum"u8, out ReadOnlySpan<byte> sum) ? sum : "none"u8);
         });
 
     private static byte[] Ask(params (string Name, string Value)[] fields) =>

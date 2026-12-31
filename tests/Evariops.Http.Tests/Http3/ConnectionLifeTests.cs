@@ -38,9 +38,9 @@ public sealed class ConnectionLifeTests
         {
             try
             {
-                exchange.Start("text/plain"u8, -1);
+                exchange.Response.Start("text/plain"u8, -1);
                 while (true)
-                    await exchange.WriteAsync(new ReadOnlySequence<byte>(new byte[10_000]));
+                    await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(new byte[10_000]));
             }
             catch (Exception e)
             {
@@ -52,7 +52,7 @@ public sealed class ConnectionLifeTests
         {
             try
             {
-                exchange.RespondNumber((await exchange.ReadWholeAsync(1_000_000)).Length);
+                exchange.RespondNumber((await exchange.Request.ReadWholeAsync(1_000_000)).Length);
             }
             catch (Exception e)
             {
@@ -63,13 +63,13 @@ public sealed class ConnectionLifeTests
         .Map(Verb.Post, "/stream", static async exchange =>
         {
             long length = 0;
-            while (await exchange.ReadAsync() is { IsEmpty: false } piece)
+            while (await exchange.Request.ReadAsync() is { IsEmpty: false } piece)
                 length += piece.Length;
             exchange.RespondNumber(length);
         })
         .Map(Verb.Get, "/ws", async exchange =>
         {
-            if (exchange.Query.SequenceEqual("later"u8))
+            if (exchange.Request.Query.SequenceEqual("later"u8))
             {
                 _began.SetResult();
                 await _goesOn.Task;

@@ -66,7 +66,7 @@ public sealed class JsonTests
             .MapGet("/empty", static x => x.Json(Array.Empty<User>()))
             .MapGet("/created", x =>
             {
-                x.Status = 201;
+                x.Response.Status = 201;
                 x.Json(ada);
             });
         Assert.Equal((200, Json, Ada), await AskAsync(router, "GET", "/one"));
@@ -87,10 +87,10 @@ public sealed class JsonTests
     public async Task It_reads_them(int pieces)
     {
         Router router = new Router()
-            .MapPost("/one", static async x => x.Text((await x.ReadJsonAsync<User>())?.ToString() ?? "none"))
-            .MapPost("/value", static async x => x.Text($"{await x.ReadJsonAsync<Spot>()}"))
-            .MapPost("/array", static async x => x.Text($"{(await x.ReadJsonArrayAsync<Spot>())?.Length.ToString(CultureInfo.InvariantCulture) ?? "none"}"))
-            .MapPost("/little", static async x => x.Text($"{await x.ReadJsonAsync<Spot>(20)}"));
+            .MapPost("/one", static async x => x.Text((await x.Request.ReadJsonAsync<User>())?.ToString() ?? "none"))
+            .MapPost("/value", static async x => x.Text($"{await x.Request.ReadJsonAsync<Spot>()}"))
+            .MapPost("/array", static async x => x.Text($"{(await x.Request.ReadJsonArrayAsync<Spot>())?.Length.ToString(CultureInfo.InvariantCulture) ?? "none"}"))
+            .MapPost("/little", static async x => x.Text($"{await x.Request.ReadJsonAsync<Spot>(20)}"));
         string name = string.Concat(Enumerable.Repeat("é😀\\n", 2000));
         Assert.Equal((200, new User(7, name.Replace("\\n", "\n", StringComparison.Ordinal)).ToString()), Told(await AskAsync(router, "POST", "/one", $$"""{ "name": "{{name}}", "id": 7 }""", pieces: pieces)));
         Assert.Equal((200, "Spot { X = 1, Y = 2 }"), Told(await AskAsync(router, "POST", "/value", """{"X":1,"Y":2}""", pieces: pieces)));
@@ -129,7 +129,7 @@ public sealed class JsonTests
     public async Task A_body_says_that_it_is_JSON(string type, bool isJson)
     {
         Assert.Equal(isJson, JsonBodies.IsJson(Encoding.ASCII.GetBytes(type)));
-        Router router = new Router().MapPost("/", static async x => x.Text($"{await x.ReadJsonAsync<Spot>()}"));
+        Router router = new Router().MapPost("/", static async x => x.Text($"{await x.Request.ReadJsonAsync<Spot>()}"));
         Assert.Equal(isJson ? 200 : 415, (await AskAsync(router, "POST", "/", """{"X":1,"Y":2}""", type)).Status);
         Assert.Equal(415, (await AskAsync(router, "POST", "/", """{"X":1,"Y":2}""", type: null)).Status);
     }
@@ -157,7 +157,7 @@ public sealed class JsonTests
             .MapPut("/users/{id}", async (Exchange exchange, int id, User user, bool isNew = false, CancellationToken left = default) =>
             {
                 await Task.Yield();
-                exchange.Status = isNew && left.CanBeCanceled ? 201 : 200;
+                exchange.Response.Status = isNew && left.CanBeCanceled ? 201 : 200;
                 return user with { Id = id };
             })
             .MapDelete("/bytes/{name}", (ReadOnlySpan<byte> name, User user) => $"{name.Length} {user.Name}");
@@ -206,7 +206,7 @@ public sealed class JsonTests
     [Fact]
     public async Task One_too_deep_is_explained()
     {
-        Router router = new Router().MapPost("/", static async x => x.Text($"{await x.ReadJsonAsync<User>()}"));
+        Router router = new Router().MapPost("/", static async x => x.Text($"{await x.Request.ReadJsonAsync<User>()}"));
         Assert.Equal(Refused(400, "The body has too many values within one another."), await AskAsync(router, "POST", "/", new string('[', 5000) + new string(']', 5000)));
     }
 

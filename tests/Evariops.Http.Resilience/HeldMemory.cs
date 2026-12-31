@@ -29,10 +29,10 @@ public sealed class HeldMemory
         })
         .Map(Verb.Get, "/pieces", static async exchange =>
         {
-            exchange.Start("application/octet-stream"u8, -1);
+            exchange.Response.Start("application/octet-stream"u8, -1);
             var piece = new ReadOnlySequence<byte>(new byte[16 * 1024]);
             for (int i = 0; i < 1000; i++)
-                await exchange.WriteAsync(piece);
+                await exchange.Response.WriteAsync(piece);
         })
         .Map(Verb.Post, "/unread", static _ => new ValueTask(new TaskCompletionSource().Task))
         .Map(Verb.Get, "/ws", static async exchange =>

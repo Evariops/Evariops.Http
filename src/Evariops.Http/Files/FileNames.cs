@@ -34,7 +34,7 @@ internal static class FileNames
         : @"\\?\" + path;
 
     /// <summary>A name below a directory, of what a client asked for: no part of it goes up, nor starts anew.</summary>
-    /// <param name="path">What was asked for, in the one form of what means the same (<see cref="Exchange.Path"/>).</param>
+    /// <param name="path">What was asked for, in the one form of what means the same (<see cref="HttpRequest.Path"/>).</param>
     /// <param name="into">Where the name goes, which has <see cref="Most"/> bytes.</param>
     /// <param name="isOfWindows">Whether it is for Windows, whose names have more that they cannot be.</param>
     /// <param name="length">Its bytes.</param>

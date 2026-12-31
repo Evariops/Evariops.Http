@@ -7,7 +7,7 @@ HTTP/3, by `Evariops.Http.Quic`.
 var app = new HttpServer();
 
 app.MapGet("/hello", exchange => exchange.Text("hello"u8));
-app.MapPost("/length", async exchange => exchange.RespondNumber((await exchange.ReadWholeAsync()).Length));
+app.MapPost("/length", async exchange => exchange.RespondNumber((await exchange.Request.ReadWholeAsync()).Length));
 app.MapFiles("/files", "/srv/www");
 
 await app.RunAsync("http://*:8080");
@@ -15,7 +15,7 @@ await app.RunAsync("http://*:8080");
 
 | Namespace | Contents |
 |:--|:--|
-| `Evariops.Http` | `HttpServer`; `Routes`, the ways to say what serves a path; and `Exchange`: a request and its response, the same whatever the version of HTTP |
+| `Evariops.Http` | `HttpServer`; `Routes`, the ways to say what serves a path; and `Exchange`: a request (`HttpRequest`) and its response (`HttpResponse`), the same whatever the version of HTTP |
 | `Evariops.Http.Files` | static files |
 | `Evariops.Http.WebSockets` | the server's side of a WebSocket |
 | `Evariops.Http.Tls` | the certificate of an endpoint, and the profile that its clients are to have |
@@ -29,7 +29,7 @@ Everything else is internal: `Http1`, `Http2`, `Http3`, `Compression`, `Protocol
 app.MapGet("/users/me", () => "you");
 app.MapGet("/users/{id}", (int id) => ...);
 app.MapPost("/users/{id}/posts", async exchange => ...);
-app.MapGet("/pages/{*path}", exchange => ...);       // all that is left of the path, slashes included, or nothing: exchange.Rest
+app.MapGet("/pages/{*path}", exchange => ...);       // all that is left of the path, slashes included, or nothing: exchange.Request.Rest
 
 IRoutes api = app.MapGroup("/api/v1");
 api.MapGet("/", exchange => ...);                    // /api/v1
@@ -40,12 +40,24 @@ Of the routes that serve a path, the most precise does, in whatever order they w
 next one may. Two routes of the same paths and the same method are refused as they are added.
 
 A path is what it is written: `/users/` is not `/users`. A parameter has a segment for itself, and may be anything: what it has to be is for its handler to say. It comes without its escapes, and a slash may
-have been one of them. So it is no name of a file until somebody has looked at it; `MapFiles` does. A handler that takes the `Exchange` has it by `exchange.TryGetParameter("id"u8, out int id)`.
+have been one of them. So it is no name of a file until somebody has looked at it; `MapFiles` does. A handler that takes the `Exchange` has it by `exchange.Request.TryGetParameter("id"u8, out int id)`.
 
 ## Handlers
 
 A handler takes the `Exchange`, and responds by it. `exchange => ...` waits for nothing, `async exchange => ...` does. When it ends without a response, the client gets one that has no body, of the status that it
 has set, or a 204.
+
+```csharp
+app.MapGet("/hello", exchange =>
+{
+    exchange.Request.TryGetHeader("accept-language"u8, out ReadOnlySpan<byte> language); // what the client says
+    exchange.Response.AddHeader("content-language"u8, "fr"u8);                           // what it is told
+    exchange.Text("Bonjour"u8);
+});
+```
+
+`exchange.Request` is what the client asks, and `exchange.Response` what it gets: the status, the fields, and a body that is written piece by piece. A body that is there whole goes by the exchange itself: `Text`,
+`Json`, `Problem`, `Respond`. Nothing of a request is read before it is asked for: of a field, the server makes sure that it is one and remembers where it is, and no more.
 
 Any other lambda or method is given what its parameters say, and what it returns is the response:
 
@@ -119,7 +131,7 @@ public sealed partial record User(int Id, string Name);
 app.MapPost("/users", (User user) => ...);           // 400 when it does not read, or is null: `User? user` may be
 app.MapPost("/import", async exchange =>
 {
-    User?[]? users = await exchange.ReadJsonArrayAsync<User>(most: 16 * 1024 * 1024);
+    User?[]? users = await exchange.Request.ReadJsonArrayAsync<User>(most: 16 * 1024 * 1024);
     exchange.Json(users);
 });
 ```
@@ -138,7 +150,7 @@ app.MapGet("/ws", async exchange =>
     using WebSocketLink? socket = exchange.AcceptWebSocket(new() { MaxMessageSize = 4 * 1024 * 1024 });
     if (socket is null)
     {
-        if (!exchange.HasStarted)
+        if (!exchange.Response.HasStarted)
             exchange.Respond(400); // it did not ask for one
         return;
     }
@@ -214,7 +226,7 @@ What Kestrel has too has its name and its value here:
 | `KeepAliveTimeout` | 130 seconds | how long a connection may be there without a request. Behind a load balancer, more than that one keeps its own, or a request may come as its connection ends |
 | `MaxRequestHeadersTotalSize` | 32 KB, 1 MB at the most | the head of a request: a 431 past that. Large cookies need more |
 | `MaxRequestLineSize` | 8 KB, 64 KB at the most | its target: a 414 |
-| `MaxRequestBodySize` | 30,000,000 bytes, `null` for no bound | the body of a request, however its handler reads it: a 413. `exchange.MaxRequestBodySize = ...` says otherwise for one request, before its body is read |
+| `MaxRequestBodySize` | 30,000,000 bytes, `null` for no bound | the body of a request, however its handler reads it: a 413. `exchange.Request.MaxRequestBodySize = ...` says otherwise for one request, before its body is read |
 | `MaxConcurrentConnections`, `MaxConcurrentConnectionsPerAddress` | by the memory, see below | closed as they come |
 | `MaxTotalBufferSize` | a quarter of the memory | see below. Kestrel has none |
 
@@ -281,7 +293,7 @@ They are within a scope that has the `ConnectionId`, the `RequestId` and the `Re
 They cost more than most requests do, so they are off unless you set them. For another form, or to have the address of the client, `Served` is told of each request once it has its response. It is to be quick too:
 
 ```csharp
-Served = (exchange, elapsed) => log.Write($"{exchange.Client} {exchange.Verb} {Encoding.ASCII.GetString(exchange.Path)} {exchange.Status} {elapsed.TotalMilliseconds} ms"),
+Served = (exchange, elapsed) => log.Write($"{exchange.Client} {exchange.Request.Verb} {Encoding.ASCII.GetString(exchange.Request.Path)} {exchange.Response.Status} {elapsed.TotalMilliseconds} ms"),
 ```
 
 Whoever listens to .NET's metrics and traces, as the libraries of OpenTelemetry do, has these by the name `Evariops.Http`. When nobody does, they cost nothing that counts.

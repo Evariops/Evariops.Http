@@ -39,9 +39,9 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     private readonly PooledBuffer _rest = new(); // written, and not sent yet
     private ReadOnlyMemory<byte> _lent;          // the same, from memory that stays as it is. Before the rest
 
-    public override bool HasStarted => _started;
+    internal override bool HasStarted => _started;
 
-    public override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _bodyReceived == 0 ? 0 : null;
+    internal override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _bodyReceived == 0 ? 0 : null;
 
     /// <summary>Whether all that the response is made of has left: the stream is over.</summary>
     public bool IsSent => _ended && Waiting == 0;
@@ -52,8 +52,6 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     internal override ConnectionWatch Watch => connection.Watch;
 
     public override Version Version => HttpVersion.Version20;
-
-    internal override bool HasBegun => _started;
 
     /// <summary>For the rest of its body. A WebSocket may say nothing for as long as it likes.</summary>
     public bool WaitsForBody => _readable.IsAwaited && !IsSocket;
@@ -162,7 +160,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         return true;
     }
 
-    public override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
+    internal override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
     {
         if (Length > most)
             RequestException.ThrowTooLarge(most);
@@ -198,7 +196,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public override async ValueTask<ReadOnlySequence<byte>> ReadAsync()
+    internal override async ValueTask<ReadOnlySequence<byte>> ReadAsync()
     {
         while (true)
         {
@@ -273,7 +271,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         fields.Advance(HpackEncoder.WriteField(fields.GetSpan(name.Length + value.Length + 16), name, value));
     }
 
-    private protected override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    internal override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
         PooledBuffer trailers = _trailers ??= new PooledBuffer();
         trailers.Advance(HpackEncoder.WriteField(trailers.GetSpan(name.Length + value.Length + 16), name, value));
@@ -283,7 +281,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     public ReadOnlySpan<byte> Trailers => _trailers is null ? default : _trailers.Written;
 
     /// <summary>What is written here leaves at once, as far as the client takes it.</summary>
-    public override ValueTask FlushAsync() => default;
+    internal override ValueTask FlushAsync() => default;
 
     private void WriteHead(ReadOnlySpan<byte> contentType, long length, bool isLast)
     {
@@ -361,7 +359,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         }
     }
 
-    public override void Start(ReadOnlySpan<byte> contentType, long length)
+    internal override void Start(ReadOnlySpan<byte> contentType, long length)
     {
         Check(contentType, hasBody: false, _started);
         if (HasNoBody)
@@ -380,7 +378,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         }
     }
 
-    public override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
+    internal override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
     {
         CheckPiece(_started && !_ended);
         if (piece.IsEmpty || Verb == Verb.Head)
