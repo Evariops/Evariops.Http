@@ -128,7 +128,7 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
     private readonly Pipe _sent = new(new PipeOptions(useSynchronizationContext: false));
     private readonly Pipe _answered = new(new PipeOptions(pauseWriterThreshold: window, resumeWriterThreshold: Math.Max(1, window / 2), useSynchronizationContext: false));
     private readonly TaskCompletionSource<long> _readRefused = new(TaskCreationOptions.RunContinuationsAsynchronously), _answerCut = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _full = new(TaskCreationOptions.RunContinuationsAsynchronously), _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _isEnded;
     private long _sentBytes, _takenBytes;
     private volatile bool _isAwaited; // by the server
@@ -156,6 +156,9 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
 
     /// <summary>The error that the server cut its response with.</summary>
     public Task<long> AnswerCut => _answerCut.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
+
+    /// <summary>The server waits for the client to take what it was sent: its time may go on.</summary>
+    public Task Full => _full.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
 
     /// <summary>The server has done with the stream.</summary>
     public Task Over => _over.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
@@ -293,7 +296,10 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
         FlushResult flushed;
         try
         {
-            flushed = await _answered.Writer.WriteAsync(bytes).ConfigureAwait(false);
+            ValueTask<FlushResult> flushing = _answered.Writer.WriteAsync(bytes);
+            if (!flushing.IsCompleted)
+                _full.TrySetResult();
+            flushed = await flushing.ConfigureAwait(false);
         }
         catch (InvalidOperationException) when (_answerCut.Task.IsCompleted)
         {

@@ -258,7 +258,7 @@ public sealed class ConnectionLifeTests
     {
         QuicInMemoryStream stream = _connection.Open(window: 1000);
         await stream.SendAsync(Get("/endless"), ends: true);
-        await Task.Delay(50, TestContext.Current.CancellationToken);
+        await stream.Full;
         _connection.Wait(50);
         Assert.False(_failed.Task.IsCompleted);
         await WaitUntilAsync(() => _failed.Task.IsCompleted);
