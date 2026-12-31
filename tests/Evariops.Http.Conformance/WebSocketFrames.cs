@@ -339,13 +339,13 @@ public abstract class WebSocketFrames(int overHttp)
     /// <summary>7.2.3: the examples of the RFC, all of which say "Hello".</summary>
     [Theory]
     [InlineData("C107 F248 CDC9 C907 00")] // one frame
-    [InlineData("4103 F248 CD", "8004 C9C9 0700")] // two
+    [InlineData("4103 F248 CD, 8004 C9C9 0700")] // two
     [InlineData("C10B 0005 00FA FF48 656C 6C6F 00")] // a block without compression
     [InlineData("C108 F348 CDC9 C907 0000")] // the last block of a stream
     [InlineData("C10D F248 0500 0000 FFFF CAC9 C907 00")] // two blocks
-    public async Task The_messages_of_the_RFC(params string[] frames)
+    public async Task The_messages_of_the_RFC(string frames)
     {
-        (bool isOver, List<(int Code, byte[] Payload)> got) = await SendAsync(Deflate, [.. frames.Select(static f => Masked(Convert.FromHexString(f.Replace(" ", "", StringComparison.Ordinal))))]);
+        (bool isOver, List<(int Code, byte[] Payload)> got) = await SendAsync(Deflate, [.. frames.Split(',').Select(static f => Masked(Convert.FromHexString(f.Replace(" ", "", StringComparison.Ordinal))))]);
         Assert.Equal((Text, "Hello"), (Assert.Single(got).Code, Encoding.UTF8.GetString(got[0].Payload)));
         Assert.False(isOver);
     }

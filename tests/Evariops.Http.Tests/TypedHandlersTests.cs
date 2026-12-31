@@ -359,13 +359,12 @@ public sealed class TypedHandlersTests
         Assert.Equal("user 7", await client.GetStringAsync(new Uri($"http://{app.Addresses[0]}/users/7"), TestContext.Current.CancellationToken));
     }
 
-    /// <summary>A call that no code was generated for, as one by reflection, says so.</summary>
+    /// <summary>A call that no code was generated for, for it is not written as one, says so.</summary>
     [Fact]
     public void Without_the_generator_it_is_refused()
     {
-        System.Reflection.MethodInfo map = typeof(Routes).GetMethods().Single(static m => m.Name == "MapGet" && m.GetParameters()[2].ParameterType == typeof(Delegate)).MakeGenericMethod(typeof(Router));
-        var refused = Assert.Throws<System.Reflection.TargetInvocationException>(() => map.Invoke(null, [new Router(), "/a", () => "a"]));
-        Assert.Contains("'/a'", Assert.IsType<NotSupportedException>(refused.InnerException).Message);
+        Func<Router, string, Delegate, Router> map = Routes.MapGet;
+        Assert.Contains("'/a'", Assert.Throws<NotSupportedException>(() => map(new Router(), "/a", () => "a")).Message);
     }
 
     // ---- From a header, or a cookie ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Evariops.Http.AwsLc;
@@ -18,6 +19,7 @@ public sealed class LibraryTests
     public void It_has_every_function_that_is_called()
     {
         _ = UnderTest.AwsLc;
+        Assert.SkipUnless(RuntimeFeature.IsDynamicCodeSupported, "A native program does not know what it calls by its name.");
         string[] names = [.. typeof(Native).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Select(static m => m.GetCustomAttribute<DllImportAttribute>()?.EntryPoint).OfType<string>().Distinct()];
         Assert.InRange(names.Length, 35, 60);
         nint library = NativeLibrary.Load(Native.Library, typeof(Native).Assembly, null);
@@ -32,7 +34,7 @@ public sealed class LibraryTests
     public async Task A_server_says_what_is_wrong_with_it_and_does_not_start(string what)
     {
         _ = UnderTest.AwsLc;
-        string file = OperatingSystem.IsWindows() ? "awslc.dll" : "libawslc.so", directory = Directory.CreateTempSubdirectory("evariops-aws-lc-").FullName, program = typeof(LibraryTests).Assembly.GetName().Name + ".dll";
+        string file = OperatingSystem.IsWindows() ? "awslc.dll" : "libawslc.so", directory = Directory.CreateTempSubdirectory("evariops-aws-lc-").FullName, program = Path.Combine(directory, RuntimeFeature.IsDynamicCodeSupported ? typeof(LibraryTests).Assembly.GetName().Name + ".dll" : Path.GetFileName(Environment.ProcessPath!));
         try
         {
             foreach (string one in Directory.EnumerateFiles(AppContext.BaseDirectory))
@@ -47,7 +49,9 @@ public sealed class LibraryTests
                 await File.WriteAllBytesAsync(Path.Combine(directory, file), library, TestContext.Current.CancellationToken);
 
             string dotnet = Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
-            var start = new ProcessStartInfo(Path.GetFullPath(dotnet), [Path.Combine(directory, program), "-method", $"{typeof(LibraryTests).FullName}.{nameof(It_is_not_the_one_that_is_wanted)}"]) { RedirectStandardOutput = true };
+            string[] asked = ["-method", $"{typeof(LibraryTests).FullName}.{nameof(It_is_not_the_one_that_is_wanted)}"];
+            ProcessStartInfo start = RuntimeFeature.IsDynamicCodeSupported ? new(Path.GetFullPath(dotnet), [program, .. asked]) : new(program, asked);
+            start.RedirectStandardOutput = true;
             start.Environment[Told] = what;
             start.Environment.Remove("EVARIOPS_CRYPTOGRAPHY");
             using Process process = Process.Start(start)!;

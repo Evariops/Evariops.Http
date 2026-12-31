@@ -21,6 +21,7 @@
     <!-- The tests ask the server with .NET's own client of gRPC. -->
     <PackageVersion Include="Grpc.Net.Client" Version="2.85.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <PackageVersion Include="xunit.v3.aot" Version="4.0.4" />
   </ItemGroup>
 
 </Project>

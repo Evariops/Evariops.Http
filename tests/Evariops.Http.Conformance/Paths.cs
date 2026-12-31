@@ -99,20 +99,25 @@ public sealed class Paths
             Assert.Equal((200, $"{of.Path}|{of.Left}|{(query.Length > 1 ? query[1..] : "")}|{of.Target}{query}"), await AskAsync(version, of.Target + query));
     }
 
+    public static MatrixTheoryData<Version, (string Target, int Status)> Wrong => new(Enum.GetValues<Version>(),
+        [
+            ("/a/%", 400),
+            ("/a/%6", 400),
+            ("/a/%6g", 400),
+            ("/a/%g1/../b", 400),
+            ("/%zz?a=b", 400),
+            ("//a", 404),
+            ("/A", 404),
+            ("/a%2Fb", 404),
+            ("/%2Fa", 404),
+            ("/a/../../b", 404),
+            ("/:b", 404), // 2.2: this sign may mean something, and is not the same as its escape
+        ]);
+
     /// <summary>2.1: a percent sign has two digits behind it. And a slash that is escaped is none.</summary>
     [Theory]
-    [ByEachVersion("/a/%", 400)]
-    [ByEachVersion("/a/%6", 400)]
-    [ByEachVersion("/a/%6g", 400)]
-    [ByEachVersion("/a/%g1/../b", 400)]
-    [ByEachVersion("/%zz?a=b", 400)]
-    [ByEachVersion("//a", 404)]
-    [ByEachVersion("/A", 404)]
-    [ByEachVersion("/a%2Fb", 404)]
-    [ByEachVersion("/%2Fa", 404)]
-    [ByEachVersion("/a/../../b", 404)]
-    [ByEachVersion("/:b", 404)] // 2.2: this sign may mean something, and is not the same as its escape
-    public async Task Another_is_not(Version version, string target, int status) => Assert.Equal((status, ""), await AskAsync(version, target));
+    [MemberData(nameof(Wrong))]
+    public async Task Another_is_not(Version version, (string Target, int Status) of) => Assert.Equal((of.Status, ""), await AskAsync(version, of.Target));
 
     /// <summary>Those of a request for a whole URI too (RFC 9112, 3.2.2), and of one that has no path.</summary>
     [Theory]
@@ -201,14 +206,4 @@ public sealed class Paths
     [InlineData("/%g")]
     [InlineData("http://a/")]
     public void What_is_no_path_is_no_route(string path) => Assert.Throws<ArgumentException>(() => new Router().Map(Verb.Get, path, Tell));
-}
-
-/// <summary>A path by each version, and its status.</summary>
-[AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
-internal sealed class ByEachVersionAttribute(string target, int status) : Xunit.v3.DataAttribute
-{
-    public override ValueTask<IReadOnlyCollection<ITheoryDataRow>> GetData(System.Reflection.MethodInfo testMethod, Xunit.Sdk.DisposalTracker disposalTracker) =>
-        new([.. Enum.GetValues<Paths.Version>().Select(v => new TheoryDataRow(v, target, status))]);
-
-    public override bool SupportsDiscoveryEnumeration() => true;
 }

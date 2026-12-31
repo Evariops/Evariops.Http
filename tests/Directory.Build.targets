@@ -1,0 +1,16 @@
+<Project>
+
+  <Import Project="../Directory.Build.targets" />
+
+  <!-- What `dotnet test -p:Aot=true` runs, once it has made a project (Directory.Build.props) -->
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
+    <PublishDir>$(OutputPath)publish/</PublishDir>
+    <RunCommand>$(MSBuildProjectDirectory)/$(PublishDir)$(AssemblyName)</RunCommand>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Aot)' == 'true' and '$(PublishAot)' != 'true'">
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+  </PropertyGroup>
+
+  <Target Name="MakeNative" AfterTargets="Build" DependsOnTargets="Publish" Condition="'$(PublishAot)' == 'true' and '$(TargetFramework)' != ''" />
+
+</Project>

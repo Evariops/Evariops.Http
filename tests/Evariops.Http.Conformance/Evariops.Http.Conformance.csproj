@@ -1,19 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
-    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
-    <InvariantGlobalization>true</InvariantGlobalization>
-  </PropertyGroup>
-
   <ItemGroup>
-    <PackageReference Include="xunit.v3" />
     <ProjectReference Include="../../src/Evariops.Http/Evariops.Http.csproj" />
     <ProjectReference Include="../../src/Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
     <ProjectReference Include="../../src/Evariops.Http.Quic/Evariops.Http.Quic.csproj" />
-    <None Include="../xunit.runner.json" Link="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
-    <Using Include="Xunit" />
     <Using Include="Evariops.Http.Tests" />
     <!-- Connections in memory, their TLS, and the frames of HTTP/2 and HTTP/3 -->
     <Compile Include="../Evariops.Http.Tests/WireInMemory.cs;../Evariops.Http.Tests/EngineConnection.cs;../Evariops.Http.Tests/Http2/FrameClient.cs;../Evariops.Http.Tests/Http3/QuicInMemory.cs;../Evariops.Http.Tests/Tls/TestIdentity.cs;../Evariops.Http.Tests/Tls/TlsEcho.cs;../Evariops.Http.Tests/Tls/UnderTest.cs;../Evariops.Http.Tests/Logbook.cs" Link="Shared/%(Filename)%(Extension)" />

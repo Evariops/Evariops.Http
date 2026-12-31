@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Net.WebSockets;
 using System.Text;
 using Evariops.Http.WebSockets;
@@ -64,7 +63,8 @@ public sealed class MemoryClientTests : IAsyncDisposable
         Assert.Equal("""{"id":1,"name":"Ada","friend":null}""", await _client.GetStringAsync("/users/1", Cancelled));
         using HttpResponseMessage none = await _client.GetAsync("/users/2", Cancelled), wrong = await _client.GetAsync("/users/x", Cancelled), unknown = await _client.GetAsync("/none", Cancelled);
         Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.BadRequest, HttpStatusCode.NotFound), (none.StatusCode, wrong.StatusCode, unknown.StatusCode));
-        using HttpResponseMessage made = await _client.PostAsJsonAsync("/users", new { id = 7, name = "Grace" }, Cancelled);
+        using var grace = new StringContent("""{"id":7,"name":"Grace"}""", System.Text.Encoding.UTF8, "application/json");
+        using HttpResponseMessage made = await _client.PostAsync("/users", grace, Cancelled);
         Assert.Equal((HttpStatusCode.Created, "/users/7"), (made.StatusCode, made.Headers.Location?.ToString()));
         Assert.Equal(3_000_000, (await _client.GetByteArrayAsync("/large", Cancelled)).Length);
         Assert.Empty(_app.Addresses); // it never listened

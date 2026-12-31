@@ -69,14 +69,14 @@ public abstract class ListeningTests
     [InlineData("http://[::]:65535", false, "[::]:65535")]
     [InlineData("http://*:8080", false, "[::]:8080")]
     [InlineData("https://+", true, "[::]:443")]
-    [InlineData("http://localhost:8080", false, "127.0.0.1:8080", "[::1]:8080")]
-    [InlineData("https://LocalHost", true, "127.0.0.1:443", "[::1]:443")]
-    public void A_URL_says_where_to_listen(string url, bool isHttps, params string[] addresses)
+    [InlineData("http://localhost:8080", false, "127.0.0.1:8080 [::1]:8080")]
+    [InlineData("https://LocalHost", true, "127.0.0.1:443 [::1]:443")]
+    public void A_URL_says_where_to_listen(string url, bool isHttps, string addresses)
     {
         Assert.SkipUnless(Socket.OSSupportsIPv6, "There is no IPv6 here.");
         ListenUrl where = ListenUrl.Parse(url);
         Assert.Equal(isHttps, where.IsHttps);
-        Assert.Equal(addresses, where.Addresses.Select(static a => a.ToString()));
+        Assert.Equal(addresses, string.Join(' ', where.Addresses));
     }
 
     /// <summary>A name that is not of this machine is refused, where others would listen everywhere without a word; so is a number alone, that .NET takes for an address.</summary>

@@ -10,13 +10,17 @@ permissions:
 
 jobs:
   tests:
-    name: ${{ matrix.runner }}
+    name: ${{ matrix.runner }}${{ matrix.aot && ', native' || '' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-26.04, ubuntu-26.04-arm, windows-2025, windows-11-arm]
+        aot: [false]
+        include:
+          - runner: ubuntu-26.04
+            aot: true # the tests made native, as an application may be
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,5 +33,5 @@ jobs:
         with:
           global-json-file: Evariops.Http/global.json
           dotnet-version: 10.0.x
-      - run: dotnet test --solution Evariops.Http.slnx -c Release --max-parallel-test-modules 1
+      - run: dotnet test --solution Evariops.Http.slnx -c Release -p:Aot=${{ matrix.aot }} --max-parallel-test-modules 1
         working-directory: Evariops.Http

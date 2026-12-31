@@ -4,23 +4,21 @@
   <Import Project="../../src/Evariops.Http/buildTransitive/Evariops.Http.props" />
 
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
-    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
-    <InvariantGlobalization>true</InvariantGlobalization>
     <!-- These handlers do what no application may, to see that it does no harm: they keep their exchange, and have lambdas throw with it -->
     <NoWarn>$(NoWarn);EVHTTP007;EVHTTP008</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Grpc.Net.Client" />
-    <PackageReference Include="xunit.v3" />
     <ProjectReference Include="../../src/Evariops.Http/Evariops.Http.csproj" />
     <ProjectReference Include="../../src/Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
     <ProjectReference Include="../../src/Evariops.Http.SourceGeneration/Evariops.Http.SourceGeneration.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../src/Evariops.Http.Quic/Evariops.Http.Quic.csproj" />
-    <None Include="../xunit.runner.json" Link="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
-    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <!-- What looks into assemblies, and at the fields of types: a native program has neither -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+    <Compile Remove="ArchitectureTests.cs;IsolationTests.cs" />
   </ItemGroup>
 
 </Project>

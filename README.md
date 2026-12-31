@@ -195,6 +195,7 @@ To build everything and run the tests, you also need the .NET 10 runtime:
 ```sh
 dotnet build Evariops.Http.slnx -c Release
 dotnet test --solution Evariops.Http.slnx -c Release
+dotnet test --solution Evariops.Http.slnx -c Release -p:Aot=true   # the same tests, made native
 ```
 
 If your clone of Evariops.IO is somewhere else, add `-p:RingsSource=/path/to/Evariops.IO`.

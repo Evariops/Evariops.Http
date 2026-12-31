@@ -1,0 +1,31 @@
+<Project>
+
+  <Import Project="../Directory.Build.props" />
+
+  <!-- What all the projects of tests are -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <!-- `dotnet test -p:Aot=true` has the tests made native, as an application is that is published so, and run then (Directory.Build.targets). xUnit has other packages for that, which find the tests while
+       they are compiled: what is made of them is apart, for either to be made again without the other. The generator is the compiler's, and never native -->
+  <PropertyGroup Condition="'$(Aot)' == 'true' and '$(MSBuildProjectName)' != 'Evariops.Http.SourceGeneration.Tests'">
+    <PublishAot>true</PublishAot>
+    <TargetFrameworks>net11.0</TargetFrameworks>
+    <UseCurrentRuntimeIdentifier>true</UseCurrentRuntimeIdentifier>
+    <BaseOutputPath>bin/aot/</BaseOutputPath>
+    <BaseIntermediateOutputPath>obj/aot/</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Condition="'$(PublishAot)' != 'true'" />
+    <PackageReference Include="xunit.v3.aot" Condition="'$(PublishAot)' == 'true'" />
+    <None Include="$(MSBuildThisFileDirectory)xunit.runner.json" Link="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

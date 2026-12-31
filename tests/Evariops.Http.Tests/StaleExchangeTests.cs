@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Text;
 using Evariops.Http.Tests.Http3;
@@ -92,7 +93,7 @@ public sealed class StaleExchangeTests
     ];
 
     /// <summary>Each public member, a property that can be set being two.</summary>
-    private static string[] MembersOf(Type type) =>
+    private static string[] MembersOf([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type type) =>
         [.. type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly).Select(static m => m.IsSpecialName ? m.Name[4..] : m.Name).Order(StringComparer.Ordinal)];
 
     [Fact]
