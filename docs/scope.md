@@ -323,7 +323,7 @@ exchange of keys are refused, as any that has none: those of Meta, Alibaba and L
 | `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000, 9001 and 9002, case by case and section by section, over connections in memory; and what no client would notice: that no nonce comes twice under a key, that what is to be chance is, and that no key is used for longer than it is sure |
 | `tests/Directory.Build.props` | what they have in common; with `-p:Aot=true`, `dotnet test` has them made native and runs that, on .NET 11. Only what looks into assemblies and the fields of types is left out, and the generator, which is the compiler's |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
-| `samples/WebServer` | the smallest server that shows each part |
+| `samples/WebServer` | a small application that shows each part, a file for each. `samples/WebServer.Tests` asks it by `CreateClient`, as the tests of an application would |
 | `bench/Evariops.Http.Crypto.Bench` | what each call to the cryptography costs, by .NET and by AWS-LC |
 | `bench/Evariops.Http.Server.Bench` | what a request costs the server, with either |
 

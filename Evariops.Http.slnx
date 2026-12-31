@@ -18,5 +18,6 @@
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/WebServer/WebServer.csproj" />
+    <Project Path="samples/WebServer.Tests/WebServer.Tests.csproj" />
   </Folder>
 </Solution>

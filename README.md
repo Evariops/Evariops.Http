@@ -55,8 +55,20 @@ cd Evariops.Http
 dotnet run --project samples/WebServer -c Release -- ~/Pictures
 ```
 
-Now <http://localhost:8080> says hello, `/files/cat.jpg` shows your cat if there is a `cat.jpg` in that folder, and `/ws` is a WebSocket that repeats
-whatever you tell it. The [whole sample](samples/WebServer/Program.cs) is about 30 lines.
+Now <http://localhost:8080> says hello, and `/files/cat.jpg` shows your cat if there is a `cat.jpg` in that folder. With OpenSSL 3.5, <https://localhost:8443> is there too, over HTTP/3 if you like.
+
+The sample is a small application, with a file for each subject. Start with whatever you came for:
+
+| | |
+|:--|:--|
+| [Program.cs](samples/WebServer/Program.cs) | options, where it listens, HTTPS and HTTP/3 |
+| [Application.cs](samples/WebServer/Application.cs) | the routes, their groups, and the files of a folder |
+| [Notes.cs](samples/WebServer/Notes.cs) | an API in JSON, with its errors |
+| [Sessions.cs](samples/WebServer/Sessions.cs) | cookies and headers |
+| [Uploads.cs](samples/WebServer/Uploads.cs) | large bodies, and files to download |
+| [Live.cs](samples/WebServer/Live.cs) | events that leave one by one, and a WebSocket |
+| [Pages.cs](samples/WebServer/Pages.cs) | HTML, a redirection, and a 404 of its own |
+| [ApplicationTests.cs](samples/WebServer.Tests/ApplicationTests.cs) | testing all that, without a network |
 
 ## A few more things it does
 

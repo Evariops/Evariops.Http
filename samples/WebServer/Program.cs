@@ -1,29 +1,25 @@
 using Evariops.Http;
-using Evariops.Http.WebSockets;
+using Evariops.Http.Tls;
+using WebServer;
 
-// The smallest server that shows each part: a response, the files of a directory, and a WebSocket
-var app = new HttpServer();
+// A small application that shows what there is, a file for each subject: Application.cs has the routes, and the tests beside this project ask them without a network.
+// dotnet run -- ~/Pictures: the directory that /files shows, this one by default
 
-app.MapGet("/", exchange => exchange.RespondCompressed("text/plain; charset=utf-8"u8, "Hello from Evariops.Http"u8));
-app.MapFiles("/files", args is [var directory, ..] ? directory : Directory.GetCurrentDirectory());
-app.MapGet("/ws", Echo);
+string files = args is [var directory, ..] ? directory : Directory.GetCurrentDirectory();
+DirectoryInfo uploads = Directory.CreateTempSubdirectory("evariops-uploads-");
 
-await app.RunAsync("http://localhost:8080"); // until Ctrl+C
-
-static async ValueTask Echo(Exchange exchange)
+await using HttpServer app = Application.Build(files, uploads.FullName, new HttpServerOptions
 {
-    using WebSocketLink? socket = exchange.AcceptWebSocket();
-    if (socket is null)
-    {
-        if (!exchange.Response.HasStarted)
-            exchange.Respond(400);
-        return;
-    }
+    LogsRequests = true,
+    Limits = new() { MaxRequestBodySize = 100 * 1024 * 1024 },
+});
 
-    do
-    {
-        while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
-            socket.Write(kind, message);
-    }
-    while (await socket.WaitAsync());
+app.Listen("http://localhost:8080");
+if (TlsCryptography.DotNet.Supports(TlsProfile.Web)) // it takes OpenSSL 3.5 on Linux
+{
+    app.Listen("https://localhost:8443", TlsCertificate.ForDevelopment()); // made the first time, and kept in this account
+    app.UseHttp3();
 }
+
+await app.RunAsync(); // until Ctrl+C
+uploads.Delete(recursive: true);
