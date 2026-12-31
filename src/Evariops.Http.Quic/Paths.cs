@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace Evariops.Http.Quic;
@@ -76,18 +77,18 @@ internal sealed class ClientPath(IPath? name)
         while (_toGiveBack.Count > 0 && writer.Left > FrameWriter.MostOf(1))
         {
             writer.Byte(FrameType.PathResponse);
-            BitConverter.TryWriteBytes(writer.Reserve(sizeof(ulong)), _toGiveBack.Dequeue()); // and never again: who asked asks again
+            writer.Raw(_toGiveBack.Dequeue()); // and never again: who asked asks again
         }
 
         if (_askAt > now || writer.Left <= FrameWriter.MostOf(1))
             return;
         if (_asked.Count == MostAsked)
             _asked.RemoveAt(0);
-        Span<byte> value = stackalloc byte[sizeof(ulong)];
-        RandomNumberGenerator.Fill(value);
-        _asked.Add((BitConverter.ToUInt64(value), isWhole));
+        ulong value = 0;
+        RandomNumberGenerator.Fill(MemoryMarshal.AsBytes(new Span<ulong>(ref value)));
+        _asked.Add((value, isWhole));
         writer.Byte(FrameType.PathChallenge);
-        value.CopyTo(writer.Reserve(sizeof(ulong)));
+        writer.Raw(value);
         (_askAt, _pause) = (now + _pause, 2 * _pause);
     }
 

@@ -1055,10 +1055,8 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             (long offset, int length) = space.Crypto.Next(writer.Left - header, long.MaxValue);
             writer.Byte(FrameType.Crypto);
             writer.Number(offset);
-            int lengthAt = writer.Length;
-            writer.Reserve(LengthSize);
-            writer.WriteShortAt(lengthAt, length);
-            space.Crypto.CopyTo(offset, writer.Reserve(length));
+            writer.Short(length);
+            space.Crypto.WriteTo(ref writer, offset, length);
             _recovery.Add(at, new Sent(Told.Crypto, Start: offset, End: offset + length));
         }
     }

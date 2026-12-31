@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Evariops.Http.Http3;
 
 namespace Evariops.Http.Quic;
@@ -57,7 +58,10 @@ internal ref struct FrameReader(ReadOnlySpan<byte> payload)
     private static QuicException Cut() => new(QuicError.FrameEncoding, "A frame is not of the length that it says.");
 }
 
-/// <summary>Writes the fields of frames into what is left of a packet. Who writes has seen that there is room.</summary>
+/// <summary>
+/// Writes the fields of frames into what is left of a packet. Who writes has seen that there is room. It gives none of it away: the memory is of the pool, and holds what was another's,
+/// so that all it counts is what it has written itself.
+/// </summary>
 internal ref struct FrameWriter(Span<byte> room)
 {
     private readonly Span<byte> _room = room;
@@ -75,24 +79,23 @@ internal ref struct FrameWriter(Span<byte> room)
 
     public void Number(long value) => Length += Varint.Write(_room[Length..], value);
 
-    /// <summary>One that has two bytes, whatever it is: its value is known later.</summary>
-    public void WriteShortAt(int at, int value)
+    /// <summary>One that has two bytes, whatever it is: room is reckoned with that.</summary>
+    public void Short(int value)
     {
-        _room[at] = (byte)(0x40 | (value >> 8));
-        _room[at + 1] = (byte)value;
+        Byte((byte)(0x40 | (value >> 8)));
+        Byte((byte)value);
+    }
+
+    /// <summary>What goes as it is held, of a length that both sides know.</summary>
+    public void Raw(ulong value)
+    {
+        MemoryMarshal.Write(_room[Length..], value);
+        Length += sizeof(ulong);
     }
 
     public void Bytes(ReadOnlySpan<byte> bytes)
     {
         bytes.CopyTo(_room[Length..]);
         Length += bytes.Length;
-    }
-
-    /// <summary>Bytes that somebody else writes there.</summary>
-    public Span<byte> Reserve(int length)
-    {
-        Span<byte> reserved = _room.Slice(Length, length);
-        Length += length;
-        return reserved;
     }
 }

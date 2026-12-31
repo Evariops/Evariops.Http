@@ -70,23 +70,25 @@ internal sealed class Outgoing(ArrayPool<byte>? pool = null)
         return (Sent - length, length);
     }
 
-    public void CopyTo(long offset, Span<byte> into)
+    /// <summary>Writes so many of them, from there on. When it does not hold them all, the packet does not leave: it has told already how many follow.</summary>
+    public void WriteTo(ref FrameWriter writer, long offset, int length)
     {
         foreach (Piece piece in _pieces)
         {
+            if (length == 0)
+                return;
             if (piece.End <= offset)
                 continue;
+            if (piece.Start > offset)
+                break;
             ReadOnlySpan<byte> bytes = piece.Bytes.Span[(int)(offset - piece.Start)..];
-            if (bytes.Length >= into.Length)
-            {
-                bytes[..into.Length].CopyTo(into);
-                return;
-            }
-
-            bytes.CopyTo(into);
-            into = into[bytes.Length..];
-            offset = piece.End;
+            bytes = bytes[..Math.Min(length, bytes.Length)];
+            writer.Bytes(bytes);
+            (offset, length) = (offset + bytes.Length, length - bytes.Length);
         }
+
+        if (length > 0)
+            throw new InvalidOperationException("The bytes to send are not held any more.");
     }
 
     /// <summary>The client has these.</summary>

@@ -199,7 +199,9 @@ public sealed class BytesOfStreamsTests
                 Assert.InRange(length, 1, 1200);
                 Assert.True(offset + length <= most && offset + length <= outgoing.Sent);
                 var piece = new byte[length];
-                outgoing.CopyTo(offset, piece);
+                var writer = new FrameWriter(piece);
+                outgoing.WriteTo(ref writer, offset, length);
+                Assert.Equal(0, writer.Left);
                 Assert.True(piece.AsSpan().SequenceEqual(text.AsSpan((int)offset, length)));
                 flying.Add((offset, length));
             }
@@ -284,6 +286,29 @@ public sealed class BytesOfStreamsTests
         outgoing.Acknowledge(60, 100);
         Assert.False(outgoing.HasToSend(100));
         Assert.Equal(0, outgoing.Cost);
+    }
+
+    /// <summary>A packet that has told how many bytes follow does not leave without them: in their place is what the memory held before.</summary>
+    [Theory]
+    [InlineData(0, 101)]
+    [InlineData(100, 1)]
+    [InlineData(0, 10)]
+    public void What_is_not_held_makes_no_packet(long offset, int length)
+    {
+        var outgoing = new Outgoing();
+        outgoing.Write(new byte[50]);
+        outgoing.Write(new byte[50]);
+        if (length == 10)
+        {
+            outgoing.Next(50, 100);
+            outgoing.Acknowledge(0, 50); // the first are not held any more
+        }
+
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            var writer = new FrameWriter(new byte[200]);
+            outgoing.WriteTo(ref writer, offset, length);
+        });
     }
 
     /// <summary>What is given up is given back, and nothing more leaves.</summary>

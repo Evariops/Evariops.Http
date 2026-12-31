@@ -375,10 +375,8 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         writer.Byte((byte)(FrameType.Stream | FrameType.StreamHasOffset | FrameType.StreamHasLength | (isLast ? FrameType.StreamEnds : 0)));
         writer.Number(id);
         writer.Number(offset);
-        int lengthAt = writer.Length;
-        writer.Reserve(LengthSize);
-        writer.WriteShortAt(lengthAt, length);
-        _out.CopyTo(offset, writer.Reserve(length));
+        writer.Short(length);
+        _out.WriteTo(ref writer, offset, length);
         sent.Add(QuicLink.Application, new Sent(Told.StreamData, this, offset, offset + length, isLast));
         return true;
     }
