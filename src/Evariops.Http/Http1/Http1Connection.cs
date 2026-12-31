@@ -53,7 +53,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private volatile bool _isGivenUp;          // the read of a handler that is done
     private bool _mayBeCancelled;              // by that, and for nothing: the read that was to end was over already
     private ValueTask<FlushResult>? _lent;     // memory of the application is on its way: nothing is written before that is over...
-    private byte[]? _lentArray;                // ... and it lies in this array of the pool, which goes back there then
+    private Unsent? _lentBody;                 // ... and this gives it back then
+    private ReadOnlyMemory<byte>[] _pieces = [];
 
     /// <summary>The connection, when nothing stands between it and what is read and written here: TLS does.</summary>
     private readonly IRingConnection? _ring = watch.OnRing is { } ring && ReferenceEquals(ring.Output, output) ? ring : null;
@@ -979,10 +980,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         Check(contentType, !body.IsEmpty, _turn.Stage != Stage.Nothing);
         if (Verb != Verb.Head && !MayCopy(body.Length))
         {
-            _fields?.Release();
-            Status = 503; // there is no memory left for it to wait in
-            _turn.KeepsAlive = false; // nor for others that this client would ask for: another takes its place
-            contentType = body = default;
+            RespondNoRoom();
+            return;
         }
 
         Announce(watch);
@@ -1002,42 +1001,64 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _unflushed = true;
     }
 
-    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array = null)
+    /// <summary>There is no memory left for the response to wait in.</summary>
+    private void RespondNoRoom()
     {
-        if (_ring is null || body.Length < WorthLending || Verb == Verb.Head)
-        {
-            RespondByCopy(contentType, body, array);
-            return;
-        }
+        _fields?.Release();
+        Status = 503;
+        _turn.KeepsAlive = false; // nor for others that this client would ask for: another takes its place
+        RespondNow(default, default);
+    }
 
+    internal override int WorthKeeping => _ring is null ? int.MaxValue : WorthLending;
+
+    private protected override void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body)
+    {
         if (!_isShared)
         {
-            Lend(contentType, body, array);
+            RespondPiecesNow(contentType, body);
             return;
         }
 
         lock (_gate!)
-        {
-            if (_beside is null || TookBeside())
-            {
-                Lend(contentType, body, array);
-                return;
-            }
-
-            RespondNow(contentType, body.Span); // its client does not take what came before
-            Unsent.GiveBack(array);
-        }
+            RespondPiecesNow(contentType, body);
     }
 
-    /// <summary>The response goes from where it is, with its head and with what else was written before.</summary>
-    private void Lend(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array)
+    private void RespondPiecesNow(ReadOnlySpan<byte> contentType, Unsent body)
     {
         Check(contentType, hasBody: true, _turn.Stage != Stage.Nothing);
+        bool lends = _ring is not null && body.Length >= WorthLending && Verb != Verb.Head && (_beside is null || TookBeside()); // else its client does not take what came before
+        if (!lends && Verb != Verb.Head && !MayCopy(body.Length))
+        {
+            body.GiveUp();
+            RespondNoRoom();
+            return;
+        }
+
         WriteHead(contentType, body.Length);
         _turn.Stage = Stage.Whole;
         _unflushed = true;
-        _lent = _ring!.WriteLentAsync(body);
-        _lentArray = array;
+        if (lends)
+        {
+            // It goes from where it is, with its head and with what else was written before
+            body.MoveTo(_lentBody ??= new Unsent());
+            _lent = _ring!.WriteLentAsync(_lentBody.ShowAll(ref _pieces));
+            return;
+        }
+
+        foreach (ReadOnlyMemory<byte> piece in Verb == Verb.Head ? default : body.ShowAll(ref _pieces))
+            WriteLarge(piece.Span);
+        body.GiveUp();
+        Array.Clear(_pieces);
+    }
+
+    /// <summary>What was lent is the server's again.</summary>
+    private void TakeBack()
+    {
+        if (_lentBody is not { Length: > 0 })
+            return;
+        _lentBody.GiveUp();
+        Array.Clear(_pieces);
     }
 
     private const int MostHead = 320;
@@ -1300,11 +1321,10 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         long copied = _copied;
         _copied = 0;
         ValueTask<FlushResult> flushing = _lent ?? output.FlushAsync();
-        byte[]? array = _lentArray;
-        (_lent, _lentArray) = (null, null);
+        _lent = null;
         if (!flushing.IsCompletedSuccessfully)
-            return FlushSlowly(flushing, copied, array);
-        Unsent.GiveBack(array);
+            return FlushSlowly(flushing, copied);
+        TakeBack();
         if (_isCounted)
             Uncount();
         return new ValueTask<bool>(!flushing.Result.IsCompleted);
@@ -1318,7 +1338,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied, byte[]? array = null)
+    private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied)
     {
         watch.WaitsForRoom(copied);
         if (!_share.TryHold(OfBody + copied + HeldShare.OfKernel))
@@ -1333,7 +1353,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
         finally
         {
-            Unsent.GiveBack(array); // however it ended, nobody reads it any more
+            TakeBack(); // however it ended, nobody reads it any more
             Uncount();
             watch.Waits(ConnectionWatch.For.Nothing);
         }

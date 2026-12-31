@@ -10,9 +10,9 @@ internal interface IKeepsArrays
 }
 
 /// <summary>
-/// What a stream has written and not sent: arrays of the pool, and memory of others that stays as it is. It leaves from where it lies. An array goes with it, or stays here until all of it was shown.
+/// What was written and not sent: in arrays of the pool, and in memory of others that stays as it is. It leaves from where it lies. An array goes with it, or stays here until all of it was shown.
 /// </summary>
-internal sealed class Unsent
+internal sealed class Unsent : IBufferWriter<byte>
 {
     /// <summary>From so many bytes on, a body stays where it is. Fewer are copied behind what is there: that costs less than one piece more.</summary>
     public const int WorthShowing = 4 * 1024;
@@ -21,14 +21,17 @@ internal sealed class Unsent
 
     private struct Piece
     {
-        public ReadOnlyMemory<byte> Bytes;
+        public ReadOnlyMemory<byte> Bytes; // never none
         public byte[]? Array; // of the pool, that they lie in; or null: they stay as they are
         public bool IsShown;  // some of it is in what leaves, or is to leave
     }
 
     private Piece[] _pieces = [];
     private int _first, _count;
-    private int _end; // of what is written in the last array, or its length: no more is
+
+    // Behind them: the array that is written to, up to there. It becomes a piece once that is over
+    private byte[]? _open;
+    private int _end;
 
     /// <summary>The bytes that wait.</summary>
     public long Length { get; private set; }
@@ -36,8 +39,41 @@ internal sealed class Unsent
     /// <summary>Those of them that are in memory of the server.</summary>
     public long Held { get; private set; }
 
+    /// <summary>Whether they lie in one piece, or there are none.</summary>
+    public bool IsOne => _count + (_end > 0 ? 1 : 0) <= 1;
+
+    /// <summary>All of them, when they lie in one piece.</summary>
+    public ReadOnlySpan<byte> Whole => _count == 0 ? _open.AsSpan(0, _end) : First.Bytes.Span;
+
     private ref Piece First => ref _pieces[_first];
-    private ref Piece Last => ref _pieces[_first + _count - 1];
+
+    // ---- Written --------------------------------------------------------------------------------------------
+
+    /// <summary>For bytes that are written here, behind what is there.</summary>
+    public Span<byte> GetSpan(int size = 0) => Room(size).AsSpan(_end);
+
+    public Memory<byte> GetMemory(int size = 0) => Room(size).AsMemory(_end);
+
+    private byte[] Room(int size) => _open is { } open && open.Length - _end >= Math.Max(size, 1) ? open : Open(size);
+
+    private byte[] Open(int size)
+    {
+        int had = _open?.Length ?? 0;
+        Close();
+        return _open = ArrayPool<byte>.Shared.Rent(Math.Max(size, Math.Clamp(2 * had, LeastArray, MostArray)));
+    }
+
+    /// <summary>Nothing more is written to the array.</summary>
+    private void Close()
+    {
+        if (_open is not { } array)
+            return;
+        if (_end > 0)
+            Add(array.AsMemory(0, _end), array);
+        else
+            ArrayPool<byte>.Shared.Return(array);
+        (_open, _end) = (null, 0);
+    }
 
     private void Add(ReadOnlyMemory<byte> bytes, byte[]? array)
     {
@@ -53,25 +89,8 @@ internal sealed class Unsent
         _pieces[_first + _count++] = new Piece { Bytes = bytes, Array = array };
     }
 
-    /// <summary>For bytes that are written here, behind what is there.</summary>
-    public Span<byte> GetSpan(int size)
-    {
-        byte[]? last = _count > 0 ? Last.Array : null;
-        if (last is null || last.Length - _end < Math.Max(size, 1))
-        {
-            int had = last?.Length ?? 0;
-            last = ArrayPool<byte>.Shared.Rent(Math.Max(size, Math.Clamp(2 * had, LeastArray, MostArray)));
-            Add(default, last);
-            _end = 0;
-        }
-
-        return last.AsSpan(_end);
-    }
-
     public void Advance(int count)
     {
-        ref Piece last = ref Last;
-        last.Bytes = last.Array.AsMemory(_end - last.Bytes.Length, last.Bytes.Length + count); // it begins where what left of it ended
         _end += count;
         Length += count;
         Held += count;
@@ -82,8 +101,7 @@ internal sealed class Unsent
     {
         while (!bytes.IsEmpty)
         {
-            bool isFull = _count == 0 || Last.Array is not { } last || last.Length == _end;
-            Span<byte> room = GetSpan(isFull ? bytes.Length : 1);
+            Span<byte> room = GetSpan(_open is null || _open.Length == _end ? bytes.Length : 1);
             int count = Math.Min(bytes.Length, room.Length);
             bytes[..count].CopyTo(room);
             Advance(count);
@@ -107,8 +125,8 @@ internal sealed class Unsent
             return;
         }
 
+        Close();
         Add(bytes, array);
-        _end = array?.Length ?? 0;
         Length += bytes.Length;
         if (array is not null)
             Held += bytes.Length;
@@ -121,10 +139,14 @@ internal sealed class Unsent
             ArrayPool<byte>.Shared.Return(array);
     }
 
+    // ---- Sent -----------------------------------------------------------------------------------------------
+
     /// <summary>The next to leave, <paramref name="most"/> bytes at most, and whether they are in memory of the server. There is something.</summary>
     public ReadOnlyMemory<byte> Next(int most, out bool isHeld)
     {
-        ref Piece first = ref Begin();
+        if (_count == 0)
+            Close();
+        ref Piece first = ref First;
         isHeld = first.Array is not null;
         return first.Bytes[..Math.Min(most, first.Bytes.Length)];
     }
@@ -132,8 +154,6 @@ internal sealed class Unsent
     /// <summary>So many bytes were copied to what leaves; or are shown there, and leave from here.</summary>
     public void Sent(int count, bool isShown, IKeepsArrays leaving)
     {
-        if (count == 0)
-            return;
         ref Piece first = ref First;
         first.Bytes = first.Bytes[count..];
         first.IsShown |= isShown;
@@ -147,7 +167,9 @@ internal sealed class Unsent
     /// <summary>Takes the next to leave, and the array that it lies in: that is for who takes it to give back. Of what lies in none, <paramref name="most"/> bytes at most. There is something.</summary>
     public ReadOnlyMemory<byte> Take(int most, out byte[]? array)
     {
-        ref Piece first = ref Begin();
+        if (_count == 0)
+            Close();
+        ref Piece first = ref First;
         array = first.Array;
         ReadOnlyMemory<byte> next = array is null ? first.Bytes[..Math.Min(most, first.Bytes.Length)] : first.Bytes;
         Length -= next.Length;
@@ -159,13 +181,45 @@ internal sealed class Unsent
         return next;
     }
 
-    /// <summary>The first piece that has something.</summary>
-    private ref Piece Begin()
+    /// <summary>Gives all of it to another, behind what that has.</summary>
+    public void MoveTo(Unsent other)
     {
-        while (First.Bytes.IsEmpty)
-            Drop(null); // nothing was written there in the end
-        return ref First;
+        Close();
+        other.Close();
+        for (; _count > 0; Remove())
+            other.Add(First.Bytes, First.Array);
+        other.Length += Length;
+        other.Held += Held;
+        Length = Held = 0;
     }
+
+    /// <summary>All the pieces, one behind the other, in an array that is as large as that takes. They are still here.</summary>
+    public ReadOnlySpan<ReadOnlyMemory<byte>> ShowAll(ref ReadOnlyMemory<byte>[] into)
+    {
+        Close();
+        if (into.Length < _count)
+            into = new ReadOnlyMemory<byte>[Math.Max(_count, 8)];
+        for (int i = 0; i < _count; i++)
+            into[i] = _pieces[_first + i].Bytes;
+        return into.AsSpan(0, _count);
+    }
+
+    /// <summary>A copy of all the bytes in one array of the pool, that is for who asks to give back.</summary>
+    public byte[] Join()
+    {
+        Close();
+        byte[] whole = ArrayPool<byte>.Shared.Rent(checked((int)Length));
+        int at = 0;
+        for (int i = _first; i < _first + _count; i++)
+        {
+            _pieces[i].Bytes.Span.CopyTo(whole.AsSpan(at));
+            at += _pieces[i].Bytes.Length;
+        }
+
+        return whole;
+    }
+
+    // ---- Forgotten ------------------------------------------------------------------------------------------
 
     private void Drop(IKeepsArrays? leaving)
     {
@@ -187,18 +241,27 @@ internal sealed class Unsent
         _first = --_count == 0 ? 0 : _first + 1;
     }
 
+    /// <summary>All of it was read, by whoever has it alone: it is empty again. What was small enough keeps its array, for the next.</summary>
+    public void Clear()
+    {
+        if (_count == 0 && _open is { Length: LeastArray })
+            Length = Held = _end = 0;
+        else
+            GiveUp();
+    }
+
     /// <summary>None of it will be sent. Gives how many bytes are held no more: those of an array that something was shown of are, until that has left.</summary>
     public long GiveUp(IKeepsArrays? leaving = null)
     {
-        long given = 0;
-        while (_count > 0)
+        long given = _end;
+        GiveBack(_open);
+        for (; _count > 0; Drop(leaving))
         {
             if (First.Array is not null && !First.IsShown)
                 given += First.Bytes.Length;
-            Drop(leaving);
         }
 
-        Length = Held = 0;
+        (_open, _end, Length, Held) = (null, 0, 0, 0);
         return given;
     }
 }

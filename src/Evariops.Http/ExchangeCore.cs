@@ -523,14 +523,42 @@ internal abstract class ExchangeCore
     /// <summary>
     /// The same, from memory that nobody changes any more: it may be read after this returns. With an array, that it lies in and that is of the pool, that is given away: it goes back there once it has left.
     /// </summary>
-    internal abstract void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array = null);
-
-    /// <summary>The same, that is copied.</summary>
-    private protected void RespondByCopy(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array)
+    internal void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array = null)
     {
-        Respond(contentType, body.Span);
-        Unsent.GiveBack(array);
+        if (body.Length < WorthKeeping || Verb == Verb.Head)
+        {
+            Respond(contentType, body.Span);
+            Unsent.GiveBack(array);
+            return;
+        }
+
+        Unsent pieces = s_bodies.Take();
+        pieces.Show(body, array);
+        RespondPieces(contentType, pieces);
+        s_bodies.Give(pieces);
     }
+
+    /// <summary>What a body is written to that is made here (<see cref="RespondWith(ReadOnlySpan{byte}, Unsent)"/>): whoever takes one gives it back, empty.</summary>
+    internal static readonly Spare<Unsent> s_bodies = new(static () => new Unsent(), most: 4);
+
+    /// <summary>The same, from what was written there: it is taken, with its arrays, and nothing is there any more.</summary>
+    internal void RespondWith(ReadOnlySpan<byte> contentType, Unsent body)
+    {
+        if (body.IsOne && (body.Length < WorthKeeping || Verb == Verb.Head))
+        {
+            Respond(contentType, body.Whole);
+            body.Clear();
+            return;
+        }
+
+        RespondPieces(contentType, body);
+    }
+
+    /// <summary>From how many bytes on a body leaves from where it is. Fewer are copied.</summary>
+    internal abstract int WorthKeeping { get; }
+
+    /// <summary>The whole response, from pieces: they are taken from there.</summary>
+    private protected abstract void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body);
 
     /// <summary>A response without a body.</summary>
     internal void Respond(int status)

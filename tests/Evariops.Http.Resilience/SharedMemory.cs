@@ -344,7 +344,7 @@ public sealed class SharedMemory : IDisposable
         foreach ((_, QuicInMemoryStream stream) in all)
         {
             byte[] answer = await stream.TakeAsync().WaitAsync(TimeSpan.FromMilliseconds(refused < 20 ? 50 : 1), TestContext.Current.CancellationToken).ContinueWith(static t => t.IsCompletedSuccessfully ? t.Result : [], TaskScheduler.Default);
-            if (answer.Length > 0 && Http3Client.StatusOf(Http3Client.Read(answer)[0].Payload) == 503)
+            if (answer.Length > 0 && Http3Client.StatusOf(Http3Client.Read(answer, isAll: false)[0].Payload) == 503)
                 refused++;
         }
 

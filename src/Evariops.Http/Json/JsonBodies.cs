@@ -10,7 +10,7 @@ namespace Evariops.Http.Json;
 /// <summary>Bodies of JSON, by Evariops.Formats.SimdJson: the types that it knows how to read and write have the code for it, and nothing is looked up as they are.</summary>
 internal static class JsonBodies
 {
-    private const int MostKept = 64 * 1024; // what is kept from a response to the next: a larger one is rare, or its buffer is not what counts
+    private const int MostKept = 64 * 1024; // what is kept from one to the next: a larger one is rare, or its buffer is not what counts
 
     // Whoever takes one has it alone until it gives it back: a value may have code of its own, and that could write another response. One that fails is not given back
     private static readonly Spare<SimdJsonSerializer> s_serializers = new(static () => new SimdJsonSerializer(), most: 4);
@@ -20,36 +20,121 @@ internal static class JsonBodies
 
     // ---- Written ----------------------------------------------------------------------------------------------
 
-    public static void Respond<T>(ExchangeCore exchange, T? value) where T : ISimdJsonSerializable<T>
+    public static void Respond<T>(ExchangeCore exchange, T? value) where T : ISimdJsonSerializable<T> => Respond(exchange, ContentType, value);
+
+    public static void Respond(ExchangeCore exchange, in ProblemDetails problem) => Respond(exchange, ProblemDetails.ContentType, problem);
+
+    /// <summary>
+    /// How long the last body of a type was, about. One that the version would copy is written to the memory that a serializer has at hand: that costs the least. Another is written to arrays that leave with it, and so is
+    /// one that a serializer would not keep the memory of.
+    /// </summary>
+    private static class Last<T>
     {
-        SimdJsonSerializer serializer = s_serializers.Take();
-        Respond(exchange, serializer, serializer.Serialize(value));
+        private static int s_least;
+
+        public static bool LeavesFrom(ExchangeCore exchange) => s_least >= Math.Min(exchange.WorthKeeping, MostKept);
+
+        /// <summary>For the next of them. It is seldom another, and then nothing is written.</summary>
+        public static void Was(long length)
+        {
+            int least = length < Unsent.WorthShowing ? 0 : length < MostKept ? Unsent.WorthShowing : MostKept;
+            if (s_least != least)
+                s_least = least;
+        }
     }
 
-    public static void Respond(ExchangeCore exchange, in ProblemDetails problem)
+    private static void Respond<T>(ExchangeCore exchange, ReadOnlySpan<byte> contentType, T? value) where T : ISimdJsonSerializable<T>
     {
-        SimdJsonSerializer serializer = s_serializers.Take();
-        Respond(exchange, serializer, serializer.Serialize(problem), ProblemDetails.ContentType);
+        if (!Last<T>.LeavesFrom(exchange))
+        {
+            SimdJsonSerializer serializer = s_serializers.Take();
+            ReadOnlySpan<byte> json = serializer.Serialize(value);
+            Last<T>.Was(json.Length);
+            Respond(exchange, serializer, json, contentType);
+            return;
+        }
+
+        Unsent body = ExchangeCore.s_bodies.Take();
+        var writer = new SimdJsonWriter(body);
+        T.WriteJson(ref writer, value);
+        writer.Flush();
+        Last<T>.Was(body.Length);
+        Respond(exchange, body, contentType);
     }
 
     public static void Respond<T>(ExchangeCore exchange, ReadOnlySpan<T> values) where T : ISimdJsonSerializable<T>
     {
-        SimdJsonSerializer serializer = s_serializers.Take();
-        Respond(exchange, serializer, serializer.Serialize(values));
+        if (!Last<T[]>.LeavesFrom(exchange))
+        {
+            SimdJsonSerializer serializer = s_serializers.Take();
+            ReadOnlySpan<byte> json = serializer.Serialize(values);
+            Last<T[]>.Was(json.Length);
+            Respond(exchange, serializer, json, ContentType);
+            return;
+        }
+
+        Unsent body = ExchangeCore.s_bodies.Take();
+        var writer = new SimdJsonWriter(body);
+        writer.WriteStartArray();
+        for (int i = 0; i < values.Length; i++)
+            WriteNext(ref writer, values[i], isFirst: i == 0);
+        writer.WriteEndArray();
+        writer.Flush();
+        Last<T[]>.Was(body.Length);
+        Respond(exchange, body, ContentType);
     }
 
     public static void Respond<T>(ExchangeCore exchange, IEnumerable<T>? values) where T : ISimdJsonSerializable<T>
     {
-        SimdJsonSerializer serializer = s_serializers.Take();
-        Respond(exchange, serializer, serializer.Serialize(values));
+        if (values is T[] array)
+        {
+            Respond(exchange, new ReadOnlySpan<T>(array));
+            return;
+        }
+
+        if (values is null || !Last<T[]>.LeavesFrom(exchange))
+        {
+            SimdJsonSerializer serializer = s_serializers.Take();
+            ReadOnlySpan<byte> json = serializer.Serialize(values);
+            Last<T[]>.Was(json.Length);
+            Respond(exchange, serializer, json, ContentType);
+            return;
+        }
+
+        Unsent body = ExchangeCore.s_bodies.Take();
+        var writer = new SimdJsonWriter(body);
+        bool isFirst = true;
+        writer.WriteStartArray();
+        foreach (T value in values)
+        {
+            WriteNext(ref writer, value, isFirst);
+            isFirst = false;
+        }
+
+        writer.WriteEndArray();
+        writer.Flush();
+        Last<T[]>.Was(body.Length);
+        Respond(exchange, body, ContentType);
     }
 
-    private static void Respond(ExchangeCore exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json) => Respond(exchange, serializer, json, ContentType);
+    private static void WriteNext<T>(ref SimdJsonWriter writer, T value, bool isFirst) where T : ISimdJsonSerializable<T>
+    {
+        if (!isFirst)
+            writer.WriteRaw(","u8);
+        T.WriteJson(ref writer, value);
+    }
+
+    /// <summary>What was written leaves from where it is, unless it is compressed. One that failed is not given back: its arrays are the collector's.</summary>
+    private static void Respond(ExchangeCore exchange, Unsent body, ReadOnlySpan<byte> contentType)
+    {
+        ResponseCompression.RespondUnlessTold(exchange, contentType, body);
+        ExchangeCore.s_bodies.Give(body);
+    }
 
     private static void Respond(ExchangeCore exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json, ReadOnlySpan<byte> contentType)
     {
         ResponseCompression.RespondUnlessTold(exchange, contentType, json);
-        if (json.Length <= MostKept)
+        if (json.Length < MostKept)
             s_serializers.Give(serializer);
     }
 

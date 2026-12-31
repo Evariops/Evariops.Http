@@ -522,37 +522,34 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         Leave();
     }
 
-    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array = null)
-    {
-        if (body.Length < Unsent.WorthShowing || Verb == Verb.Head)
-        {
-            RespondByCopy(contentType, body, array);
-            return;
-        }
+    internal override int WorthKeeping => Unsent.WorthShowing;
 
+    private protected override void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body)
+    {
         lock (_hold)
         {
-            if (_turn.IsAborted)
+            if (!_turn.IsAborted)
             {
-                Unsent.GiveBack(array);
-                return;
-            }
+                Check(contentType, hasBody: true, _turn.HasStarted);
+                if (Verb == Verb.Head)
+                {
+                    WriteHead(contentType, body.Length, hasBody: false);
+                }
+                else if (TryKeep(body.Held))
+                {
+                    WriteHead(contentType, body.Length, hasBody: true);
+                    body.MoveTo(_out);
+                }
+                else
+                {
+                    Refuse();
+                }
 
-            Check(contentType, hasBody: true, _turn.HasStarted);
-            if (array is null || TryKeep(body.Length))
-            {
-                WriteHead(contentType, body.Length, hasBody: true);
-                _out.Show(body, array);
+                _turn.HasEnded = true;
             }
-            else
-            {
-                Unsent.GiveBack(array);
-                Refuse();
-            }
-
-            _turn.HasEnded = true;
         }
 
+        body.GiveUp();
         Leave();
     }
 

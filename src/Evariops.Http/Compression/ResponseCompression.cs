@@ -32,6 +32,27 @@ internal static class ResponseCompression
             Respond(exchange, contentType, body);
     }
 
+    /// <summary>The same for a body that was made here, in pieces: they are taken from there.</summary>
+    public static void RespondUnlessTold(ExchangeCore exchange, ReadOnlySpan<byte> contentType, Unsent body)
+    {
+        if (body.Length < Least || !exchange.MayBeCompressed || Wanted(exchange) == Coding.None)
+        {
+            exchange.RespondWith(contentType, body);
+            return;
+        }
+
+        byte[]? whole = null;
+        if (!body.IsOne)
+            whole = body.Join(); // a compressor takes one piece, and takes a hundred times longer than this
+        if (TryRespond(exchange, contentType, whole is null ? body.Whole : whole.AsSpan(0, (int)body.Length)))
+            body.Clear();
+        else
+            exchange.RespondWith(contentType, body);
+        Unsent.GiveBack(whole);
+    }
+
+    private static Coding Wanted(ExchangeCore exchange) => exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) ? Choose(accepted) : Coding.None;
+
     /// <summary>The same for a body that lies in an array of the pool, which is given away.</summary>
     public static void RespondUnlessTold(ExchangeCore exchange, ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[] array)
     {
@@ -50,7 +71,7 @@ internal static class ResponseCompression
     /// <summary>False when the body goes as it is, and has not gone: its client takes no other, or there is nothing to gain.</summary>
     private static bool TryRespond(ExchangeCore exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
-        Coding coding = body.Length >= Least && exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) ? Choose(accepted) : Coding.None;
+        Coding coding = body.Length >= Least ? Wanted(exchange) : Coding.None;
         if (coding == Coding.None)
             return false;
 

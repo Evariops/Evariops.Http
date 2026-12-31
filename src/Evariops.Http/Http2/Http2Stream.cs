@@ -340,41 +340,40 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         }
     }
 
-    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body, byte[]? array = null)
-    {
-        if (body.Length < Unsent.WorthShowing || Verb == Verb.Head)
-        {
-            RespondByCopy(contentType, body, array);
-            return;
-        }
+    internal override int WorthKeeping => Unsent.WorthShowing;
 
+    private protected override void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body)
+    {
+        int length = checked((int)body.Length);
         bool taken = connection.Enter();
         try
         {
             if (IsAborted)
+                return;
+            Check(contentType, hasBody: true, _turn.HasStarted);
+            if (Verb == Verb.Head)
             {
-                Unsent.GiveBack(array);
+                WriteHead(contentType, length, isLast: true);
                 return;
             }
 
-            Check(contentType, hasBody: true, _turn.HasStarted);
-            if (array is not null && !connection.TryHold(body.Length))
+            if (!connection.TryHold(body.Held))
             {
-                Unsent.GiveBack(array);
                 Refuse();
                 return;
             }
 
-            WriteHead(contentType, body.Length, isLast: false);
+            WriteHead(contentType, length, isLast: false);
             _turn.HasEnded = true;
-            _rest.Show(body, array);
-            if (connection.MayWriteWhole(this, body.Length))
-                SendNext(body.Length);
-            else
-                connection.Queue(this);
+            bool isWhole = connection.MayWriteWhole(this, length);
+            body.MoveTo(_rest);
+            while (isWhole && Waiting > 0)
+                SendNext(length);
+            connection.Queue(this);
         }
         finally
         {
+            body.GiveUp();
             connection.Exit(taken);
         }
     }

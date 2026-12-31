@@ -1,9 +1,11 @@
 using System.Buffers;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
 using Evariops.Formats.SimdJson;
 using Evariops.Http.Json;
+using Evariops.Http.Tests.Http2;
 
 namespace Evariops.Http.Tests;
 
@@ -218,6 +220,58 @@ public sealed class JsonTests
         string answer = await EngineConnection.AnswerAsync(router, "POST / HTTP/1.1\r\nHost: a\r\nContent-Type: text/plain\r\nContent-Length: 1\r\n\r\na");
         Assert.StartsWith("HTTP/1.1 415 ", answer);
         Assert.Contains("\r\naccept: application/json\r\n", answer, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// However long it is, and however long the one before was: a small one is written to memory that is at hand and copied from there, and a large one to memory that leaves with it, whichever version sends it.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task One_of_any_length_comes_whole(bool isHttp2)
+    {
+        Router router = new Router()
+            .MapGet("/one", static x => x.Response.Json(new User(1, new string('é', LengthOf(x)))))
+            .MapGet("/array", static x => x.Response.Json<Spot>([.. Enumerable.Range(0, LengthOf(x)).Select(static i => new Spot(i, -i))]))
+            .MapGet("/several", static x => x.Response.Json(Enumerable.Range(0, LengthOf(x)).Select(static i => new Spot(i, -i))))
+            .MapGet("/list", static x => x.Response.Json(Enumerable.Range(0, LengthOf(x)).Select(static i => new Spot(i, -i)).ToList()));
+        foreach (int length in (int[])[1, 5_000, 1, 300, 60_000, 60_000, 2, 3_000, 3_000, 0, 60_000])
+        {
+            string spots = "[" + string.Join(',', Enumerable.Range(0, length).Select(static i => $$"""{"X":{{i}},"Y":{{-i}}}""")) + "]";
+            Assert.Equal($$"""{"id":1,"name":"{{new string('é', length)}}","friend":null}""", await GetAsync("/one", length));
+            foreach (string path in (string[])["/array", "/several", "/list"])
+                Assert.Equal(spots, await GetAsync(path, length));
+        }
+
+        static int LengthOf(Exchange exchange) => exchange.Request.TryGetHeader("x-length"u8, out ReadOnlySpan<byte> told) ? int.Parse(told, CultureInfo.InvariantCulture) : 0;
+
+        async Task<string> GetAsync(string path, int length)
+        {
+            string told = length.ToString(CultureInfo.InvariantCulture);
+            var connection = new EngineConnection(router, isHttp2);
+            var all = new List<byte>();
+            void TakeAll()
+            {
+                for (byte[] more = connection.TakeAnswer(); more.Length > 0; more = connection.TakeAnswer()) // the server goes on in here
+                    all.AddRange(more);
+            }
+
+            if (!isHttp2)
+            {
+                await connection.SendAsync($"GET {path} HTTP/1.1\r\nHost: a\r\nX-Length: {told}\r\n\r\n");
+                TakeAll();
+                return Encoding.UTF8.GetString([.. all[(CollectionsMarshal.AsSpan(all).IndexOf("\r\n\r\n"u8) + 4)..]]);
+            }
+
+            await connection.SendAsync(FrameClient.Preface);
+            await connection.SendAsync(FrameClient.Frame(FrameClient.WindowUpdate, 0, 0, [0x3F, 0, 0, 0]));
+            await connection.SendAsync(FrameClient.Frame(FrameClient.Headers, FrameClient.EndStream | FrameClient.EndHeaders, 1, [0x82, 0x86, .. FrameClient.Literal(":path", path), .. FrameClient.Literal(":authority", "a"), .. FrameClient.Literal("x-length", told)]));
+            TakeAll();
+            if (length > 1000) // else the stream is over
+                await connection.SendAsync(FrameClient.Frame(FrameClient.WindowUpdate, 0, 1, [0x3F, 0, 0, 0]));
+            TakeAll();
+            return Encoding.UTF8.GetString([.. FrameClient.Read([.. all]).Where(static f => f.Type == FrameClient.Data).SelectMany(static f => f.Payload)]);
+        }
     }
 
     /// <summary>A value has code of its own, that may write another response while it is written: neither has a piece of the other.</summary>
