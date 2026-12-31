@@ -59,11 +59,16 @@ public sealed class UdpSocketTests
             await client.SendToAsync(new byte[1], address, Cancelled);
         }
 
-        // The kernel says what waits in each: "0: 0100007F:1F90 00000000:0000 07 sending:waiting ...", and which one it is, for it may say so twice when others come and go
+        // The kernel says what waits in each: "0: 0100007F:1F90 00000000:0000 07 sending:waiting ...", and which one it is. It says so while others come and go, and tells one twice then, or leaves one out
         string here = $":{address.Port.ToString("X4", CultureInfo.InvariantCulture)} ";
-        long[] waiting = [.. File.ReadLines("/proc/net/udp").Where(line => line.Contains(here, StringComparison.Ordinal))
-            .Select(static line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries)).DistinctBy(static line => line[9])
-            .Select(static line => long.Parse(line[4].Split(':')[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture))];
+        var each = new Dictionary<string, long>();
+        for (int tries = 0; tries < 100 && each.Count < 4; tries++)
+        {
+            foreach (string[] line in File.ReadLines("/proc/net/udp").Where(line => line.Contains(here, StringComparison.Ordinal)).Select(static line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries)))
+                each[line[9]] = long.Parse(line[4].Split(':')[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        }
+
+        long[] waiting = [.. each.Values];
         Assert.Equal(4, waiting.Length);
         Assert.All(waiting, w => Assert.InRange(w, 1, waiting.Sum() * 6 / 10));
         foreach (UdpSocket socket in sockets)
