@@ -51,6 +51,18 @@ public sealed class TlsCertificate
         _identity = Read(profile ?? TlsProfile.Strict);
     }
 
+    /// <summary>
+    /// A certificate for <c>localhost</c>, <c>127.0.0.1</c> and <c>::1</c>, to try an application with TLS on the machine where it is written. It signs itself, and is made the first time: it stays the same afterwards, for a
+    /// year, so that a browser or curl that is told to trust it is told once. Its profile is <see cref="TlsProfile.Web"/>.
+    /// </summary>
+    /// <remarks>No other machine takes it for anything, and its key is a file that this account alone may read: it is not for an application that others use.</remarks>
+    /// <param name="directory">
+    /// Where to keep it, as <c>localhost.crt</c> and <c>localhost.key</c>. By default, a directory of this account: <c>~/.local/share/Evariops.Http</c> on Linux, <c>%LocalAppData%\Evariops.Http</c> on Windows.
+    /// </param>
+    /// <exception cref="IOException">It cannot be kept there.</exception>
+    /// <exception cref="UnauthorizedAccessException">The same.</exception>
+    public static TlsCertificate ForDevelopment(string? directory = null) => DevelopmentCertificate.In(Path.GetFullPath(directory ?? DevelopmentCertificate.DefaultDirectory), TimeProvider.System);
+
     /// <summary>What clients are to have.</summary>
     public TlsProfile Profile => _identity.Profile;
 

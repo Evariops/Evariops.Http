@@ -32,6 +32,9 @@ server slower than it was is not taken.
 | Compression of responses, Brotli and gzip, as the client would rather have it | there, for whole responses: JSON and pages by themselves, other bytes when the handler says so. Not for those written piece by piece |
 | Saying all this in few lines, in the manner of ASP.NET Core's minimal APIs: `MapGet`, `MapFiles`, `Text`, URLs to listen to, and lambdas that take what they need and return their response | there, by code that is generated as the application is built |
 | Responses of another status, and errors that say what is wrong, in JSON (RFC 9457): `Reply`, `Exchange.Problem` | there. The server explains what a client can put right, as a parameter or a body; a 404, a 405 or a 500 of its own is a status alone |
+| Headers and cookies as parameters of a handler (`FromHeader`, `FromCookie`), pages and single files as its response (`Reply.Html`, `Reply.File`) | there |
+| A request that cannot reach another: what a handler was given is of its request alone (`Exchange`) | there, over each version. The bytes that `ReadAsync` lends are not watched over |
+| Trying an application: a certificate for the machine where it is written (`TlsCertificate.ForDevelopment`), and a client without a network for its tests (`HttpServer.CreateClient`) | there |
 | JSON, both ways, by Evariops.Formats.SimdJson | there, for whole bodies: neither a response that is written as its values come, nor lines of JSON |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |
 | Clients behind proxies: who they are and whether they asked over TLS, by `X-Forwarded-For` and `X-Forwarded-Proto`, or by the PROXY protocol, versions 1 and 2 | there, from the proxies that the server is told to trust. Tried with HAProxy 3.4 and nginx 1.31. `Forwarded` (RFC 7239) is left out by choice: most proxies know nothing of it, and it would come as a client wrote it |

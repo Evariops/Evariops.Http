@@ -473,6 +473,20 @@ var options = new HttpServerOptions { Cryptography = AwsLcCryptography.Instance 
 
 Clients see no difference. [Its guide](../Evariops.Http.AwsLc/README.md) has what it brings, and what it takes on: the system does not renew it, as it does its OpenSSL.
 
+### On your own machine
+
+```csharp
+app.Listen("https://localhost:8443", TlsCertificate.ForDevelopment());
+```
+
+It is a certificate for `localhost` that signs itself, of the web profile. It is made the first time, and stays the same for a year: tell your browser to trust it, or curl, once.
+
+```sh
+curl --cacert ~/.local/share/Evariops.Http/localhost.crt https://localhost:8443/
+```
+
+On Windows it is in `%LocalAppData%\Evariops.Http`. No other machine takes it for anything: it is not for an application that others use.
+
 ## HTTP/3
 
 It is of a library beside this one, `Evariops.Http.Quic`, which has QUIC in C#:
@@ -483,6 +497,20 @@ app.UseHttp3(); // the same port, of UDP
 ```
 
 Browsers come to it once a response over TLS has told them where it is: the first of each connection does (`alt-svc`).
+
+## Testing
+
+```csharp
+await using HttpServer app = MyApplication.Build(); // with its routes. It need not listen, nor start
+using HttpClient client = app.CreateClient();
+
+Assert.Equal("User 42", await client.GetStringAsync("/users/42"));
+```
+
+The client is .NET's own, and asks through all of HTTP, by memory: there is neither a port nor a network. It keeps cookies, each client its own, and follows no redirection, so that a test sees where one leads. WebSockets go by
+it too: `ClientWebSocket.ConnectAsync(new Uri("ws://localhost/ws"), client, ...)`. The limits and the log are those of the server; its limits of time are not looked at.
+
+A handler may also be called alone: what it returns is a value, or a `Reply` that is equal to another that says the same.
 
 ## Stopping
 

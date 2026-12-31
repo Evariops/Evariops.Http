@@ -587,6 +587,19 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         _journal.Stopped();
     }
 
+    // ---- Without a network ------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A client of this server that is in the same process, for the tests of an application: it asks the routes as a client from elsewhere would, through all of HTTP, and there is neither a port nor a network. The server
+    /// need not have started. Its address is <c>http://localhost</c>, so that a path is enough: <c>await client.GetStringAsync("/users/1")</c>.
+    /// </summary>
+    /// <remarks>
+    /// It keeps cookies, those that are <see cref="CookieOptions.Secure"/> too, as a browser does of <c>localhost</c>; and it follows no redirection, for a test to see where one leads. It speaks HTTP/1.1, or HTTP/2 when a request asks
+    /// for that version and no other. A slow request has all the time that it wants: the limits of time are not looked at. No route is to be added once it has asked for something.
+    /// </remarks>
+    /// <returns>The client, whose connections end when it is disposed.</returns>
+    public HttpClient CreateClient() => new(new MemoryClient(_router, _options)) { BaseAddress = new Uri("http://localhost") };
+
     /// <summary>Listens to a URL, and runs as <see cref="RunAsync()"/> does.</summary>
     /// <param name="url">Where to listen, in clear, as <see cref="Listen(string, TlsCertificate[])"/> takes it: <c>http://localhost:8080</c>.</param>
     /// <exception cref="ArgumentException">The URL does not say where to listen, or is not in clear.</exception>

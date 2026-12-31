@@ -87,6 +87,16 @@ app.MapPost("/users", (User user) => users.TryAdd(user.Id, user)
 app.MapGet("/people", () => Reply.Redirect("/users"));
 ```
 
+**Pages, files, headers and cookies.** All in the lambda, still without a surprise at run time:
+
+```csharp
+app.MapGet("/", () => Reply.Html("<h1>Hello</h1>"));
+app.MapGet("/invoice", () => Reply.File("/srv/invoice.pdf", downloadName: "Invoice.pdf"));
+app.MapGet("/me", ([FromCookie] string? session, [FromHeader("accept-language")] string? language) => ...);
+```
+
+JSON and pages are compressed for the clients that ask for it. Cookies are closed by default: HTTPS only, hidden from scripts, and not sent along from other sites.
+
 **Files.** One line for a whole folder: browsers don't download again what hasn't changed, and downloads and videos can pick up from anywhere. And `{*path}` when you want everything that is left of a path for yourself. You can add routes in any order, the most precise one wins:
 
 ```csharp
@@ -99,18 +109,19 @@ app.MapGet("/wiki/{*path}", (string path) => $"You are looking for {path}");
 ```csharp
 using Evariops.Http.Tls;
 
-app.Listen("https://*:8443", new TlsCertificate("web.crt", "web.key", TlsProfile.Web)); // HTTP/1.1 and HTTP/2, over TCP
-app.UseHttp3();                                                                          // and HTTP/3 beside them, over UDP
+app.Listen("https://localhost:8443", TlsCertificate.ForDevelopment()); // HTTP/1.1 and HTTP/2, over TCP
+app.UseHttp3();                                                          // and HTTP/3 beside them, over UDP
 
 await app.RunAsync();
 ```
 
-To try it at home with curl, this makes a certificate that the server accepts:
+That certificate is made for your machine the first time, and kept, so you only tell your browser or curl to trust it once:
 
 ```sh
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -noenc -days 30 \
-    -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout web.key -out web.crt
+curl --cacert ~/.local/share/Evariops.Http/localhost.crt https://localhost:8443/
 ```
+
+For real, give it yours: `app.Listen("https://*", new TlsCertificate("web.crt", "web.key", TlsProfile.Web))`.
 
 Browsers start with HTTP/2, and only move to HTTP/3 once a response tells them where it is. `UseHttp3` takes care of that too.
 
@@ -130,6 +141,8 @@ Your clients won't notice. You take on one duty, though: your distribution won't
 ```csharp
 var app = new HttpServer(new HttpServerOptions { LogsRequests = true });
 ```
+
+**Tests.** `app.CreateClient()` gives you an `HttpClient` that talks to your app in memory: no port, no network, and the real HTTP code all the way through.
 
 **And also** gRPC-ready trailers, WebSocket compression, OpenTelemetry-style metrics and traces, limits against slow or greedy clients, and a shutdown that lets
 running requests finish.

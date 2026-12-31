@@ -112,6 +112,7 @@ Evariops.Http.HttpResponse.WriteAsync(string! text) -> System.Threading.Tasks.Va
 Evariops.Http.HttpServer
 Evariops.Http.HttpServer.Addresses.get -> System.Collections.Generic.IReadOnlyList<System.Net.IPEndPoint!>!
 Evariops.Http.HttpServer.ConnectionCount.get -> int
+Evariops.Http.HttpServer.CreateClient() -> System.Net.Http.HttpClient!
 Evariops.Http.HttpServer.DisposeAsync() -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpServer.HttpServer() -> void
 Evariops.Http.HttpServer.HttpServer(Evariops.Http.HttpServerOptions! options) -> void
@@ -281,6 +282,7 @@ static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, System.Deleg
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange>! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Delegate! handler) -> T
+static Evariops.Http.Tls.TlsCertificate.ForDevelopment(string? directory = null) -> Evariops.Http.Tls.TlsCertificate!
 static Evariops.Http.Tls.TlsCryptography.DotNet.get -> Evariops.Http.Tls.TlsCryptography!
 static Evariops.Http.Tls.TlsProfile.Compatible.get -> Evariops.Http.Tls.TlsProfile!
 static Evariops.Http.Tls.TlsProfile.Strict.get -> Evariops.Http.Tls.TlsProfile!
