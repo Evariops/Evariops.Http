@@ -32,38 +32,44 @@ internal sealed class SlowTaker : PipeWriter, ITakesPieces
         return SendAsync(new ReadOnlySpan<ReadOnlyMemory<byte>>(in all));
     }
 
-    /// <summary>Reads what it has, and is done with it: the connection goes on in here.</summary>
-    public void Take()
+    /// <summary>Reads what it has, and is done with it: the connection goes on in here. Gives that, and what was written before.</summary>
+    public byte[] Take()
     {
         foreach (ReadOnlyMemory<byte> piece in Held)
             _taken.Write(piece.Span);
-        (TaskCompletionSource<FlushResult>? over, _over, Held) = (_over, null, []);
-        over?.SetResult(default);
-    }
-
-    /// <summary>The same until there is nothing more. Gives all that was taken since the last time.</summary>
-    public byte[] TakeAll()
-    {
-        while (IsHeld)
-            Take();
-        return Taken();
-    }
-
-    /// <summary>What it took since the last time.</summary>
-    public byte[] Taken()
-    {
         byte[] all = _taken.WrittenSpan.ToArray();
         _taken.Clear();
+        (TaskCompletionSource<FlushResult>? over, _over, Held) = (_over, null, []);
+        over?.SetResult(default);
         return all;
     }
 
-    public override Memory<byte> GetMemory(int sizeHint = 0) => throw new NotSupportedException();
+    /// <summary>The same until there is nothing more.</summary>
+    public byte[] TakeAll()
+    {
+        var all = new List<byte>();
+        do
+            all.AddRange(Take());
+        while (IsHeld);
+        return [.. all];
+    }
 
-    public override Span<byte> GetSpan(int sizeHint = 0) => throw new NotSupportedException();
+    // What is written before the pieces leaves with them, and by itself at once
+    public override Memory<byte> GetMemory(int sizeHint = 0) => _taken.GetMemory(sizeHint);
 
-    public override void Advance(int bytes) => throw new NotSupportedException();
+    public override Span<byte> GetSpan(int sizeHint = 0) => _taken.GetSpan(sizeHint);
 
-    public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public override void Advance(int bytes)
+    {
+        Assert.Null(_over);
+        _taken.Advance(bytes);
+    }
+
+    public override bool CanGetUnflushedBytes => true;
+
+    public override long UnflushedBytes => 0;
+
+    public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) => default;
 
     public override void CancelPendingFlush()
     {

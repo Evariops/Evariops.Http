@@ -132,8 +132,7 @@ public sealed class LentBodyTests
         while (taker.IsHeld)
         {
             Scribble();
-            taker.Take();
-            all.AddRange(taker.Taken());
+            all.AddRange(taker.Take());
         }
 
         byte[] body = BodyOf([.. all], 1);
@@ -153,10 +152,10 @@ public sealed class LentBodyTests
         await connection.SendAsync(Get(3, "/b"));
         await connection.SendAsync(Frame(RstStream, 0, 3, [0, 0, 0, 8]));
         Scribble();
-        taker.Take();
+        byte[] first = taker.Take();
         Assert.True(taker.IsHeld);
         Scribble();
-        byte[] all = taker.TakeAll();
+        byte[] all = [.. first, .. taker.TakeAll()];
         Assert.Equal(20_000, BodyOf(all, 1).Length);
         Assert.Equal(30_000, BodyOf(all, 3).Length);
         Assert.All(BodyOf(all, 3), static b => Assert.Equal((byte)'b', b));

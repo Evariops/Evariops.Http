@@ -28,7 +28,6 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 {
     private const int MostUnflushed = 32 * 1024;
     private const int LeastDropped = 256 * 1024; // of a body that nobody has read, however little a handler may read: another connection would cost more
-    private const int WorthLending = 128 * 1024; // to the ring, for it to send: below, a copy costs less than to wait for the kernel to have done with it
     private const int WorthFilling = 64 * 1024;  // of a body, by the kernel: the same
     private const int Ahead = 8;                 // times what has come of a body: the memory that its client gets for the rest of it
 
@@ -57,6 +56,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private ReadOnlyMemory<byte>[] _pieces = [];
 
     /// <summary>The connection, when nothing stands between it and what is read and written here: TLS does.</summary>
+    private readonly ITakesPieces? _taker = output is IWritesWhole ? null : watch.PiecesTo(output); // of large bodies, from where they are
     private readonly IRingConnection? _ring = watch.OnRing is { } ring && ReferenceEquals(ring.Output, output) ? ring : null;
 
     // What was answered before a handler that waits leaves meanwhile. That handler may go on elsewhere at that very moment, and begin its response
@@ -1010,7 +1010,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         RespondNow(default, default);
     }
 
-    internal override int WorthKeeping => _ring is null ? int.MaxValue : WorthLending;
+    internal override int WorthKeeping => _taker?.Worth ?? int.MaxValue;
 
     private protected override void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body)
     {
@@ -1027,7 +1027,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private void RespondPiecesNow(ReadOnlySpan<byte> contentType, Unsent body)
     {
         Check(contentType, hasBody: true, _turn.Stage != Stage.Nothing);
-        bool lends = _ring is not null && body.Length >= WorthLending && Verb != Verb.Head && (_beside is null || TookBeside()); // else its client does not take what came before
+        bool lends = body.Length >= WorthKeeping && Verb != Verb.Head && (_beside is null || TookBeside()); // else its client does not take what came before
         if (!lends && Verb != Verb.Head && !MayCopy(body.Length))
         {
             body.GiveUp();
@@ -1042,7 +1042,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         {
             // It goes from where it is, with its head and with what else was written before
             body.MoveTo(_lentBody ??= new Unsent());
-            _lent = _ring!.WriteLentAsync(_lentBody.ShowAll(ref _pieces));
+            _lent = _taker!.SendAsync(_lentBody.ShowAll(ref _pieces));
             return;
         }
 

@@ -23,6 +23,7 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
 
     private readonly Socket _socket;
     private readonly Pipe _received, _sent = new(s_sent);
+    private readonly SocketWriter _writes;
     private Task _receiving = Task.CompletedTask, _sending = Task.CompletedTask;
 
     // Who may write what comes: whoever receives it, but for the time that it waits for the client and has no memory in its hands
@@ -37,6 +38,7 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
     {
         _socket = socket;
         _received = received;
+        _writes = new SocketWriter(_sent.Writer);
         try
         {
             Peer = (IPEndPoint?)socket.RemoteEndPoint;
@@ -80,7 +82,7 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
 
     PipeReader IDuplexPipe.Input => _received.Reader;
 
-    PipeWriter IDuplexPipe.Output => _sent.Writer;
+    PipeWriter IDuplexPipe.Output => _writes;
 
     /// <summary>Receives and sends from here on. Called before the engine reads: what these two begin is known to them then.</summary>
     protected override void Begin()
@@ -141,20 +143,10 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
     private async Task SendAsync()
     {
         PipeReader reader = _sent.Reader;
-        using var operation = new SocketOperation();
         try
         {
-            while (true)
-            {
-                ReadResult read = await reader.ReadAsync().ConfigureAwait(false);
-                if (!read.Buffer.IsEmpty && await operation.SendAsync(_socket, read.Buffer).ConfigureAwait(false) != SocketError.Success)
-                    return;
-                reader.AdvanceTo(read.Buffer.End);
-                if (!read.IsCompleted)
-                    continue;
+            if (await _writes.SendAsync(_socket, reader).ConfigureAwait(false))
                 _socket.Shutdown(SocketShutdown.Send);
-                return;
-            }
         }
         catch (Exception e) when (e is SocketException or ObjectDisposedException)
         {

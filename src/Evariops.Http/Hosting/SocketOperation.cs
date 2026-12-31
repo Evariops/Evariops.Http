@@ -28,11 +28,11 @@ internal sealed class SocketOperation : SocketAsyncEventArgs, IValueTaskSource<S
         return socket.ReceiveAsync(this) ? new ValueTask<SocketError>(this, _core.Version) : new ValueTask<SocketError>(SocketError);
     }
 
-    /// <summary>Sends all of these bytes, in one call to the kernel whatever the pieces they lie in.</summary>
-    public ValueTask<SocketError> SendAsync(Socket socket, in ReadOnlySequence<byte> bytes)
+    /// <summary>Sends all of these bytes, and others <paramref name="behind"/> them, in one call to the kernel whatever the pieces they lie in.</summary>
+    public ValueTask<SocketError> SendAsync(Socket socket, in ReadOnlySequence<byte> bytes, List<ArraySegment<byte>>? behind = null)
     {
         _core.Reset();
-        if (bytes.IsSingleSegment)
+        if (bytes.IsSingleSegment && behind is null)
         {
             SetBuffer(MemoryMarshal.AsMemory(bytes.First));
         }
@@ -47,6 +47,8 @@ internal sealed class SocketOperation : SocketAsyncEventArgs, IValueTaskSource<S
                 pieces.Add(array);
             }
 
+            if (behind is not null)
+                pieces.AddRange(behind);
             BufferList = pieces;
         }
 
