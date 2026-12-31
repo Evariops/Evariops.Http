@@ -16,6 +16,7 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
         {
             await File.WriteAllTextAsync(Path.Combine(Root, "report.pdf"), "0123456789");
             await File.WriteAllTextAsync(Path.Combine(Root, "gone.html"), "<p>gone</p>");
+            await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(Root, "below")).FullName, "one.txt"), "one");
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             while (HttpDate.Now <= now)
                 await Task.Delay(20);
@@ -28,41 +29,43 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
         }
     }
 
-    private readonly string _directory;
+    private readonly DirectoryInfo _files;
     private readonly Router _router;
 
     public SentFileTests(Written files)
     {
-        _directory = files.Root;
+        _files = new DirectoryInfo(files.Root);
         _router = new Router()
-            .MapGet("/reply", () => Reply.File(Of("report.pdf")))
-            .MapGet("/exchange", exchange => exchange.SendFileAsync(Of("report.pdf")))
-            .MapPost("/posted", () => Reply.File(Of("report.pdf")))
-            .MapGet("/named", (string name) => Reply.File(Of("report.pdf"), "application/x-mine", name, cacheControl: null))
-            .MapGet("/none", () => Reply.File(Of("none.pdf"), downloadName: "a.pdf"))
-            .MapGet("/directory", () => Reply.File(_directory))
+            .MapGet("/reply", () => Reply.File(_files, "report.pdf"))
+            .MapGet("/exchange", exchange => exchange.SendFileAsync(_files, "report.pdf"))
+            .MapPost("/posted", () => Reply.File(_files, "report.pdf"))
+            .MapGet("/named", (string name) => Reply.File(_files, "report.pdf", "application/x-mine", name, cacheControl: null))
+            .MapGet("/none", () => Reply.File(_files, "none.pdf", downloadName: "a.pdf"))
+            .MapGet("/directory", () => Reply.File(_files, "below"))
+            .MapGet("/below/{*name}", (string name) => Reply.File(_files, name))
+            .MapGet("/asked", (string name) => Reply.File(new DirectoryInfo(Of("below")), name))
             .MapGet("/gone", async exchange =>
             {
                 exchange.Response.Status = 410;
-                await exchange.SendFileAsync(Of("gone.html"));
+                await exchange.SendFileAsync(_files, "gone.html");
             })
             .MapGet("/either/{id}", Reply<Spot> (int id) => id switch
             {
                 1 => new Spot(1, 2),
-                2 => Reply.File(Of("report.pdf")),
+                2 => Reply.File(_files, "report.pdf"),
                 _ => Reply.Html("<p>none</p>", 404),
             })
             .MapGet("/later/{id}", async Task<Reply<Spot>> (int id) =>
             {
                 await Task.Yield();
-                return id == 1 ? new Spot(1, 2) : Reply.File(Of("report.pdf"));
+                return id == 1 ? new Spot(1, 2) : Reply.File(_files, "report.pdf");
             })
-            .MapPost("/of/a/body", (Spot spot) => spot.X == 1 ? Reply.File(Of("report.pdf")) : Reply.Html("<p>é</p>"))
+            .MapPost("/of/a/body", (Spot spot) => spot.X == 1 ? Reply.File(_files, "report.pdf") : Reply.Html("<p>é</p>"))
             .MapGet("/page", static exchange => exchange.Html("<p>é</p>"))
             .MapGet("/page/bytes", static exchange => exchange.Html("<p>b</p>"u8));
     }
 
-    private string Of(string name) => Path.Combine(_directory, name);
+    private string Of(string name) => Path.Combine(_files.FullName, name);
 
     private async Task<string> AskAsync(string path, string fields = "", string verb = "GET", string body = "") =>
         Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(await EngineConnection.AnswerAsync(_router, $"{verb} {path} HTTP/1.1\r\nHost: a\r\n{fields}Content-Length: {body.Length}\r\n\r\n{body}")));
@@ -128,6 +131,32 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
         Assert.EndsWith("\r\n\r\n", answer);
     }
 
+    /// <summary>The name may be a client's: whatever it is, what is sent is in that directory, or below it.</summary>
+    [Theory]
+    [InlineData("/below/report.pdf", "0123456789")]
+    [InlineData("/below/below/one.txt", "one")]
+    [InlineData("/below/below%2Fone.txt", "one")]
+    [InlineData("/asked?name=one.txt", "one")]
+    [InlineData("/asked?name=../report.pdf", null)]
+    [InlineData("/asked?name=./one.txt", null)]
+    [InlineData("/asked?name=..", null)]
+    [InlineData("/asked?name=", null)]
+    [InlineData("/asked?name=/etc/passwd", null)]
+    [InlineData("/asked?name=//etc/passwd", null)]
+    [InlineData("/asked?name=a/../../report.pdf", null)]
+    [InlineData("/asked?name=..%5Creport.pdf", null)]
+    [InlineData("/asked?name=one.txt%00.pdf", null)]
+    [InlineData("/asked?name=%EF%BF%BD", null)]
+    [InlineData("/below/..%2F..%2Fetc%2Fpasswd", null)]
+    public async Task Nothing_outside_of_its_directory_is_sent(string path, string? sent)
+    {
+        string answer = await AskAsync(path);
+        Assert.StartsWith(sent is null ? "HTTP/1.1 404 " : "HTTP/1.1 200 ", answer);
+        Assert.EndsWith("\r\n\r\n" + sent, answer);
+        Assert.StartsWith("HTTP/1.1 404 ", await AskAsync("/asked?name=" + Uri.EscapeDataString(Of("below/one.txt")))); // not by its whole path either
+        Assert.StartsWith("HTTP/1.1 404 ", await AskAsync("/asked?name=" + new string('a', 600)));
+    }
+
     /// <summary>What a client asks of a file it asks of the one that it has: the page of an error is another.</summary>
     [Fact]
     public async Task The_page_of_an_error_is_sent_whole()
@@ -162,8 +191,9 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
     [Fact]
     public void Two_that_say_the_same_are_equal()
     {
-        Assert.Equal(Reply.File("a", downloadName: "b"), Reply.File("a", downloadName: "b"));
-        Assert.NotEqual(Reply.File("a"), Reply.File("a", downloadName: "b"));
+        Assert.Equal(Reply.File(_files, "a", downloadName: "b"), Reply.File(new DirectoryInfo(_files.FullName), "a", downloadName: "b"));
+        Assert.NotEqual(Reply.File(_files, "a"), Reply.File(_files, "a", downloadName: "b"));
+        Assert.NotEqual(Reply.File(_files, "a"), Reply.File(_files, "b"));
         Assert.Equal(Reply.Html("a"), Reply.Html("a"));
         Assert.NotEqual(Reply.Html("a"), Reply.Html("a", 404));
         Assert.Null(Reply.Html("a", 404).Detail);
@@ -173,7 +203,8 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
     [Fact]
     public void What_cannot_be_sent_is_refused_at_once()
     {
-        Assert.Throws<ArgumentException>(() => Reply.File(""));
+        Assert.Throws<ArgumentNullException>(() => Reply.File(null!, "a"));
+        Assert.Throws<ArgumentNullException>(() => Reply.File(_files, null!));
         Assert.Throws<ArgumentOutOfRangeException>(() => Reply.Html("a", 204));
         Assert.Throws<ArgumentOutOfRangeException>(() => Reply.Html("a", 100));
     }
@@ -186,7 +217,7 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
     {
         byte[] large = [.. Enumerable.Range(0, 3_000_000).Select(static i => (byte)(i * 31 >> 3))];
         await File.WriteAllBytesAsync(Of("large-" + transport), large, TestContext.Current.CancellationToken);
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Transport = transport, Logger = null }).Listen(new IPEndPoint(IPAddress.Loopback, 0)).MapGet("/large", () => Reply.File(Of("large-" + transport)));
+        await using HttpServer server = new HttpServer(new HttpServerOptions { Transport = transport, Logger = null }).Listen(new IPEndPoint(IPAddress.Loopback, 0)).MapGet("/large", () => Reply.File(_files, "large-" + transport));
         server.Start();
         using var client = new HttpClient();
         Assert.Equal(large, await client.GetByteArrayAsync($"http://{server.Addresses[0]}/large", TestContext.Current.CancellationToken));

@@ -8,7 +8,8 @@ internal static class Uploads
 {
     public static void MapUploads(this IRoutes routes, string directory)
     {
-        string PathOf(Guid id) => Path.Combine(directory, id.ToString("N")); // a name of ours: a client has no say in where a file is
+        var kept = new DirectoryInfo(directory);
+        string PathOf(Guid id) => Path.Combine(directory, id.ToString("N")); // a name of ours: a client has no say in where a file is written
 
         routes.MapPost("/", async (Exchange exchange) =>
         {
@@ -29,7 +30,7 @@ internal static class Uploads
         });
 
         // One that has it already gets a 304, and one that has its beginning may ask for the rest. A browser saves it, and never runs it
-        routes.MapGet("/{id}", (Guid id, string? name) => Reply.File(PathOf(id), "application/octet-stream", downloadName: name ?? $"{id}.bin"));
+        routes.MapGet("/{id}", (Guid id, string? name) => Reply.File(kept, id.ToString("N"), "application/octet-stream", downloadName: name ?? $"{id}.bin"));
 
         routes.MapPost("/digest", async exchange =>
         {

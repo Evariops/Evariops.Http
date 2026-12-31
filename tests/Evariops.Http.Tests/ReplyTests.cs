@@ -38,7 +38,7 @@ public sealed class ReplyTests
             .MapPost("/created/alone", () => Reply.Created("/users/1"))
             .MapGet("/nothing", () => Reply.NoContent())
             .MapGet("/none", () => Reply.NotFound())
-            .MapGet("/moved", () => Reply.Redirect("https://a.example/?b=c&d=%20#e"))
+            .MapGet("/moved", () => Reply.RedirectElsewhere("https://a.example/?b=c&d=%20#e"))
             .MapGet("/moved/for/good", () => Reply.Redirect("/new", 308))
             .MapGet("/conflict", () => Reply.Of(409))
             .MapGet("/accepted", () => Reply.Of(202, 7))
@@ -171,15 +171,35 @@ public sealed class ReplyTests
     [InlineData("/a b/é/😀", "/a%20b/%C3%A9/%F0%9F%98%80")]
     [InlineData("/a%20b?c=d%26e&f='(1)'#g", "/a%20b?c=d%26e&f='(1)'#g")]
     [InlineData("http://[::1]:8080/", "http://[::1]:8080/")]
+    [InlineData("my-app://back?code=é", "my-app://back?code=%C3%A9")]
     [InlineData("/a\r\nset-cookie: b=c\0", "/a%0D%0Aset-cookie:%20b=c%00")]
     [InlineData("/\\a.example", "/%5Ca.example")]
-    [InlineData(" \"<>^`{|}\u007f", "%20%22%3C%3E%5E%60%7B%7C%7D%7F")]
+    [InlineData("/ \"<>^`{|}\u007f", "/%20%22%3C%3E%5E%60%7B%7C%7D%7F")]
+    [InlineData("/\t/a.example", "/%09/a.example")]
     public async Task A_place_is_one_that_a_URI_can_have(string location, string sent)
     {
-        Router router = new Router().MapGet("/", () => Reply.Redirect(location)).MapGet("/long", () => Reply.Redirect("/" + new string('é', 3000)));
+        Router router = new Router().MapGet("/", () => location[0] == '/' ? Reply.Redirect(location) : Reply.RedirectElsewhere(location)).MapGet("/made", () => Reply.Created(location)).MapGet("/long", () => Reply.Redirect("/" + new string('é', 3000)));
         Assert.Equal((302, sent, "", ""), await AskAsync(router, "/"));
+        Assert.Equal((201, sent, "", ""), await AskAsync(router, "/made"));
         Assert.Equal("/" + string.Concat(Enumerable.Repeat("%C3%A9", 3000)), (await AskAsync(router, "/long")).Location);
         Assert.Equal("/%EF%BF%BD", (await AskAsync(new Router().MapGet("/", static () => Reply.Redirect("/" + (char)0xd800)), "/")).Location); // half of a character
+    }
+
+    /// <summary>A client that has a say in where another goes, as after it has said who it is, <c>/login?then=...</c>, could send it to a site of its own that looks the same.</summary>
+    [Theory]
+    [InlineData("https://a.example/")]
+    [InlineData("//a.example/")]
+    [InlineData("///a.example/")]
+    [InlineData("a.example")]
+    [InlineData(" /a")]
+    [InlineData("\\\\a.example")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("?a=b")]
+    public void A_path_of_this_site_leads_to_no_other(string path)
+    {
+        Assert.Contains("RedirectElsewhere", Assert.Throws<ArgumentException>(() => Reply.Redirect(path)).Message);
+        if (!path.Contains(':', StringComparison.Ordinal))
+            Assert.Throws<ArgumentException>(() => Reply.RedirectElsewhere(path));
     }
 
     [Fact]
@@ -189,7 +209,11 @@ public sealed class ReplyTests
         Assert.All((int[])[199, 600, 204, 205, 304], static s => Assert.Throws<ArgumentOutOfRangeException>(() => Reply.Of(s, "a")));
         Assert.All((int[])[200, 399, 600], static s => Assert.Throws<ArgumentOutOfRangeException>(() => Reply.Problem(s, "a")));
         Assert.All((int[])[200, 300, 304, 305, 306, 400], static s => Assert.Throws<ArgumentOutOfRangeException>(() => Reply.Redirect("/", s)));
+        Assert.All((int[])[200, 300, 304, 305, 306, 400], static s => Assert.Throws<ArgumentOutOfRangeException>(() => Reply.RedirectElsewhere("https://a.example", s)));
         Assert.Throws<ArgumentException>(() => Reply.Redirect(""));
+        Assert.Throws<ArgumentException>(() => Reply.RedirectElsewhere(""));
+        Assert.Throws<ArgumentException>(() => Reply.RedirectElsewhere("/users"));
+        Assert.Throws<ArgumentException>(() => Reply.RedirectElsewhere(":80"));
         Assert.Throws<ArgumentException>(() => Reply.Created("", 1));
         Assert.Throws<ArgumentNullException>(() => Reply.Problem(400, null!));
     }

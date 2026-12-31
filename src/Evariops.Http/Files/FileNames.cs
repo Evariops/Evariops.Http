@@ -43,9 +43,32 @@ internal static class FileNames
         length = 0;
         if (path.IsEmpty || path.Length > Most || path.IndexOf("%2F"u8) >= 0 || !UriText.TryUnescape(path, into, out length))
             return false; // a slash that is part of a name is in no name here, and would hide from the routes where it leads
-        Span<byte> name = into[..length];
-        if (name.ContainsAny(isOfWindows ? s_neverOnWindows : s_never))
+        return IsBelow(into[..length], isOfWindows);
+    }
+
+    /// <summary>The file of a name below a directory, as <see cref="KeyOf"/> has it: the name may be a client's.</summary>
+    /// <returns>Null when it is no name, or leads elsewhere.</returns>
+    public static byte[]? KeyBelow(string directory, string name)
+    {
+        byte[] root = RootOf(directory), key = new byte[root.Length + Encoding.UTF8.GetByteCount(name)];
+        root.CopyTo(key, 0);
+        int length = Encoding.UTF8.GetBytes(name, key.AsSpan(root.Length));
+        return length is > 0 and <= Most && IsBelow(key.AsSpan(root.Length), OperatingSystem.IsWindows()) ? key : null;
+    }
+
+    /// <summary>A directory, as the names of its files begin.</summary>
+    public static byte[] RootOf(string directory)
+    {
+        directory = Whole(directory);
+        return Encoding.UTF8.GetBytes(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar);
+    }
+
+    /// <summary>Whether no part of a name goes up, nor starts anew. On Windows it is then written as the system takes it.</summary>
+    private static bool IsBelow(Span<byte> whole, bool isOfWindows)
+    {
+        if (whole.ContainsAny(isOfWindows ? s_neverOnWindows : s_never))
             return false;
+        ReadOnlySpan<byte> name = whole;
         while (true)
         {
             int end = name.IndexOf((byte)'/');
@@ -58,7 +81,7 @@ internal static class FileNames
         }
 
         if (isOfWindows)
-            into[..length].Replace((byte)'/', (byte)'\\');
+            whole.Replace((byte)'/', (byte)'\\');
         return true;
     }
 

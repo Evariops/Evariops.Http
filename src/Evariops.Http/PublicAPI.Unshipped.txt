@@ -33,7 +33,7 @@ Evariops.Http.Exchange.RespondCompressed(System.ReadOnlySpan<byte> contentType, 
 Evariops.Http.Exchange.RespondNumber(long value) -> void
 Evariops.Http.Exchange.RespondWith(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
 Evariops.Http.Exchange.Response.get -> Evariops.Http.HttpResponse
-Evariops.Http.Exchange.SendFileAsync(string! path, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") -> System.Threading.Tasks.ValueTask
+Evariops.Http.Exchange.SendFileAsync(System.IO.DirectoryInfo! directory, string! name, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") -> System.Threading.Tasks.ValueTask
 Evariops.Http.Exchange.Text(System.ReadOnlySpan<byte> utf8) -> void
 Evariops.Http.Exchange.Text(string! text) -> void
 Evariops.Http.Exchange.Version.get -> System.Version!
@@ -256,7 +256,7 @@ static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPi
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
 static Evariops.Http.Reply.Created(string! location) -> Evariops.Http.Reply
 static Evariops.Http.Reply.Created<T>(string! location, T value) -> Evariops.Http.Reply<T>
-static Evariops.Http.Reply.File(string! path, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") -> Evariops.Http.Reply
+static Evariops.Http.Reply.File(System.IO.DirectoryInfo! directory, string! name, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") -> Evariops.Http.Reply
 static Evariops.Http.Reply.Html(string! html, int status = 200) -> Evariops.Http.Reply
 static Evariops.Http.Reply.NoContent() -> Evariops.Http.Reply
 static Evariops.Http.Reply.NotFound() -> Evariops.Http.Reply
@@ -264,7 +264,8 @@ static Evariops.Http.Reply.Of(int status) -> Evariops.Http.Reply
 static Evariops.Http.Reply.Of<T>(int status, T value) -> Evariops.Http.Reply<T>
 static Evariops.Http.Reply.Ok<T>(T value) -> Evariops.Http.Reply<T>
 static Evariops.Http.Reply.Problem(int status, string! detail) -> Evariops.Http.Reply
-static Evariops.Http.Reply.Redirect(string! location, int status = 302) -> Evariops.Http.Reply
+static Evariops.Http.Reply.Redirect(string! path, int status = 302) -> Evariops.Http.Reply
+static Evariops.Http.Reply.RedirectElsewhere(string! uri, int status = 302) -> Evariops.Http.Reply
 static Evariops.Http.Reply.operator !=(Evariops.Http.Reply left, Evariops.Http.Reply right) -> bool
 static Evariops.Http.Reply.operator ==(Evariops.Http.Reply left, Evariops.Http.Reply right) -> bool
 static Evariops.Http.Reply<T>.implicit operator Evariops.Http.Reply<T>(Evariops.Http.Reply reply) -> Evariops.Http.Reply<T>

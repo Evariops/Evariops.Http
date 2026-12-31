@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
+using Evariops.Http.Files;
 
 namespace Evariops.Http;
 
@@ -20,7 +21,7 @@ public readonly record struct Reply
     }
 
     /// <summary>A file, and how it is sent.</summary>
-    private sealed record SentFile(string Path, string? ContentType, string? DownloadName, string? CacheControl);
+    private sealed record SentFile(string Directory, string Name, string? ContentType, string? DownloadName, string? CacheControl);
 
     private readonly Kind _kind;
     private readonly object? _what; // where, what is wrong, the page: a text. Or a SentFile
@@ -45,12 +46,12 @@ public readonly record struct Reply
     public static Reply<T> Ok<T>(T value) => new(new Reply(200), value);
 
     /// <summary>A 201: something was made.</summary>
-    /// <param name="location">Where it is, as for <see cref="Redirect"/>.</param>
+    /// <param name="location">Where it is: a URI, or a path of this site, as <c>/users/1</c>. What none can have, as a space or a letter with an accent, is escaped.</param>
     public static Reply Created(string location) => new(201, Kind.Location, Checked(location));
 
     /// <summary>A 201: something was made, and this is it.</summary>
     /// <typeparam name="T">What it is: whatever a handler may return.</typeparam>
-    /// <param name="location">Where it is, as for <see cref="Redirect"/>.</param>
+    /// <param name="location">Where it is, as for <see cref="Created(string)"/>.</param>
     /// <param name="value">What was made.</param>
     public static Reply<T> Created<T>(string location, T value) => new(Created(location), value);
 
@@ -60,13 +61,32 @@ public readonly record struct Reply
     /// <summary>A 404: there is nothing there.</summary>
     public static Reply NotFound() => new(404);
 
-    /// <summary>Has the client go elsewhere.</summary>
-    /// <param name="location">
-    /// Where: a URI, or a part of one, as <c>/users/1</c>. What none can have, as a space or a letter with an accent, is escaped. If a client has a say in it, look at it first: it could send others to a site of its own.
-    /// </param>
+    /// <summary>Has the client go to another path of this site. It leads nowhere else, whatever it was made of: a client that has a say in it sends nobody to a site of its own.</summary>
+    /// <param name="path">The path, which begins with a slash, and its query if it has one: <c>/users/1</c>. What none can have, as a space or a letter with an accent, is escaped.</param>
     /// <param name="status">302, or 301 for good. After these, a browser forgets the body of a POST, and asks by GET: 303 says so, and 307 and 308 that it is not to.</param>
+    /// <exception cref="ArgumentException">It is no path of this site. <see cref="RedirectElsewhere"/> leads to others.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The status is none of those.</exception>
-    public static Reply Redirect(string location, int status = 302) => status is 301 or 302 or 303 or 307 or 308 ? new(status, Kind.Location, Checked(location))
+    public static Reply Redirect(string path, int status = 302)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        return path[0] == '/' && !path.StartsWith("//", StringComparison.Ordinal) ? new(CheckRedirect(status), Kind.Location, path)
+            : throw new ArgumentException("This is no path of this site: one begins with a slash, and no more than one. RedirectElsewhere leads to another site.", nameof(path));
+    }
+
+    /// <summary>Has the client go to another site, or to another application. Who has a say in where that is sends others there in your name: it is for you to choose, or to look for among those that you know.</summary>
+    /// <param name="uri">The whole URI, with its scheme: <c>https://login.example/?client=1</c>. What none can have is escaped.</param>
+    /// <param name="status">As for <see cref="Redirect"/>.</param>
+    /// <exception cref="ArgumentException">It has no scheme. <see cref="Redirect"/> leads to the paths of this site.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The status is none of those that have a client go elsewhere.</exception>
+    public static Reply RedirectElsewhere(string uri, int status = 302)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(uri);
+        int colon = uri.IndexOf(':');
+        return colon > 0 && Uri.CheckSchemeName(uri[..colon]) ? new(CheckRedirect(status), Kind.Location, uri)
+            : throw new ArgumentException("This is no whole URI: one begins with its scheme, as https://. Redirect leads to the paths of this site.", nameof(uri));
+    }
+
+    private static int CheckRedirect(int status) => status is 301 or 302 or 303 or 307 or 308 ? status
         : throw new ArgumentOutOfRangeException(nameof(status), status, "A client goes elsewhere by 301, 302, 303, 307 or 308.");
 
     /// <summary>A problem that the client is told of, in JSON (<see cref="Exchange.Problem"/>).</summary>
@@ -92,15 +112,16 @@ public readonly record struct Reply
     }
 
     /// <summary>A file, as <see cref="Exchange.SendFileAsync"/> sends it: whole, in part or not at all, by what the client has of it already. A 404 when there is none.</summary>
-    /// <param name="path">Its path. If a client has a say in it, look at it first: it could name any file that the server may read.</param>
+    /// <param name="directory">The directory that it is in, or below: <c>new DirectoryInfo("/srv/invoices")</c>. Nothing outside of it is sent, but what a link in it names.</param>
+    /// <param name="name">Its name there, <c>7.pdf</c> or <c>2026/7.pdf</c>, which a client may have a say in: one that leads elsewhere, as <c>../secret</c> or <c>/etc/passwd</c>, is that of no file.</param>
     /// <param name="contentType">What it is, <c>application/pdf</c>. By default, what the end of its name says.</param>
     /// <param name="downloadName">The name by which a browser is to save it, rather than show it. It may have any letter.</param>
     /// <param name="cacheControl">How long a client may go on with it, as <c>cache-control</c> says it. By default it asks each time whether the file has changed. With null nothing is said.</param>
-    /// <exception cref="ArgumentException">There is no path.</exception>
-    public static Reply File(string path, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache")
+    public static Reply File(DirectoryInfo directory, string name, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache")
     {
-        ArgumentException.ThrowIfNullOrEmpty(path);
-        return new(200, Kind.File, new SentFile(path, contentType, downloadName, cacheControl));
+        ArgumentNullException.ThrowIfNull(directory);
+        ArgumentNullException.ThrowIfNull(name);
+        return new(200, Kind.File, new SentFile(directory.FullName, name, contentType, downloadName, cacheControl));
     }
 
     /// <summary>Any status, and nothing else.</summary>
@@ -165,7 +186,7 @@ public readonly record struct Reply
             case Kind.File:
                 var file = (SentFile)_what!;
                 Begin(exchange.Core);
-                return exchange.SendFileAsync(file.Path, file.ContentType, file.DownloadName, file.CacheControl);
+                return StaticFiles.SendAsync(exchange.Core, file.Directory, file.Name, file.ContentType, file.DownloadName, file.CacheControl);
             default:
                 if (Status == 0)
                     break; // it says nothing, as a handler that returns nothing

@@ -103,7 +103,7 @@ app.MapGet("/people", () => Reply.Redirect("/users"));
 
 ```csharp
 app.MapGet("/", () => Reply.Html("<h1>Hello</h1>"));
-app.MapGet("/invoice", () => Reply.File("/srv/invoice.pdf", downloadName: "Invoice.pdf"));
+app.MapGet("/invoice", () => Reply.File(new DirectoryInfo("/srv"), "invoice.pdf", downloadName: "Invoice.pdf"));
 app.MapGet("/me", ([FromCookie] string? session, [FromHeader("accept-language")] string? language) => ...);
 ```
 

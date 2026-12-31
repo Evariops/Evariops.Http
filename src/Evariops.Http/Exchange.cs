@@ -172,14 +172,19 @@ public readonly struct Exchange
     /// The whole response, a file. A client that has this version of it already gets a 304 and no file, and one that has the beginning of it may ask for the rest, as with <see cref="Routes.MapFiles"/>: it goes as it is on
     /// the disk, piece by piece, and nothing of it is kept in memory. When there is no such file, the client gets a 404.
     /// </summary>
-    /// <param name="path">Its path. If a client has a say in it, look at it first: it could name any file that the server may read. <see cref="Routes.MapFiles"/> does, for those of a directory.</param>
+    /// <param name="directory">The directory that it is in, or below: <c>new DirectoryInfo("/srv/invoices")</c>. Nothing outside of it is sent, but what a link in it names.</param>
+    /// <param name="name">Its name there, <c>7.pdf</c> or <c>2026/7.pdf</c>, which a client may have a say in: one that leads elsewhere, as <c>../secret</c> or <c>/etc/passwd</c>, is that of no file.</param>
     /// <param name="contentType">What it is, <c>application/pdf</c>. By default, what the end of its name says.</param>
     /// <param name="downloadName">The name by which a browser is to save it, rather than show it. It may have any letter.</param>
     /// <param name="cacheControl">How long a client may go on with it, as <c>cache-control</c> says it. By default it asks each time whether the file has changed. With null nothing is said.</param>
-    /// <exception cref="ArgumentException">There is no path, or one of the others is no value of a field.</exception>
+    /// <exception cref="ArgumentException">The type or <c>cache-control</c> is no value of a field.</exception>
     /// <exception cref="UnauthorizedAccessException">The server may not read it.</exception>
-    public ValueTask SendFileAsync(string path, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") =>
-        StaticFiles.SendAsync(Core, path, contentType, downloadName, cacheControl);
+    public ValueTask SendFileAsync(DirectoryInfo directory, string name, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache")
+    {
+        ArgumentNullException.ThrowIfNull(directory);
+        ArgumentNullException.ThrowIfNull(name);
+        return StaticFiles.SendAsync(Core, directory.FullName, name, contentType, downloadName, cacheControl);
+    }
 
     /// <summary>The whole response, a value in JSON, compressed for a client that takes it so (<see cref="HttpResponse.MayBeCompressed"/>).</summary>
     /// <typeparam name="T">What it is: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>

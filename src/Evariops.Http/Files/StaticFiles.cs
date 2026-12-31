@@ -30,8 +30,7 @@ public static class StaticFiles
     public static Handler Of(string directory, FileCache? cache = null, string? cacheControl = "no-cache")
     {
         var words = new Words(cacheControl);
-        directory = FileNames.Whole(directory);
-        byte[] root = Encoding.UTF8.GetBytes(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar);
+        byte[] root = FileNames.RootOf(directory);
         cache ??= new FileCache();
         return exchange => Serve(exchange.Core, root, cache, words);
     }
@@ -66,14 +65,13 @@ public static class StaticFiles
     private static readonly FileCache s_none = new(capacity: 0);
 
     /// <summary>Sends the one file that a handler names (<see cref="Exchange.SendFileAsync"/>), of which nothing is kept.</summary>
-    internal static ValueTask SendAsync(ExchangeCore exchange, string path, string? contentType, string? downloadName, string? cacheControl)
+    internal static ValueTask SendAsync(ExchangeCore exchange, string directory, string name, string? contentType, string? downloadName, string? cacheControl)
     {
-        ArgumentException.ThrowIfNullOrEmpty(path);
         var words = new Words(cacheControl, downloadName);
-        byte[] name = FileNames.KeyOf(path);
-        ReadOnlySpan<byte> type = contentType is null ? FileTypes.Of(name) : Encoding.UTF8.GetBytes(contentType);
         exchange.CheckNotStarted();
-        if (!TryRespond(exchange, s_none, words, name, type, isVariant: false, mayWait: true, out ValueTask sent))
+        ValueTask sent = default;
+        if (FileNames.KeyBelow(directory, name) is not { } path
+            || !TryRespond(exchange, s_none, words, path, contentType is null ? FileTypes.Of(path) : Encoding.UTF8.GetBytes(contentType), isVariant: false, mayWait: true, out sent))
             exchange.Respond(404);
         return sent;
     }

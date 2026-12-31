@@ -38,7 +38,7 @@ public sealed class StaleExchangeTests
         ("Json", static x => x.Json(new[] { new User(1, "stale") }.AsSpan())),
         ("Json", static x => x.Json(Enumerable.Repeat(new User(1, "stale"), 1))),
         ("Problem", static x => x.Problem(400, "stale")),
-        ("SendFileAsync", static x => _ = x.SendFileAsync("/none")),
+        ("SendFileAsync", static x => _ = x.SendFileAsync(new DirectoryInfo("/"), "none")),
     ];
 
     private static readonly (string Name, Action<HttpRequest> Ask)[] s_ofRequests =
