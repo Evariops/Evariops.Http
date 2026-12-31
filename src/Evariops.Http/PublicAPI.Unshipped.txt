@@ -70,6 +70,7 @@ Evariops.Http.HttpRequest.Body.get -> System.ReadOnlySpan<byte>
 Evariops.Http.HttpRequest.ContentLength.get -> long?
 Evariops.Http.HttpRequest.CopyToAsync(System.IO.Stream! destination, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpRequest.GetHeader(int index, out System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> void
+Evariops.Http.HttpRequest.GetQueryValues(System.ReadOnlySpan<byte> name) -> Evariops.Http.QueryValues
 Evariops.Http.HttpRequest.HeaderCount.get -> int
 Evariops.Http.HttpRequest.HttpRequest() -> void
 Evariops.Http.HttpRequest.MaxRequestBodySize.get -> long?
@@ -177,6 +178,11 @@ Evariops.Http.HttpTransport.Rings = 1 -> Evariops.Http.HttpTransport
 Evariops.Http.HttpTransport.Sockets = 2 -> Evariops.Http.HttpTransport
 Evariops.Http.IRoutes
 Evariops.Http.IRoutes.Add(Evariops.Http.Verb verb, string! path, Evariops.Http.Handler! handler) -> void
+Evariops.Http.QueryValues
+Evariops.Http.QueryValues.Current.get -> System.ReadOnlySpan<byte>
+Evariops.Http.QueryValues.GetEnumerator() -> Evariops.Http.QueryValues
+Evariops.Http.QueryValues.MoveNext() -> bool
+Evariops.Http.QueryValues.QueryValues() -> void
 Evariops.Http.Reply
 Evariops.Http.Reply.Detail.get -> string?
 Evariops.Http.Reply.Equals(Evariops.Http.Reply other) -> bool

@@ -83,7 +83,11 @@ public sealed class RouteGeneratorTests
     // A parameter that no text can be
     [InlineData("""app.MapGet("/", (Stream body) => "a");""", "EVHTTP001 Stream body")]
     [InlineData("""app.MapGet("/", (object any) => "a");""", "EVHTTP001 object any")]
-    [InlineData("""app.MapGet("/", (int[] ids) => "a");""", "EVHTTP001 int[] ids")]
+    [InlineData("""app.MapGet("/", (byte[] bytes) => "a");""", "EVHTTP001 byte[] bytes")]
+    [InlineData("""app.MapGet("/", (Random[] any) => "a");""", "EVHTTP001 Random[] any")]
+    [InlineData("""app.MapGet("/", (int?[] ids) => "a");""", "EVHTTP001 int?[] ids")]
+    [InlineData("""app.MapGet("/", (int[][] ids) => "a");""", "EVHTTP001 int[][] ids")]
+    [InlineData("""app.MapGet("/{ids}", (int[] ids) => "a");""", "EVHTTP001 int[] ids")] // the path has one
     [InlineData("""app.MapGet("/", (int id, Uri? to, Random r) => "a");""", "EVHTTP001 Uri? to", "EVHTTP001 Random r")]
     // One that generated code cannot name
     [InlineData("""app.MapGet("/", (Hidden hidden) => "a");""", "EVHTTP001 Hidden hidden")]
@@ -98,6 +102,7 @@ public sealed class RouteGeneratorTests
     // A header or a cookie, which is a text and has a name
     [InlineData("""app.MapPost("/", ([FromHeader("x")] User user) => "a");""", "EVHTTP001 [FromHeader(\"x\")] User user")]
     [InlineData("""app.MapGet("/", ([FromCookie] int[] ids) => "a");""", "EVHTTP001 [FromCookie] int[] ids")]
+    [InlineData("""app.MapGet("/", ([FromHeader("x")] string[] all) => "a");""", "EVHTTP001 [FromHeader(\"x\")] string[] all")]
     [InlineData("""app.MapGet("/", ([FromHeader("a b")] string one, [FromCookie("")] string other) => "a");""", "EVHTTP001 [FromHeader(\"a b\")] string one", "EVHTTP001 [FromCookie(\"\")] string other")]
     // A result that is no response
     [InlineData("""app.MapGet("/", () => new object());""", "EVHTTP002 () => new object()")]

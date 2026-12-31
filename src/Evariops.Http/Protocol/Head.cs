@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Http.Buffers;
 
@@ -112,12 +114,37 @@ internal sealed class Head
     public ReadOnlySpan<byte> NameOf(in Field field) => Bytes.AsSpan(field.Name, field.NameLength);
     public ReadOnlySpan<byte> ValueOf(in Field field) => Bytes.AsSpan(field.Value, field.ValueLength);
 
-    /// <summary>The first field of that name, whatever its case.</summary>
+    /// <summary>The field of that name, whatever its case: the value of one that came in several lines is all of theirs (RFC 9110, 5.2).</summary>
     public bool TryGet(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
     {
-        int at = Find(Fields.AsSpan(0, Count), name);
-        value = at < 0 ? default : ValueAt(at);
-        return at >= 0;
+        ReadOnlySpan<Field> fields = Fields.AsSpan(0, Count);
+        int at = Find(fields, name);
+        if (at < 0)
+        {
+            value = default;
+            return false;
+        }
+
+        value = ValueAt(at);
+        if (Find(fields[(at + 1)..], name) >= 0)
+            value = Join(fields[at..], name);
+        return true;
+    }
+
+    /// <summary>In memory of its own, and for who asks for such a field alone: hardly any client sends one.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private byte[] Join(ReadOnlySpan<Field> fields, ReadOnlySpan<byte> name)
+    {
+        var joined = new ArrayBufferWriter<byte>();
+        for (int at = 0, next = 0; next >= 0; at += next + 1)
+        {
+            if (at > 0)
+                joined.Write(", "u8);
+            joined.Write(ValueOf(fields[at]));
+            next = Find(fields[(at + 1)..], name);
+        }
+
+        return joined.WrittenSpan.ToArray();
     }
 
     /// <summary>The value of a field, by its place among them.</summary>

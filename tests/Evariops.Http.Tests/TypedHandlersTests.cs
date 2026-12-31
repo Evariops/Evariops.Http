@@ -95,7 +95,10 @@ public sealed class TypedHandlersTests
         await AssertAsync(router, "/search?q=caf%c3%a9+noir&page=2&sort=up&size=10", "café noir|2|up|10");
         await AssertAsync(router, "/search?q=", "|1|none|none");
         await AssertAsync(router, "/search?q", "|1|none|none");
-        await AssertAsync(router, "/search?q=a&q=b&page=x&page=3", "b|3|none|none");
+        await AssertRefusedAsync(router, "/search?q=a&q=b", "The query has 'q' more than once.");
+        await AssertRefusedAsync(router, "/search?q=a&page=2&page=3", "The query has 'page' more than once.");
+        await AssertRefusedAsync(router, "/search?q=a&sort=up&sort=up", "The query has 'sort' more than once.");
+        await AssertAsync(router, "/search?q=a&other=1&other=2", "a|1|none|none"); // nobody asks for that one
         await AssertAsync(router, "/search?%71=a&p%61ge=2", "a|2|none|none");
         await AssertAsync(router, "/search?q=100%&page=1", "100%|1|none|none");
         await AssertRefusedAsync(router, "/search", "The query needs 'q'."); // it is missing
@@ -110,6 +113,34 @@ public sealed class TypedHandlersTests
         await AssertAsync(router, "/days?on=monday,Tuesday", "3");
         await AssertRefusedAsync(router, "/days", "The query needs 'on': one of None, Monday, Tuesday, or several with commas between them.");
         await AssertAsync(router, "/bytes?q=%C3%A9", "2");
+    }
+
+    [Fact]
+    public async Task An_array_takes_all_that_the_query_has_of_its_name()
+    {
+        Router router = new Router()
+            .MapGet("/tags", (string[] tag) => $"{tag.Length}: {string.Join('|', tag)}")
+            .MapGet("/ids", (int[] id, string? sort) => $"{id.Sum()} {sort}")
+            .MapGet("/perhaps", (Guid[]? id) => id is null ? "null" : $"{id.Length}")
+            .MapGet("/colours", (Colour[] c, Point[] p) => $"{string.Join('|', c)} {string.Join('|', p.Select(static p => p.X))}")
+            .MapPost("/later", async (string[] tag, User user) =>
+            {
+                await Task.Yield();
+                return $"{user.Name} {string.Join('|', tag)}";
+            });
+        router.MapGroup("/of/{id}").MapGet("/", (int id, int[] other) => $"{id} {other.Length}");
+        await AssertAsync(router, "/tags?tag=a&x=1&tag=caf%C3%A9+noir&%74ag=", "3: a|café noir|");
+        await AssertAsync(router, "/tags?tag=a,b", "1: a,b"); // a comma is one of the value
+        await AssertAsync(router, "/tags", "0: ");
+        await AssertAsync(router, "/ids?id=1&id=2&id=39&sort=up", "42 up");
+        await AssertRefusedAsync(router, "/ids?id=1&id=x", "Each 'id', in the query, has to be a whole number from -2147483648 to 2147483647.");
+        await AssertRefusedAsync(router, "/ids?id=1&id=", "Each 'id', in the query, has to be a whole number from -2147483648 to 2147483647.");
+        await AssertAsync(router, "/perhaps", "null");
+        await AssertAsync(router, "/perhaps?id=01234567-89ab-cdef-0123-456789abcdef", "1");
+        await AssertAsync(router, "/colours?c=red&p=1,2&c=DarkBlue&p=3,4", "Red|DarkBlue 1|3");
+        await AssertRefusedAsync(router, "/colours?p=1", "Each 'p', in the query, has to be valid.");
+        await AssertAsync(router, "/of/7?other=1&other=2", "7 2");
+        Assert.EndsWith("\r\n\r\nAda a|b", await EngineConnection.AnswerAsync(router, "POST /later?tag=a&tag=b HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n{\"id\":1,\"name\":\"Ada\"}"));
     }
 
     /// <summary>Each kind of value has words for whoever writes a client, which are not those of .NET. What was sent is not among them.</summary>

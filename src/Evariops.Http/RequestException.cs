@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 
 namespace Evariops.Http;
 
@@ -15,6 +16,10 @@ public sealed class RequestException(int status, string reason) : Exception(reas
 
     [DoesNotReturn]
     internal static void Throw(int status, string reason) => throw new RequestException(status, reason);
+
+    [DoesNotReturn]
+    internal static void ThrowRepeated(ReadOnlySpan<byte> name) =>
+        throw new RequestException(400, "The query has a value more than once.") { Detail = $"The query has '{Encoding.UTF8.GetString(name)}' more than once." };
 
     [DoesNotReturn]
     internal static void ThrowTooLarge(long most) => throw new RequestException(413, "The body is too large.") { Detail = $"The body may have {most} bytes at the most." };

@@ -114,6 +114,7 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 | `Exchange`, `CancellationToken` | the request, and `ClientLeft` |
 | a `string`, a number, a `Guid`, a date, an `enum`, any `IParsable<T>`, a `ReadOnlySpan<byte>` | the parameter of the path that has its name, or else the value of the query |
 | a type of JSON, or an array of them | the body of the request |
+| an array of those: `string[] tag`, `int[] id` | all the values that the query has under that name, or an array of none |
 | any of those texts, with `[FromHeader("x-api-key")]` or `[FromCookie("session")]` | that field, or that cookie (see below) |
 
 | It returns | |
@@ -125,6 +126,9 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 | nothing | what the exchange was told, or a 204 |
 | a `Reply`, a `Reply<T>` | another status, and a value of any of these types if it has one (see below) |
 | a `Task`, a `ValueTask` | the same, once it is over |
+
+A query that has a name twice, `?role=user&role=admin`, has no one value for it: a proxy may look at the first and an application at the last. Nobody chooses here. It is a 400, by `TryGetQuery` too, unless the handler takes
+them all: by an array, or by `exchange.Request.GetQueryValues("role"u8)`.
 
 The code that does this is generated as the application is built, and nothing is looked up as it runs: it is what one would write, and it goes through trimming and native compilation. What it cannot do is an error of
 the build (`EVHTTP001` and those that follow), and so is `exchange => SaveAsync(exchange)`, that nobody would wait for.
@@ -158,6 +162,8 @@ app.MapGet("/orders", ([FromHeader("x-api-key")] string key, [FromCookie("sessio
 
 They are what a parameter of the query may be, and refused for the same: a 400 without `x-api-key`, and a null without `session`, whose type says that it may be. Without a name between the parentheses, it is that of the
 parameter. Only what is named is looked for: what else the client sent is not read, nor made anything of.
+
+A header that comes in several lines is one, whose value is that of all of them with commas between, as HTTP has it. Of two cookies of the same name the first is taken: browsers send that of the more precise path first.
 
 With the `Exchange`, and for the other way:
 

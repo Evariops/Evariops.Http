@@ -170,6 +170,12 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 return argument;
             }
 
+            if (ManyOf(type) is { } one)
+            {
+                ReadMany(parameter, one, argument, index, isOptional);
+                return argument;
+            }
+
             if (JsonOf(type, out bool isList) is { } item)
             {
                 _hasBody = true;
@@ -182,10 +188,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 return isList ? argument + "!" : argument; // an element that is null is the handler's to see
             }
 
-            string? parsed = IsText(type) ? null : type.TypeKind == TypeKind.Enum
-                ? $"Reading.TryParseEnum<{full}>({text}, {(type.GetAttributes().Any(static a => IsOf(a.AttributeClass, "FlagsAttribute", "System")) ? "true" : "false")}, out var v{index})"
-                : $"Reading.{(Is(type, "IUtf8SpanParsable") ? "TryParse" : "TryParseText")}<{full}>({text}, out var v{index})";
-            string value = parsed is not null ? "v" + index : type.SpecialType == SpecialType.System_String ? $"global::System.Text.Encoding.UTF8.GetString({text})" : text;
+            (string? parsed, string value) = Parsing(type, text, "v" + index);
             string? ofPath = _path is null || source is not null ? null : NamesOf(_path).FirstOrDefault(n => string.Equals(n, parameter.Name, StringComparison.OrdinalIgnoreCase));
             string name = SymbolDisplay.FormatLiteral(source?.Name ?? ofPath ?? parameter.Name, quote: true) + "u8";
             if (ofPath is not null)
@@ -230,6 +233,34 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             return argument;
         }
 
+        /// <summary>What makes a value of a text, if it is not one itself, and what that value is then.</summary>
+        private static (string? Parsed, string Value) Parsing(ITypeSymbol type, string text, string into)
+        {
+            string full = type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_full);
+            string? parsed = IsText(type) ? null : type.TypeKind == TypeKind.Enum
+                ? $"Reading.TryParseEnum<{full}>({text}, {(type.GetAttributes().Any(static a => IsOf(a.AttributeClass, "FlagsAttribute", "System")) ? "true" : "false")}, out var {into})"
+                : $"Reading.{(Is(type, "IUtf8SpanParsable") ? "TryParse" : "TryParseText")}<{full}>({text}, out var {into})";
+            return (parsed, parsed is not null ? into : type.SpecialType == SpecialType.System_String ? $"global::System.Text.Encoding.UTF8.GetString({text})" : text);
+        }
+
+        /// <summary>The type of the values, when a parameter takes all those that the query has under its name: <c>string[] tag</c>. Bytes are no such values, but one.</summary>
+        private static ITypeSymbol? ManyOf(ITypeSymbol type) => type is IArrayTypeSymbol { Rank: 1, ElementType: { SpecialType: not SpecialType.System_Byte } one } && JsonOf(type, out _) is null && IsOfText(one) ? one : null;
+
+        /// <summary>All the values of the query that have the name of a parameter. There may be none: it is an array of none then, or null for one that may be.</summary>
+        private void ReadMany(IParameterSymbol parameter, ITypeSymbol one, string argument, int index, bool isOptional)
+        {
+            string text = "t" + index, list = "l" + index, name = SymbolDisplay.FormatLiteral(parameter.Name, quote: true) + "u8";
+            (string? parsed, string value) = Parsing(one, text, "v" + index);
+            Line($"global::System.Collections.Generic.List<{TypeOf(one)}>? {list} = null;");
+            Line($"foreach ({Bytes} {text} in exchange.Request.GetQueryValues({name}))");
+            Line("{");
+            if (parsed is not null)
+                Line($"    if (!{parsed}) {Refuse($"Each '{parameter.Name}', in the query, {(WhatIs(one) is { } what ? "has to be " + what : "has to be valid")}.")}");
+            Line($"    ({list} ??= new()).Add({value});");
+            Line("}");
+            Line($"{TypeOf(parameter.Type)} {argument} = {list}?.ToArray(){(isOptional ? "" : " ?? []")};");
+        }
+
         /// <summary>Tells the client what it has to send, by the names that it knows. What it sent is not told: it has that.</summary>
         private static string Refuse(string why) => $"{{ exchange.Problem(400, {SymbolDisplay.FormatLiteral(why, quote: true)}); {Return} }}";
 
@@ -271,6 +302,9 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
         private static void Line(string text, StringBuilder into) => into.Append("                ").Append(text).Append('\n');
 
         private static bool IsText(ITypeSymbol type) => type.SpecialType == SpecialType.System_String || IsBytes(type);
+
+        /// <summary>Whether a text can be made a value of this type.</summary>
+        private static bool IsOfText(ITypeSymbol type) => IsText(type) || type.TypeKind == TypeKind.Enum || Is(type, "IUtf8SpanParsable") || Is(type, "IParsable");
 
         private static bool IsBytes(ITypeSymbol type) => IsOf(type, "ReadOnlySpan", "System") && IsOfBytes(type);
 
@@ -332,6 +366,8 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                 return "generated code cannot name its type, which is private, of its file alone or generic";
             if (source is not null && !IsToken(source.Name))
                 return $"no {(source.IsCookie ? "cookie" : "header")} is named '{source.Name}'";
+            if (source is not null && ManyOf(type) is not null)
+                return source.IsCookie ? "a cookie is one value" : "a header is one text, whose lines have commas between them when there are several";
             if (source is not null && !IsText(type) && JsonOf(type, out _) is not null)
                 return "a header and a cookie are texts, and this is a type of JSON, which is the body of a request";
             if (JsonOf(type, out bool isList) is not null)
@@ -343,8 +379,14 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
                     : null;
             }
 
-            if (!IsText(type) && type.TypeKind != TypeKind.Enum && !Is(type, "IUtf8SpanParsable") && !Is(type, "IParsable"))
-                return "a parameter is the Exchange, a CancellationToken, or something that a text can be: a string, a number, an enum, an IParsable; or a type of JSON, marked [SimdJsonSerializable], or an array of them. Take the Exchange, and read it from there";
+            if (ManyOf(type) is not null && _path is not null && NamesOf(_path).Any(n => string.Equals(n, parameter.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                _taken.Add(parameter.Name); // that is said once
+                return "a parameter of the path is one value, and an array takes those of the query";
+            }
+
+            if (!IsOfText(type) && ManyOf(type) is null)
+                return "a parameter is the Exchange, a CancellationToken, or something that a text can be: a string, a number, an enum, an IParsable; or an array of those, for all that the query has of that name; or a type of JSON, marked [SimdJsonSerializable], or an array of them. Take the Exchange, and read it from there";
             if (parameter.Name.Length == 0 || parameter.ContainingSymbol.ContainingType is { Name: "Func" or "Action" } of && IsOf(of, of.Name, "System"))
                 return "it is found by its name, that this type of delegate does not have. Write the lambda or the method in the call itself";
             return null;

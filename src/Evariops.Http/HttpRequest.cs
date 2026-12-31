@@ -65,10 +65,11 @@ public readonly struct HttpRequest
         return _exchange.Core.TryGetParameter(name, out ReadOnlySpan<byte> text) && (TryParseWhole(text, out value) || T.TryParse(text, CultureInfo.InvariantCulture, out value));
     }
 
-    /// <summary>A value of the query: of <c>?page=2</c>, <c>page</c>. The last one of that name counts.</summary>
+    /// <summary>A value of the query: of <c>?page=2</c>, <c>page</c>.</summary>
     /// <param name="name">Its name, in the case that it has.</param>
     /// <param name="value">What follows the equals sign, in UTF-8 and without escapes, a plus sign being a space as in a form. Nothing, for one that has no such sign.</param>
     /// <returns>False when the query has none of that name.</returns>
+    /// <exception cref="RequestException">The query has several of that name: the client gets it, unless it is caught, as a 400. <see cref="GetQueryValues"/> gives them all.</exception>
     public bool TryGetQuery(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
     {
         bool isFound = _exchange.Core.TryFindInQuery(name, out value);
@@ -81,11 +82,17 @@ public readonly struct HttpRequest
     /// <param name="name">Its name, in the case that it has.</param>
     /// <param name="value">Its value.</param>
     /// <returns>False when it is not that, or the query has none of that name.</returns>
+    /// <exception cref="RequestException">The query has several of that name, as for a text.</exception>
     public bool TryGetQuery<T>(ReadOnlySpan<byte> name, [MaybeNullWhen(false)] out T value) where T : IUtf8SpanParsable<T>
     {
         value = default;
         return _exchange.Core.TryFindInQuery(name, out ReadOnlySpan<byte> text) && (TryParseWhole(text, out value) || T.TryParse(UnescapeForm(text), CultureInfo.InvariantCulture, out value));
     }
+
+    /// <summary>The values of the query that have one name, when there may be several: of <c>?tag=a&amp;tag=b</c>, those of <c>tag</c>. There may be none.</summary>
+    /// <param name="name">Their name, in the case that it has.</param>
+    /// <returns>What <c>foreach</c> goes over.</returns>
+    public QueryValues GetQueryValues(ReadOnlySpan<byte> name) => new(_exchange.Core.Query, name);
 
     /// <summary>Whole numbers are most of what is asked for, and most are digits alone: they go faster. False of another value, and of any that .NET has to read.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -117,13 +124,16 @@ public readonly struct HttpRequest
 
     // ---- Its fields -------------------------------------------------------------------------------------------
 
-    /// <summary>The first field of the request that has this name, whatever its case. Those of the response are not among them.</summary>
+    /// <summary>A field of the request, by its name in any case. Those of the response are not among them.</summary>
+    /// <param name="name">Its name.</param>
+    /// <param name="value">Its value. That of one that came in several lines is all of theirs, with commas between them, which is what HTTP has it be (RFC 9110, 5.2): none is left out without a word.</param>
+    /// <returns>False when the client sent none.</returns>
     public bool TryGetHeader(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => _exchange.Core.TryGetHeader(name, out value);
 
-    /// <summary>How many fields the head of the request has.</summary>
+    /// <summary>How many lines of fields the head of the request has.</summary>
     public int HeaderCount => _exchange.Core.Fields.Count;
 
-    /// <summary>A field of the request, by its place among them.</summary>
+    /// <summary>A line of the fields, by its place among them.</summary>
     public void GetHeader(int index, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
     {
         Head head = _exchange.Core.Fields;

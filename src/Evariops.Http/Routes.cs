@@ -14,7 +14,8 @@ namespace Evariops.Http;
 /// <list type="bullet">
 /// <item>the <see cref="Exchange"/> itself, or a <see cref="CancellationToken"/>, which is <see cref="Exchange.ClientLeft"/>;</item>
 /// <item>a parameter of the path that has its name, or else a value of the query: a <see cref="string"/>, a number, a <see cref="Guid"/>, an <see cref="Enum"/>, whatever is an <see cref="IParsable{TSelf}"/>, or
-/// the bytes of the text as a <c>ReadOnlySpan&lt;byte&gt;</c>. One that is not what it has to be gets a 400 that says so, and so does one that is missing, unless it may be null or has a default value;</item>
+/// the bytes of the text as a <c>ReadOnlySpan&lt;byte&gt;</c>. One that is not what it has to be gets a 400 that says so, and so does one that is missing, unless it may be null or has a default value.
+/// The query may not have it twice, which is a 400 too: an array of any of these, <c>string[] tag</c>, takes all that it has of that name;</item>
 /// <item>the body of the request, in JSON: a type that is marked <c>[SimdJsonSerializable]</c>, or an array of them (<see cref="HttpRequest.ReadJsonAsync{T}(int)"/>).</item>
 /// <item>a field or a cookie of the request, by <see cref="FromHeaderAttribute"/> and <see cref="FromCookieAttribute"/>: any of those texts.</item>
 /// </list>

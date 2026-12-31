@@ -235,43 +235,16 @@ internal abstract class ExchangeCore
         return false;
     }
 
-    /// <summary>A value of the query as it was sent.</summary>
+    /// <summary>The value of the query that has this name, as it was sent. One that is there twice is refused: whoever took one of them would choose for the client, and not as others on the way have.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool TryFindInQuery(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    internal bool TryFindInQuery(scoped ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
     {
-        value = default;
-        bool isFound = false;
         ReadOnlySpan<byte> query = Query;
-        while (!query.IsEmpty)
-        {
-            int end = query.IndexOf((byte)'&');
-            ReadOnlySpan<byte> pair = end < 0 ? query : query[..end];
-            query = end < 0 ? default : query[(end + 1)..];
-            if (pair.StartsWith(name) && (pair.Length == name.Length || pair[name.Length] == '='))
-            {
-                value = pair.Length == name.Length ? default : pair[(name.Length + 1)..];
-                isFound = true;
-            }
-            else if (HasEscapedName(pair, name))
-            {
-                value = pair.IndexOf((byte)'=') is >= 0 and var equals ? pair[(equals + 1)..] : default;
-                isFound = true;
-            }
-        }
-
-        return isFound;
-    }
-
-    /// <summary>Whether a pair has this name, written with escapes. There is one where the two begin to differ, or it has another: that is seen at once of most.</summary>
-    private static bool HasEscapedName(ReadOnlySpan<byte> pair, ReadOnlySpan<byte> name)
-    {
-        int at = 0;
-        while (at < pair.Length && at < name.Length && pair[at] == name[at])
-            at++;
-        if (at >= pair.Length || pair[at] is not ((byte)'%' or (byte)'+'))
+        if (!QueryValues.TryNext(ref query, name, out value))
             return false;
-        int equals = pair.IndexOf((byte)'=');
-        return HttpRequest.UnescapeForm(equals < 0 ? pair : pair[..equals]).SequenceEqual(name);
+        if (!query.IsEmpty && QueryValues.TryNext(ref query, name, out _))
+            RequestException.ThrowRepeated(name);
+        return true;
     }
 
     private static ReadOnlySpan<byte> Unescape(ReadOnlySpan<byte> text)

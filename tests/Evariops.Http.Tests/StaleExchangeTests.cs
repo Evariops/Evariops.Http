@@ -53,6 +53,7 @@ public sealed class StaleExchangeTests
         ("TryGetParameter", static r => r.TryGetParameter("id"u8, out int _)),
         ("TryGetQuery", static r => r.TryGetQuery("q"u8, out _)),
         ("TryGetQuery", static r => r.TryGetQuery("q"u8, out int _)),
+        ("GetQueryValues", static r => r.GetQueryValues("q"u8)),
         ("TryGetHeader", static r => r.TryGetHeader("x-secret"u8, out _)),
         ("HeaderCount", static r => _ = r.HeaderCount),
         ("GetHeader", static r => r.GetHeader(0, out _, out _)),
