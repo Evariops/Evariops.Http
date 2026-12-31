@@ -49,7 +49,7 @@ public sealed class LeavingTests
             // Has something done once its client has left, which fails
             .Map(Verb.Get, "/fails-then/{*rest}", async exchange =>
             {
-                await using CancellationTokenRegistration then = exchange.ClientLeft.Register(static () => throw new InvalidOperationException("on purpose"));
+                _ = exchange.ClientLeft.Register(static () => throw new InvalidOperationException("on purpose")); // and is not taken back: the end of the handler might be before it
                 Begun("a").SetResult(exchange.ClientLeft);
                 await Task.Delay(Timeout.Infinite, exchange.ClientLeft);
             })
