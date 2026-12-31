@@ -1,4 +1,5 @@
 using Evariops.Http.Files;
+using Evariops.Http.WebSockets;
 
 namespace Evariops.Http;
 
@@ -121,6 +122,35 @@ public static class Routes
     /// <summary>Adds a route of PATCH whose handler is given what it asks for, and whose response is what it returns (<see cref="Routes"/>).</summary>
     /// <inheritdoc cref="Map{T}(T, Verb, string, Delegate)"/>
     public static T MapPatch<T>(this T routes, string path, Delegate handler) where T : IRoutes => throw NotGenerated(path);
+
+#pragma warning disable RS0026 // two overloads whose last parameter may be left out: a call always says its handler, whose type tells them apart
+    /// <summary>Adds a route of a WebSocket, over any version of HTTP. A client that asks for none is told so: a 426 over HTTP/1.1, or a 400.</summary>
+    /// <typeparam name="T">What it is added to.</typeparam>
+    /// <param name="routes">A server, or a router.</param>
+    /// <param name="path">The path it serves, and its parameters (<see cref="IRoutes.Add"/>).</param>
+    /// <param name="handler">What speaks with the client. The WebSocket ends with it.</param>
+    /// <param name="context">How large its messages may be, when its client is asked whether it is there, and whether messages are compressed. Nothing: as it is by default.</param>
+    /// <returns>What it was added to.</returns>
+    /// <exception cref="ArgumentException">It is no path, or it has a route of GET already, which this is one of.</exception>
+    /// <exception cref="InvalidOperationException">Requests are served already: routes are added before.</exception>
+    public static T MapWebSocket<T>(this T routes, string path, Func<WebSocketLink, ValueTask> handler, WebSocketAcceptContext? context = null) where T : IRoutes
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        return routes.MapGet(path, async exchange =>
+        {
+            using WebSocketLink socket = exchange.AcceptWebSocket(context);
+            await handler(socket).ConfigureAwait(false);
+        });
+    }
+
+    /// <summary>
+    /// Adds a route of a WebSocket whose handler takes something of the request too, <c>(string room, [FromCookie] string session, WebSocketLink socket) => ...</c>: what the others may (<see cref="Routes"/>), but for the
+    /// <see cref="Exchange"/>, whose request is over once there is a WebSocket. A client that does not send it is told so, and gets none.
+    /// </summary>
+    /// <inheritdoc cref="MapWebSocket{T}(T, string, Func{WebSocketLink, ValueTask}, WebSocketAcceptContext)"/>
+    /// <exception cref="NotSupportedException">The generator that comes with the library did not run: the compiler is no recent one of C#, or was told not to.</exception>
+    public static T MapWebSocket<T>(this T routes, string path, Delegate handler, WebSocketAcceptContext? context = null) where T : IRoutes => throw NotGenerated(path);
+#pragma warning restore RS0026
 
     private static NotSupportedException NotGenerated(string path) =>
         new($"No code was generated for the handler of '{path}': the project has to be built with the generator of Evariops.Http, which comes with its package. Without it, a handler takes the Exchange alone.");

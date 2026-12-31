@@ -35,7 +35,7 @@ public sealed partial class RequestLogTests
         .MapGet("/waits", static async x => await Task.Delay(Timeout.Infinite, x.ClientLeft))
         .MapGet("/ws", static async x =>
         {
-            using WebSocketLink socket = x.AcceptWebSocket()!;
+            using WebSocketLink socket = x.AcceptWebSocket();
             await socket.WaitAsync();
         });
 

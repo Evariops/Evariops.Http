@@ -21,14 +21,7 @@ public abstract class WebSocketFrames(int overHttp)
 
     private static readonly Router s_router = new Router().Map(Verb.Get, "/ws", static async exchange =>
     {
-        using WebSocketLink? socket = exchange.AcceptWebSocket(new() { DangerousEnableCompression = true });
-        if (socket is null)
-        {
-            if (!exchange.Response.HasStarted)
-                exchange.Respond(400);
-            return;
-        }
-
+        using WebSocketLink socket = exchange.AcceptWebSocket(new() { DangerousEnableCompression = true });
         do
         {
             while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
@@ -206,10 +199,10 @@ public abstract class WebSocketFrames(int overHttp)
     }
 
     [Theory]
-    [InlineData("Upgrade", "")]
-    [InlineData("Upgrade", "Upgrade: h2c\r\n")]
-    [InlineData("Connection", "")]
-    [InlineData("Connection", "Connection: keep-alive\r\n")]
+    [InlineData("Upgrade", "", 426)]
+    [InlineData("Upgrade", "Upgrade: h2c\r\n", 426)]
+    [InlineData("Connection", "", 426)]
+    [InlineData("Connection", "Connection: keep-alive\r\n", 426)]
     [InlineData("Sec-WebSocket-Key", "")]
     [InlineData("Sec-WebSocket-Key", "Sec-WebSocket-Key: short\r\n")]
     [InlineData("Sec-WebSocket-Version", "", 426)]

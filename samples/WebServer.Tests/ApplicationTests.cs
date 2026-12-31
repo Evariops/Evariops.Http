@@ -119,6 +119,6 @@ public sealed class ApplicationTests : IAsyncDisposable
         var into = new byte[100];
         Assert.Equal("hello", Encoding.UTF8.GetString(into, 0, (await socket.ReceiveAsync(into, Cancelled)).Count));
         using HttpResponseMessage plain = await _client.GetAsync("/live/echo", Cancelled);
-        Assert.Equal(HttpStatusCode.BadRequest, plain.StatusCode);
+        Assert.Equal(HttpStatusCode.UpgradeRequired, plain.StatusCode);
     }
 }

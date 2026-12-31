@@ -24,6 +24,7 @@ public sealed class RouteGeneratorTests
         using System.Threading.Tasks;
         using Evariops.Formats.SimdJson;
         using Evariops.Http;
+        using Evariops.Http.WebSockets;
 
         // Its own generator has not run: the attribute is all that ours sees of such a type
         [SimdJsonSerializable] public sealed partial class User;
@@ -104,6 +105,14 @@ public sealed class RouteGeneratorTests
     [InlineData("""app.MapGet("/", ([FromCookie] int[] ids) => "a");""", "EVHTTP001 [FromCookie] int[] ids")]
     [InlineData("""app.MapGet("/", ([FromHeader("x")] string[] all) => "a");""", "EVHTTP001 [FromHeader(\"x\")] string[] all")]
     [InlineData("""app.MapGet("/", ([FromHeader("a b")] string one, [FromCookie("")] string other) => "a");""", "EVHTTP001 [FromHeader(\"a b\")] string one", "EVHTTP001 [FromCookie(\"\")] string other")]
+    // A WebSocket, that MapWebSocket gives, once the request is over
+    [InlineData("""app.MapGet("/", (WebSocketLink socket) => "a");""", "EVHTTP001 WebSocketLink socket")]
+    [InlineData("""app.MapWebSocket("/", async (WebSocketLink socket, Exchange x) => { await socket.WaitAsync(); });""", "EVHTTP001 Exchange x")]
+    [InlineData("""app.MapWebSocket("/{id}", async (int id) => await Task.Yield());""", "EVHTTP001 async (int id) => await Task.Yield()")]
+    [InlineData("""app.MapWebSocket("/", (WebSocketLink socket, ReadOnlySpan<byte> name) => Task.CompletedTask);""", "EVHTTP001 ReadOnlySpan<byte> name")]
+    [InlineData("""app.MapWebSocket("/", async (WebSocketLink socket, User user) => { await socket.WaitAsync(); });""", "EVHTTP001 User user")]
+    [InlineData("""app.MapWebSocket("/", (WebSocketLink socket, int id) => { });""", "EVHTTP002 (WebSocketLink socket, int id) => { }")]
+    [InlineData("""app.MapWebSocket("/", (WebSocketLink socket, int id) => Task.FromResult("a"));""", "EVHTTP002 (WebSocketLink socket, int id) => Task.FromResult(\"a\")")]
     // A result that is no response
     [InlineData("""app.MapGet("/", () => new object());""", "EVHTTP002 () => new object()")]
     [InlineData("""app.MapGet("/", () => 1.5);""", "EVHTTP002 () => 1.5")]

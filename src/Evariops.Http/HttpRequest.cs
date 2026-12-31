@@ -7,6 +7,7 @@ using Evariops.Formats.SimdJson;
 using Evariops.Http.Json;
 using Evariops.Http.Protocol;
 using Evariops.Http.Routing;
+using Evariops.Http.WebSockets;
 
 namespace Evariops.Http;
 
@@ -122,6 +123,12 @@ public readonly struct HttpRequest
         return into.AsSpan(0, UriText.UnescapeForm(text, into));
     }
 
+    /// <summary>
+    /// Whether the client asks for a WebSocket: for a route that has something else for who does not. <see cref="Exchange.AcceptWebSocket"/> opens it, and
+    /// <see cref="Routes.MapWebSocket{T}(T, string, Func{WebSocketLink, ValueTask}, WebSocketAcceptContext)"/> is a route of nothing else.
+    /// </summary>
+    public bool IsWebSocket => _exchange.Core.IsWebSocket;
+
     // ---- Its fields -------------------------------------------------------------------------------------------
 
     /// <summary>A field of the request, by its name in any case. Those of the response are not among them.</summary>
@@ -131,15 +138,10 @@ public readonly struct HttpRequest
     public bool TryGetHeader(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => _exchange.Core.TryGetHeader(name, out value);
 
     /// <summary>How many lines of fields the head of the request has.</summary>
-    public int HeaderCount => _exchange.Core.Fields.Count;
+    public int HeaderCount => _exchange.Core.HeaderCount;
 
     /// <summary>A line of the fields, by its place among them.</summary>
-    public void GetHeader(int index, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
-    {
-        Head head = _exchange.Core.Fields;
-        name = head.NameOf(head.Fields[index]);
-        value = head.ValueAt(index);
-    }
+    public void GetHeader(int index, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => _exchange.Core.GetHeader(index, out name, out value);
 
     /// <summary>A cookie of the request. It is looked for in what the client sent, and nothing is made of the others.</summary>
     /// <param name="name">Its name, in the case that it has.</param>

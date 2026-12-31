@@ -105,7 +105,7 @@ public sealed class RequestAnalyzerTests
     [InlineData("_ = x.Response.WriteAsync(\"a\");", "EVHTTP008 x.Response.WriteAsync(\"a\")")]
     [InlineData("_ = Helpers.Read(x.Request);", "EVHTTP008 Helpers.Read(x.Request)")]
     [InlineData("async Task Say() { await Task.Yield(); x.Text(\"a\"); } _ = Say();", "EVHTTP008 Say()")]
-    [InlineData("using WebSocketLink? socket = x.AcceptWebSocket(); var waits = socket!.WaitAsync();", "EVHTTP008 socket!.WaitAsync()")]
+    [InlineData("using WebSocketLink socket = x.AcceptWebSocket(); var waits = socket.WaitAsync();", "EVHTTP008 socket.WaitAsync()")]
     public async Task There_is_no_way_out_of_a_handler(string body, params string[] said) => Assert.Equal(said, await SaidOfHandlerAsync(body));
 
     // ---- What a handler does --------------------------------------------------------------------------------------
@@ -127,7 +127,7 @@ public sealed class RequestAnalyzerTests
     [InlineData("Handler next = static y => { y.Text(\"a\"); return default; }; await next(x);")]
     [InlineData("string text = (await Helpers.Read(x.Request)).Trim(); await Task.Run(() => text.Length); x.Text(text);")]
     [InlineData("await Task.WhenAll(Task.Delay(1, x.ClientLeft), Task.Delay(1, x.ClientLeft));")]
-    [InlineData("using WebSocketLink? socket = x.AcceptWebSocket(); if (socket is null) return; do while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message)) socket.Write(kind, message); while (await socket.WaitAsync());")]
+    [InlineData("using WebSocketLink socket = x.AcceptWebSocket(); do while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message)) socket.Write(kind, message); while (await socket.WaitAsync());")]
     [InlineData("await using var file = File.Create(\"a\"); await x.Request.CopyToAsync(file);")]
     public async Task Of_what_a_handler_does_nothing_is_said(string body) => Assert.Empty(await SaidOfHandlerAsync(body));
 

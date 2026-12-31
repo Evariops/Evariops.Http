@@ -38,13 +38,17 @@ public readonly struct Exchange
         {
             ExchangeCore core = _core;
             if (_number != core.Number)
-                ThrowOver();
+                ThrowOver(_number);
             return core;
         }
     }
 
-    private static void ThrowOver() =>
-        throw new ObjectDisposedException(nameof(Exchange), "The request is over, and so is its exchange: another may be served in its place. What goes on after a handler is to take what it needs before the handler ends.");
+    /// <summary>In the place of the number of a request that has become a WebSocket.</summary>
+    internal const int OfSocket = -1;
+
+    private static void ThrowOver(int number) => throw new ObjectDisposedException(nameof(Exchange), number == OfSocket
+        ? "The request is over: it is a WebSocket now. What is needed of it is to be read before that one is accepted."
+        : "The request is over, and so is its exchange: another may be served in its place. What goes on after a handler is to take what it needs before the handler ends.");
 
     /// <summary>What the client asks.</summary>
     public ref readonly HttpRequest Request => ref Core.Request;
@@ -78,10 +82,16 @@ public readonly struct Exchange
     public Version Version => Core.Version;
 
     /// <summary>
-    /// The connection as one of WebSockets, or the stream over HTTP/2 and HTTP/3, once the client has asked for it; null when it has not. A route of GET serves both.
+    /// Opens the WebSocket that the client asks for: the connection becomes one, or the stream over HTTP/2 and HTTP/3. What the handler needs of its <see cref="Request"/> it reads before: that one is over from here on.
+    /// <see cref="Routes.MapWebSocket{T}(T, string, Func{WebSocketLink, ValueTask}, WebSocketAcceptContext)"/> does so by itself.
     /// </summary>
     /// <param name="context">How large its messages may be, when its client is asked whether it is there, and whether messages are compressed. Nothing: as it is by default.</param>
-    public WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null) => Core.AcceptWebSocket(context);
+    /// <exception cref="RequestException">
+    /// The client asks for none, or for one that cannot be opened. It is told so, unless this is caught: a 426 over HTTP/1.1, or a 400. A route that has something else for it looks at
+    /// <see cref="HttpRequest.IsWebSocket"/> first.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The request has its response already.</exception>
+    public WebSocketLink AcceptWebSocket(WebSocketAcceptContext? context = null) => Core.AcceptWebSocket(context);
 
     /// <summary>The whole response.</summary>
     public void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body) => Core.Respond(contentType, body);

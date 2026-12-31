@@ -12,9 +12,7 @@ public sealed class PingTests
 
     private static readonly Router s_router = new Router().Map(Verb.Get, "/ws", static async exchange =>
     {
-        using WebSocketLink? socket = exchange.AcceptWebSocket();
-        if (socket is null)
-            return;
+        using WebSocketLink socket = exchange.AcceptWebSocket();
         do
         {
             while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
@@ -122,7 +120,7 @@ public sealed class PingTests
         var goesOn = new TaskCompletionSource();
         var connection = new EngineConnection(new Router().Map(Verb.Get, "/ws", async exchange =>
         {
-            using WebSocketLink socket = exchange.AcceptWebSocket()!;
+            using WebSocketLink socket = exchange.AcceptWebSocket();
             await goesOn.Task;
             while (await socket.WaitAsync())
             {

@@ -21,7 +21,7 @@ public sealed class AcceptContextTests
         {
             Router router = new Router().MapGet("/ws", async exchange =>
             {
-                using WebSocketLink socket = exchange.AcceptWebSocket(context)!;
+                using WebSocketLink socket = exchange.AcceptWebSocket(context);
                 do
                 {
                     while (socket.TryRead(out _, out ReadOnlySpan<byte> message))

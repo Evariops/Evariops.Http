@@ -21,19 +21,11 @@ internal static class Live
             }
         });
 
-        routes.MapGet("/echo", EchoAsync);
+        routes.MapWebSocket("/echo", EchoAsync, new() { MaxMessageSize = 64 * 1024 }); // who asks for something else is told what there is
     }
 
-    private static async ValueTask EchoAsync(Exchange exchange)
+    private static async ValueTask EchoAsync(WebSocketLink socket)
     {
-        using WebSocketLink? socket = exchange.AcceptWebSocket(new() { MaxMessageSize = 64 * 1024 });
-        if (socket is null)
-        {
-            if (!exchange.Response.HasStarted)
-                exchange.Problem(400, "This is a WebSocket: ask for one.");
-            return;
-        }
-
         do
         {
             while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))

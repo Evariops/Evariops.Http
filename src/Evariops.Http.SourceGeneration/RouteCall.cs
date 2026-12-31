@@ -16,7 +16,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
 
     private static readonly SymbolDisplayFormat s_full = SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
-    public static bool IsName(string name) => name is "Map" or "MapGet" or "MapPost" or "MapPut" or "MapDelete" or "MapPatch";
+    public static bool IsName(string name) => name is "Map" or "MapGet" or "MapPost" or "MapPut" or "MapDelete" or "MapPatch" or "MapWebSocket";
 
     /// <summary>Null when the call is another's, or has nothing for us to do.</summary>
     public static RouteCall? Read(InvocationExpressionSyntax syntax, SemanticModel model, CancellationToken cancel)
@@ -60,12 +60,13 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
     /// <summary>Writes the handler of one call.</summary>
     private sealed class HandlerWriter(IInvocationOperation call, InvocationExpressionSyntax syntax, IArgumentOperation handler, SemanticModel model, CancellationToken cancel)
     {
-        private const string Bytes = "global::System.ReadOnlySpan<byte>", Return = "\u0002"; // the last stands for what the method returns, once that is known
+        private const string Bytes = "global::System.ReadOnlySpan<byte>", Context = "global::Evariops.Http.WebSockets.WebSocketAcceptContext?", Return = "\u0002"; // the last stands for what the method returns, once that is known
 
         private readonly List<Problem> _problems = [];
         private readonly StringBuilder _body = new(), _reads = new(); // the body first: nothing of a span goes over what is waited for
         private readonly string? _path = call.Arguments.FirstOrDefault(static a => a.Parameter?.Name == "path")?.Value.ConstantValue is { HasValue: true, Value: string path } ? path : null;
-        private bool _hasBody;
+        private readonly bool _isSocket = call.TargetMethod.Name == "MapWebSocket";
+        private bool _hasBody, _hasSocket;
         private readonly HashSet<string> _taken = new(StringComparer.OrdinalIgnoreCase);
 
         public RouteCall Write()
@@ -80,21 +81,25 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             string[] arguments = [.. method.Parameters.Select(Read)];
             if (!method.Parameters.Any(static p => IsOurs(p.Type, "Exchange")))
                 TellUnused();
-            string? answer = Answer(method, $"serves({string.Join(", ", arguments)})", out bool isAsync);
+            string served = $"serves({string.Join(", ", arguments)})";
+            string? answer = _isSocket ? Speak(method, served) : null;
+            bool isAsync = _isSocket;
+            if (!_isSocket)
+                answer = Answer(method, served, out isAsync);
             if (_problems.Any(static p => p.Rule.DefaultSeverity == DiagnosticSeverity.Error) || answer is null || model.GetInterceptableLocation(syntax, cancel) is not { } place)
                 return Done(null);
 
             // The lambda's own type may have no name: that of another lambda of the same form is the same
             string itself = type is { CanBeReferencedByName: true } ? $"({type.ToDisplayString(s_full)})handler" : $"Reading.As(handler, static {TypeOf(method.ReturnType)} ({string.Join(", ", method.Parameters.Select(Form))}) => throw null!)";
-            string verb = call.TargetMethod.Name == "Map" ? "global::Evariops.Http.Verb verb, " : "", name = call.TargetMethod.Name;
+            string verb = call.TargetMethod.Name == "Map" ? "global::Evariops.Http.Verb verb, " : "", name = call.TargetMethod.Name, context = _isSocket ? $", {Context} context" : "";
             string body = _body.Append(_reads).Replace(Return, isAsync ? "return;" : "return default;").ToString();
             return Done($$"""
                         /// <summary>{{Comment($"{name}(\"{_path ?? "..."}\"), {place.GetDisplayLocation()}")}}</summary>
                         {{place.GetInterceptsLocationAttributeSyntax()}}
-                        public static TRoutes {{name}}{{Number}}<TRoutes>(this TRoutes routes, {{verb}}string path, global::System.Delegate handler) where TRoutes : global::Evariops.Http.IRoutes
+                        public static TRoutes {{name}}{{Number}}<TRoutes>(this TRoutes routes, {{verb}}string path, global::System.Delegate handler{{context}}) where TRoutes : global::Evariops.Http.IRoutes
                         {
                             var serves = {{itself}};
-                            return global::Evariops.Http.Routes.{{name}}(routes, {{(verb.Length > 0 ? "verb, " : "")}}path, (global::Evariops.Http.Handler)({{(isAsync ? "async " : "")}}exchange =>
+                            return global::Evariops.Http.Routes.{{(_isSocket ? "MapGet" : name)}}(routes, {{(verb.Length > 0 ? "verb, " : "")}}path, (global::Evariops.Http.Handler)({{(isAsync ? "async " : "")}}exchange =>
                             {
                 {{body}}                {{answer}}
                 {{(isAsync ? "" : "                return default;\n")}}            }));
@@ -153,8 +158,14 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
         /// <summary>Writes how a parameter is read, and gives what the handler is given.</summary>
         private string Read(IParameterSymbol parameter, int index)
         {
-            if (IsOurs(parameter.Type, "Exchange") && parameter.RefKind == RefKind.None)
+            if (IsOurs(parameter.Type, "Exchange") && parameter.RefKind == RefKind.None && !_isSocket)
                 return "exchange";
+            if (IsSocket(parameter.Type) && parameter.RefKind == RefKind.None && _isSocket)
+            {
+                _hasSocket = true;
+                return "socket";
+            }
+
             if (IsOf(parameter.Type, "CancellationToken", "System", "Threading") && parameter.RefKind == RefKind.None)
                 return "exchange.ClientLeft";
 
@@ -362,6 +373,12 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
         {
             if (parameter.RefKind != RefKind.None || parameter.IsParams)
                 return "it is no plain parameter";
+            if (IsSocket(type))
+                return "MapWebSocket is what gives it";
+            if (_isSocket && IsOurs(type, "Exchange"))
+                return "its request is over once there is a WebSocket. Take what you need of it by other parameters: a string, a [FromHeader], a [FromCookie]";
+            if (_isSocket && IsBytes(type))
+                return "it is the memory of the request, that is over once there is a WebSocket. Take a string";
             if (!IsNameable(type))
                 return "generated code cannot name its type, which is private, of its file alone or generic";
             if (source is not null && !IsToken(source.Name))
@@ -374,7 +391,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             {
                 return parameter.HasExplicitDefaultValue ? "a value in JSON has no default one: it may be null instead"
                     : isList && type is not IArrayTypeSymbol ? "a list in JSON is an array here"
-                    : call.TargetMethod.Name == "MapGet" ? "it is the body of the request, that a GET has not"
+                    : _isSocket || call.TargetMethod.Name == "MapGet" ? "it is the body of the request, that a GET has not"
                     : _hasBody ? "a request has one body, which another parameter is"
                     : null;
             }
@@ -480,6 +497,19 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             if (isAwaited)
                 type = (type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault();
             return type is { NullableAnnotation: NullableAnnotation.None };
+        }
+
+        private static bool IsSocket(ITypeSymbol type) => IsOf(type, "WebSocketLink", "Evariops", "Http", "WebSockets");
+
+        /// <summary>What opens a WebSocket, once all that the handler takes of the request was read, and lasts as long as the handler. Null when that is not known.</summary>
+        private string? Speak(IMethodSymbol method, string called)
+        {
+            if (!_hasSocket)
+                _problems.Add(Problem.At(Problem.Parameter, handler.Syntax, "WebSocketLink", "it has no parameter for it, and speaks with nobody"));
+            if (method.ReturnType is { Name: "Task" or "ValueTask" } type && IsOf(type, type.Name, "System", "Threading", "Tasks") && type is INamedTypeSymbol { TypeArguments.Length: 0 })
+                return $"using var socket = exchange.AcceptWebSocket(context);\n                await {called}.ConfigureAwait(false);";
+            _problems.Add(Problem.At(Problem.Result, handler.Syntax, method.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), "a WebSocket has none, and lasts as long as its handler. Return a Task or a ValueTask"));
+            return null;
         }
 
         /// <summary>What sends the result of a call, within a method that waits or not: it waits if its handler does, or for a body. Null when nothing can.</summary>

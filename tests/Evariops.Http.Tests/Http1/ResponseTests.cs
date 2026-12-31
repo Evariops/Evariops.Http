@@ -209,7 +209,7 @@ public sealed class ResponseTests
     [Fact]
     public async Task Another_version_of_WebSockets_is_told_which_one_is_served()
     {
-        string answer = await EngineConnection.AnswerAsync(Answers(static exchange => Assert.Null(exchange.AcceptWebSocket())),
+        string answer = await EngineConnection.AnswerAsync(Answers(static exchange => exchange.AcceptWebSocket()),
             "GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 12\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
         Assert.StartsWith("HTTP/1.1 426 ", answer);
         Assert.Contains("sec-websocket-version: 13\r\n", answer);

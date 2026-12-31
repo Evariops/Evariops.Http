@@ -9,9 +9,7 @@ public sealed class StoppingTests
 
     private static readonly Router s_router = new Router().Map(Verb.Get, "/ws", static async exchange =>
     {
-        using WebSocketLink? socket = exchange.AcceptWebSocket();
-        if (socket is null)
-            return;
+        using WebSocketLink socket = exchange.AcceptWebSocket();
         do
         {
             while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
@@ -43,8 +41,8 @@ public sealed class StoppingTests
         var connection = new EngineConnection(new Router().Map(Verb.Get, "/ws", async exchange =>
         {
             await goesOn.Task;
-            using WebSocketLink? socket = exchange.AcceptWebSocket();
-            while (await socket!.WaitAsync())
+            using WebSocketLink socket = exchange.AcceptWebSocket();
+            while (await socket.WaitAsync())
             {
             }
         }), isHttp2: true);

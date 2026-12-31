@@ -39,7 +39,7 @@ public sealed class MemoryClientTests : IAsyncDisposable
             })
             .MapGet("/ws", static async x =>
             {
-                using WebSocketLink socket = x.AcceptWebSocket()!;
+                using WebSocketLink socket = x.AcceptWebSocket();
                 do
                 {
                     while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))

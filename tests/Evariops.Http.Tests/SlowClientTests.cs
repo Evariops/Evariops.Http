@@ -33,7 +33,7 @@ public sealed class SlowClientTests
         })
         .Map(Verb.Get, "/ws", static async exchange =>
         {
-            using WebSocketLink socket = exchange.AcceptWebSocket()!;
+            using WebSocketLink socket = exchange.AcceptWebSocket();
             do
             {
                 while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))

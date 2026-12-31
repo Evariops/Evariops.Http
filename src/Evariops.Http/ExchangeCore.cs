@@ -256,6 +256,16 @@ internal abstract class ExchangeCore
     /// <summary>All of its fields, for who looks for several.</summary>
     internal Head Fields => Head;
 
+    /// <inheritdoc cref="HttpRequest.HeaderCount"/>
+    internal int HeaderCount => Head.Count;
+
+    /// <inheritdoc cref="HttpRequest.GetHeader"/>
+    internal void GetHeader(int index, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        name = Head.NameOf(Head.Fields[index]);
+        value = Head.ValueAt(index);
+    }
+
     /// <inheritdoc cref="HttpRequest.TryGetHeader"/>
     internal bool TryGetHeader(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => Head.TryGet(name, out value);
 
@@ -423,6 +433,14 @@ internal abstract class ExchangeCore
         {
             if (refused.Status == 415)
                 WriteField("accept"u8, JsonBodies.ContentType); // the one type that we ask for ourselves (RFC 9110, 15.5.16)
+            if (refused.IsOfWebSocket)
+                WriteField("sec-websocket-version"u8, "13"u8); // RFC 6455, 4.4
+            if (refused.Status == 426) // RFC 9110, 15.5.22
+            {
+                WriteField("upgrade"u8, "websocket"u8);
+                WriteField("connection"u8, "upgrade"u8);
+            }
+
             Problem(refused.Status, detail);
             return;
         }
@@ -480,6 +498,20 @@ internal abstract class ExchangeCore
         JsonBodies.Respond(this, ProblemDetails.Of(status, detail));
     }
 
+    // ---- As a WebSocket ---------------------------------------------------------------------------------------
+
+    /// <inheritdoc cref="HttpRequest.IsWebSocket"/>
+    internal abstract bool IsWebSocket { get; }
+
+    /// <summary>Opens the one that the client asks for, or throws what it is told.</summary>
+    private protected abstract WebSocketLink Open(WebSocketAcceptContext context);
+
     /// <inheritdoc cref="Exchange.AcceptWebSocket"/>
-    internal virtual WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null) => null;
+    internal WebSocketLink AcceptWebSocket(WebSocketAcceptContext? context)
+    {
+        CheckNotStarted();
+        WebSocketLink link = Open(context ?? WebSocketAcceptContext.Default);
+        HttpRequest.Renumber(in _request, Exchange.OfSocket); // over HTTP/1.1 its memory is given back already: it is to be read no more over any version
+        return link;
+    }
 }

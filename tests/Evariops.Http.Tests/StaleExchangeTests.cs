@@ -54,6 +54,7 @@ public sealed class StaleExchangeTests
         ("TryGetQuery", static r => r.TryGetQuery("q"u8, out _)),
         ("TryGetQuery", static r => r.TryGetQuery("q"u8, out int _)),
         ("GetQueryValues", static r => r.GetQueryValues("q"u8)),
+        ("IsWebSocket", static r => _ = r.IsWebSocket),
         ("TryGetHeader", static r => r.TryGetHeader("x-secret"u8, out _)),
         ("HeaderCount", static r => _ = r.HeaderCount),
         ("GetHeader", static r => r.GetHeader(0, out _, out _)),
@@ -298,7 +299,7 @@ public sealed class StaleExchangeTests
         Router router = new Router()
             .MapGet("/ws", x =>
             {
-                old = x.AcceptWebSocket()!;
+                old = x.AcceptWebSocket();
                 old.Write(MessageKind.Text, "hello"u8);
             })
             .MapGet("/next", async x =>

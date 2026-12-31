@@ -198,7 +198,7 @@ public abstract class HttpServerTests
     {
         await using HttpServer server = Started(new Router().Map(Verb.Get, "/", static async exchange =>
         {
-            using WebSocketLink socket = exchange.AcceptWebSocket()!;
+            using WebSocketLink socket = exchange.AcceptWebSocket();
             do
             {
                 while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))

@@ -2,7 +2,7 @@ using Evariops.Http.Hosting;
 
 namespace Evariops.Http.WebSockets;
 
-/// <summary>How a WebSocket is accepted (<see cref="Exchange.AcceptWebSocket"/>). What ASP.NET Core has too has its name here, and does the same.</summary>
+/// <summary>How a WebSocket is accepted (<see cref="Routes.MapWebSocket{T}(T, string, Func{WebSocketLink, ValueTask}, WebSocketAcceptContext)"/>, <see cref="Exchange.AcceptWebSocket"/>). What ASP.NET Core has too has its name here, and does the same.</summary>
 public sealed class WebSocketAcceptContext
 {
     private const int MostHeld = 1 << 30; // in one piece of memory

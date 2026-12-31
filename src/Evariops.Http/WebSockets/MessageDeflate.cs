@@ -32,9 +32,9 @@ internal static class MessageDeflate
     /// <summary>The first offer of the client that can be taken. The window that it lets the server use, or 0: none can, and nothing is compressed.</summary>
     public static int Negotiate(ExchangeCore exchange)
     {
-        for (int i = 0; i < exchange.Request.HeaderCount; i++)
+        for (int i = 0; i < exchange.HeaderCount; i++)
         {
-            exchange.Request.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> offers);
+            exchange.GetHeader(i, out ReadOnlySpan<byte> name, out ReadOnlySpan<byte> offers);
             if (!Ascii.EqualsIgnoreCase(name, "sec-websocket-extensions"u8))
                 continue;
             while (!offers.IsEmpty)

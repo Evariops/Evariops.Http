@@ -1093,25 +1093,19 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     // ---- WebSockets -----------------------------------------------------------------------------------------
 
-    internal override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
-    {
-        context ??= WebSocketAcceptContext.Default;
-        if (Verb != Verb.Get || _turn.IsOld || _turn.IsChunked || _turn.Length > 0 || _turn.Stage != Stage.Nothing
-            || !TryGetHeader("upgrade"u8, out ReadOnlySpan<byte> upgrade) || !Grammar.Has(upgrade, "websocket"u8)
-            || !TryGetHeader("connection"u8, out ReadOnlySpan<byte> connection) || !Grammar.Has(connection, "upgrade"u8)
-            || !TryGetHeader("sec-websocket-key"u8, out ReadOnlySpan<byte> key) || !WebSocketLink.IsKey(key))
-        {
-            return null;
-        }
+    internal override bool IsWebSocket => Verb == Verb.Get && !_turn.IsOld && TryGetHeader("upgrade"u8, out ReadOnlySpan<byte> upgrade) && Grammar.Has(upgrade, "websocket"u8)
+        && TryGetHeader("connection"u8, out ReadOnlySpan<byte> connection) && Grammar.Has(connection, "upgrade"u8);
 
+    private protected override WebSocketLink Open(WebSocketAcceptContext context)
+    {
+        if (!IsWebSocket)
+            throw RequestException.OfWebSocket(_turn.IsOld ? 400 : 426, RequestException.NoWebSocket);
         if (!TryGetHeader("sec-websocket-version"u8, out ReadOnlySpan<byte> version) || !version.SequenceEqual("13"u8))
-        {
-            WriteField("sec-websocket-version"u8, "13"u8);
-            WriteField("upgrade"u8, "websocket"u8);
-            WriteField("connection"u8, "upgrade"u8);
-            Respond(426);
-            return null;
-        }
+            throw RequestException.OfWebSocket(426, RequestException.NoSuchWebSocket);
+        if (!TryGetHeader("sec-websocket-key"u8, out ReadOnlySpan<byte> key) || !WebSocketLink.IsKey(key))
+            throw RequestException.OfWebSocket(400, "The header 'sec-websocket-key' has to be 16 bytes in base64.");
+        if (_turn.IsChunked || _turn.Length > 0)
+            throw RequestException.OfWebSocket(400, "A request for a WebSocket has no body.");
 
         int window = context.DangerousEnableCompression ? MessageDeflate.Negotiate(this) : 0;
         Span<byte> span = output.GetSpan(192 + 32 + MessageDeflate.MostAnswer);

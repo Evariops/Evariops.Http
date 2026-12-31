@@ -81,9 +81,7 @@ public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = fals
 
     private static async ValueTask Echo(Exchange exchange)
     {
-        using WebSocketLink? socket = exchange.AcceptWebSocket(new() { DangerousEnableCompression = true });
-        if (socket is null)
-            return;
+        using WebSocketLink socket = exchange.AcceptWebSocket(new() { DangerousEnableCompression = true });
         do
         {
             while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))

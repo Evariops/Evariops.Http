@@ -14,6 +14,9 @@ public sealed class RequestException(int status, string reason) : Exception(reas
     /// <summary>What the client is told, where it can do something about it: nothing of the application, but what it has to send.</summary>
     internal string? Detail { get; init; }
 
+    /// <summary>Whether the client is told which WebSockets are served.</summary>
+    internal bool IsOfWebSocket { get; init; }
+
     [DoesNotReturn]
     internal static void Throw(int status, string reason) => throw new RequestException(status, reason);
 
@@ -23,4 +26,10 @@ public sealed class RequestException(int status, string reason) : Exception(reas
 
     [DoesNotReturn]
     internal static void ThrowTooLarge(long most) => throw new RequestException(413, "The body is too large.") { Detail = $"The body may have {most} bytes at the most." };
+
+    /// <summary>Of a request that opens no WebSocket, where there is one.</summary>
+    internal static RequestException OfWebSocket(int status, string detail) => new(status, "The request opens no WebSocket.") { Detail = detail, IsOfWebSocket = true };
+
+    /// <summary>What its client is told, over any version of HTTP.</summary>
+    internal const string NoWebSocket = "This is a WebSocket, and the request asks for none.", NoSuchWebSocket = "The version of the WebSocket has to be 13.";
 }

@@ -246,17 +246,14 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
     /// <summary>Whoever waits for more of the body goes on, and sees that it is told to stop.</summary>
     private protected abstract void WakeReader();
 
-    internal override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
+    internal override bool IsWebSocket => _turn.AsksForSocket;
+
+    private protected override WebSocketLink Open(WebSocketAcceptContext context)
     {
-        context ??= WebSocketAcceptContext.Default;
-        if (!_turn.AsksForSocket || HasStarted)
-            return null;
+        if (!IsWebSocket)
+            throw RequestException.OfWebSocket(400, RequestException.NoWebSocket);
         if (TryGetHeader("sec-websocket-version"u8, out ReadOnlySpan<byte> version) && !version.SequenceEqual("13"u8))
-        {
-            WriteField("sec-websocket-version"u8, "13"u8);
-            Respond(400);
-            return null;
-        }
+            throw RequestException.OfWebSocket(400, RequestException.NoSuchWebSocket);
 
         int window = context.DangerousEnableCompression ? MessageDeflate.Negotiate(this) : 0;
         if (window != 0)

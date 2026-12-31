@@ -14,7 +14,7 @@ Evariops.Http.CookieOptions.SameSite.init -> void
 Evariops.Http.CookieOptions.Secure.get -> bool
 Evariops.Http.CookieOptions.Secure.init -> void
 Evariops.Http.Exchange
-Evariops.Http.Exchange.AcceptWebSocket(Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> Evariops.Http.WebSockets.WebSocketLink?
+Evariops.Http.Exchange.AcceptWebSocket(Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> Evariops.Http.WebSockets.WebSocketLink!
 Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 Evariops.Http.Exchange.ClientLeft.get -> System.Threading.CancellationToken
 Evariops.Http.Exchange.Exchange() -> void
@@ -73,6 +73,7 @@ Evariops.Http.HttpRequest.GetHeader(int index, out System.ReadOnlySpan<byte> nam
 Evariops.Http.HttpRequest.GetQueryValues(System.ReadOnlySpan<byte> name) -> Evariops.Http.QueryValues
 Evariops.Http.HttpRequest.HeaderCount.get -> int
 Evariops.Http.HttpRequest.HttpRequest() -> void
+Evariops.Http.HttpRequest.IsWebSocket.get -> bool
 Evariops.Http.HttpRequest.MaxRequestBodySize.get -> long?
 Evariops.Http.HttpRequest.MaxRequestBodySize.set -> void
 Evariops.Http.HttpRequest.Path.get -> System.ReadOnlySpan<byte>
@@ -290,6 +291,8 @@ static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, System.Deleg
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange>! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Delegate! handler) -> T
+static Evariops.Http.Routes.MapWebSocket<T>(this T routes, string! path, System.Delegate! handler, Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> T
+static Evariops.Http.Routes.MapWebSocket<T>(this T routes, string! path, System.Func<Evariops.Http.WebSockets.WebSocketLink!, System.Threading.Tasks.ValueTask>! handler, Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> T
 static Evariops.Http.Tls.TlsCertificate.ForDevelopment(string? directory = null) -> Evariops.Http.Tls.TlsCertificate!
 static Evariops.Http.Tls.TlsCryptography.DotNet.get -> Evariops.Http.Tls.TlsCryptography!
 static Evariops.Http.Tls.TlsProfile.Compatible.get -> Evariops.Http.Tls.TlsProfile!

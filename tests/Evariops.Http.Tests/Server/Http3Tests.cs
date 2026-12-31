@@ -81,10 +81,10 @@ public abstract class Http3Tests : IAsyncDisposable
             .Map(Verb.Post, "/test.Echo/{*rest}", Echo)
             .Map(Verb.Get, "/ws", static async exchange =>
             {
-                using WebSocketLink? socket = exchange.AcceptWebSocket();
+                using WebSocketLink socket = exchange.AcceptWebSocket();
                 do
                 {
-                    while (socket!.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
+                    while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
                         socket.Write(kind, message);
                 }
                 while (await socket.WaitAsync());

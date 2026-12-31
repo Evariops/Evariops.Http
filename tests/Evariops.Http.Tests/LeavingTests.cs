@@ -75,7 +75,7 @@ public sealed class LeavingTests
             })
             .Map(Verb.Get, "/ws/{*rest}", async exchange =>
             {
-                using WebSocketLink socket = exchange.AcceptWebSocket()!;
+                using WebSocketLink socket = exchange.AcceptWebSocket();
                 Begun("ws").SetResult(exchange.ClientLeft);
                 await Task.Delay(Timeout.Infinite, exchange.ClientLeft);
             });

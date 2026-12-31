@@ -37,7 +37,7 @@ public sealed class HeldMemory
         .Map(Verb.Post, "/unread", static _ => new ValueTask(new TaskCompletionSource().Task))
         .Map(Verb.Get, "/ws", static async exchange =>
         {
-            using WebSocketLink socket = exchange.AcceptWebSocket()!;
+            using WebSocketLink socket = exchange.AcceptWebSocket();
             do
             {
                 while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))

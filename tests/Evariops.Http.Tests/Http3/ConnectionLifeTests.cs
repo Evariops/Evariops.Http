@@ -76,9 +76,7 @@ public sealed class ConnectionLifeTests
                 await _goesOn.Task;
             }
 
-            using WebSocketLink? socket = exchange.AcceptWebSocket();
-            if (socket is null)
-                return;
+            using WebSocketLink socket = exchange.AcceptWebSocket();
             do
             {
                 while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))

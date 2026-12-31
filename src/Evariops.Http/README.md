@@ -275,19 +275,9 @@ exchange.Response.MayBeCompressed = false;
 
 ## WebSockets
 
-A route of GET takes them, over each version of HTTP:
-
 ```csharp
-app.MapGet("/ws", async exchange =>
+app.MapWebSocket("/echo", async socket =>
 {
-    using WebSocketLink? socket = exchange.AcceptWebSocket(new() { MaxMessageSize = 4 * 1024 * 1024 });
-    if (socket is null)
-    {
-        if (!exchange.Response.HasStarted)
-            exchange.Respond(400); // it did not ask for one
-        return;
-    }
-
     do
     {
         while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message))
@@ -297,7 +287,32 @@ app.MapGet("/ws", async exchange =>
 });
 ```
 
-Messages come whole. What `AcceptWebSocket` may be told has the names of ASP.NET Core's `WebSocketAcceptContext`:
+It is the same over each version of HTTP. Messages come whole, and the WebSocket ends with its handler. A client that asks for none is told so, and nobody has to look: a `426` over HTTP/1.1, a `400` over the others.
+
+What the handler wants of the request it takes by parameters, as any other does. They are read before there is a WebSocket, and who sends something else gets a `400` and none:
+
+```csharp
+app.MapWebSocket("/chat/{room}", async (string room, [FromCookie("session")] string token, WebSocketLink socket) => ..., new() { MaxMessageSize = 64 * 1024 });
+```
+
+A route that has something else for who asks for none, or that has to refuse some, is one of GET: it looks at `IsWebSocket`, and opens it by `AcceptWebSocket`. The request is over from there on, so what is needed of it is
+read before.
+
+```csharp
+app.MapGet("/live", async exchange =>
+{
+    if (!exchange.Request.IsWebSocket)
+    {
+        exchange.Html(page);
+        return;
+    }
+
+    using WebSocketLink socket = exchange.AcceptWebSocket();
+    ...
+});
+```
+
+What either may be told has the names of ASP.NET Core's `WebSocketAcceptContext`:
 
 | | Unless you say otherwise | |
 |:--|:--|:--|
