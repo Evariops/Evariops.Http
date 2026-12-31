@@ -9,7 +9,7 @@ namespace Evariops.Http.WebSockets;
 
 /// <summary>
 /// The compression of messages (RFC 7692). Each is compressed by itself, in both directions, which the RFC lets a server ask for: what a connection would
-/// keep between two of them, some hundreds of KiB, is the thread's, and one that waits holds none of it.
+/// keep between two of them, some hundreds of KiB, is that of whoever compresses one, and one that waits holds none of it.
 /// </summary>
 internal static class MessageDeflate
 {
@@ -18,11 +18,11 @@ internal static class MessageDeflate
 
     private const int LargestWindow = 15, SmallestWindow = 9; // 8 is one that zlib itself does not write
 
-    [ThreadStatic]
-    private static ZlibStreamEncoder?[]? t_encoders; // by their window
+    /// <summary>By their window.</summary>
+    private static readonly Spare<ZlibStreamEncoder>[] s_encoders =
+        [.. Enumerable.Range(0, LargestWindow + 1).Select(static window => new Spare<ZlibStreamEncoder>(() => new ZlibStreamEncoder(level: 1, ZlibFormat.Deflate, window), most: 2))];
 
-    [ThreadStatic]
-    private static ZlibStreamDecoder? t_decoder;
+    private static readonly Spare<ZlibStreamDecoder> s_decoders = new(static () => new ZlibStreamDecoder(ZlibFormat.Deflate), most: 2);
 
     /// <summary>What a flush ends with, and is not sent (RFC 7692, 7.2.1).</summary>
     private static ReadOnlySpan<byte> Tail => [0, 0, 0xFF, 0xFF];
@@ -106,8 +106,15 @@ internal static class MessageDeflate
     /// <summary>Compresses a message. False, and nothing is written, when it would not be smaller.</summary>
     public static bool TryCompress(ReadOnlySpan<byte> message, int window, PooledBuffer into)
     {
-        ZlibStreamEncoder encoder = (t_encoders ??= new ZlibStreamEncoder?[LargestWindow + 1])[window] ??= new ZlibStreamEncoder(level: 1, ZlibFormat.Deflate, window);
-        encoder.Reset();
+        ZlibStreamEncoder encoder = s_encoders[window].Take();
+        encoder.Reset(); // of what whoever had it before has compressed
+        bool isSmaller = TryCompress(encoder, message, into);
+        s_encoders[window].Give(encoder);
+        return isSmaller;
+    }
+
+    private static bool TryCompress(ZlibStreamEncoder encoder, ReadOnlySpan<byte> message, PooledBuffer into)
+    {
         for (int at = 0; ; )
         {
             OperationStatus status = encoder.Compress(message[at..], into.GetSpan(4096), out int used, out int written, isFinalBlock: false);
@@ -147,10 +154,13 @@ internal static class MessageDeflate
     /// </summary>
     public static int Decompress(ReadOnlySpan<byte> compressed, PooledBuffer into, int most, ref HeldShare share)
     {
-        ZlibStreamDecoder decoder = t_decoder ??= new ZlibStreamDecoder(ZlibFormat.Deflate);
+        ZlibStreamDecoder decoder = s_decoders.Take();
         decoder.Reset();
         int held = compressed.Length, code = Feed(decoder, compressed, into, most, held, ref share);
-        return code != 0 ? code : Feed(decoder, Tail, into, most, held, ref share);
+        if (code == 0)
+            code = Feed(decoder, Tail, into, most, held, ref share);
+        s_decoders.Give(decoder);
+        return code;
     }
 
     private static int Feed(ZlibStreamDecoder decoder, ReadOnlySpan<byte> source, PooledBuffer into, int most, int held, ref HeldShare share)

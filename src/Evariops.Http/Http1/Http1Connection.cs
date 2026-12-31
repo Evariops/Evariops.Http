@@ -47,6 +47,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private bool _isCounted;     // it has its share already
     private bool _unflushed;
     private bool _isReading;     // the rest of a body is waited for
+    private Head? _spareHead;    // for the next of the requests that came together: a connection that waits holds none
 
     /// <summary>What is of one request and of its response, beside what each version has of them: made anew as the next one begins (<see cref="BeginRequest"/>), as that is.</summary>
     private struct Turn
@@ -97,7 +98,11 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             {
                 ValueTask<ReadResult> reading = input.ReadAsync();
                 if (!reading.IsCompleted)
+                {
+                    GiveHeadBack();
                     watch.Waits(_buffer.IsEmpty ? ConnectionWatch.For.Request : ConnectionWatch.For.Head);
+                }
+
                 ReadResult read = await reading.ConfigureAwait(false);
                 _buffer = read.Buffer;
                 _inputEnded = read.IsCompleted;
@@ -199,6 +204,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             watch.Waits(ConnectionWatch.For.Nothing);
             if (_turn.Stage != Stage.Upgraded)
                 ReturnHead();
+            GiveHeadBack();
         }
     }
 
@@ -274,10 +280,16 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 EndTurn(); // for who was told
         }
 
-        Head?.Return();
-        Head = null!;
+        Head?.Clear();
+        (_spareHead, Head) = (Head ?? _spareHead, null!);
         if (!_isCounted) // otherwise its response is still here: once that has left
             _share.TryHold(0);
+    }
+
+    private void GiveHeadBack()
+    {
+        _spareHead?.Return();
+        _spareHead = null;
     }
 
     private void TakeHeld()
@@ -310,7 +322,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
         if (length > watch.Limits.MaxRequestHeadersTotalSize)
             RefuseLarge();
-        Head head = Head = Head.Rent();
+        Head head = Head = _spareHead ?? Head.Rent();
+        _spareHead = null;
         head.Ensure(length);
         if (first.Length >= length)
             first[..length].CopyTo(head.Bytes);
@@ -1094,6 +1107,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _turn.Stage = Stage.Upgraded;
         Status = 101;
         ReturnHead(); // a connection of WebSockets lasts: it holds nothing of the request that began it
+        GiveHeadBack();
         return _turn.Link = new WebSocketLink(input, output, _buffer, watch, stream: null, window, context);
     }
 }

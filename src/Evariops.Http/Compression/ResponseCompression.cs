@@ -3,6 +3,7 @@ using System.Buffers.Text;
 using System.Text;
 using ManagedCompressions.Brotli;
 using ManagedCompressions.Zlib;
+using Evariops.Http.Buffers;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Compression;
@@ -19,11 +20,8 @@ internal static class ResponseCompression
 
     private const int Least = 256; // below, the headers weigh more than what is gained
 
-    [ThreadStatic]
-    private static BrotliCompressor? t_brotli;
-
-    [ThreadStatic]
-    private static ZlibCompressor? t_gzip;
+    private static readonly Spare<BrotliCompressor> s_brotli = new(static () => new BrotliCompressor(quality: 1), most: 2);
+    private static readonly Spare<ZlibCompressor> s_gzip = new(static () => new ZlibCompressor(1, ZlibFormat.Gzip), most: 2);
 
     /// <summary>A response that the server makes itself, as JSON: what the client takes is looked at once there is something to gain, and unless somebody has said that it is not to be.</summary>
     public static void RespondUnlessTold(ExchangeCore exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
@@ -44,9 +42,21 @@ internal static class ResponseCompression
         }
 
         byte[] into = ArrayPool<byte>.Shared.Rent(coding == Coding.Brotli ? BrotliCompressor.GetMaxCompressedLength(body.Length) : ZlibCompressor.GetMaxCompressedLength(body.Length, ZlibFormat.Gzip));
-        bool isDone = coding == Coding.Brotli
-            ? (t_brotli ??= new BrotliCompressor(quality: 1)).TryCompress(body, into, out int length)
-            : (t_gzip ??= new ZlibCompressor(1, ZlibFormat.Gzip)).TryCompress(body, into, out length);
+        bool isDone;
+        int length;
+        if (coding == Coding.Brotli)
+        {
+            BrotliCompressor compressor = s_brotli.Take();
+            isDone = compressor.TryCompress(body, into, out length);
+            s_brotli.Give(compressor);
+        }
+        else
+        {
+            ZlibCompressor compressor = s_gzip.Take();
+            isDone = compressor.TryCompress(body, into, out length);
+            s_gzip.Give(compressor);
+        }
+
         isDone &= length < body.Length;
         exchange.AddKnown("vary"u8, "accept-encoding"u8);
         if (isDone)

@@ -11,13 +11,11 @@ namespace Evariops.Http.Json;
 /// <summary>Bodies of JSON, by Evariops.Formats.SimdJson: the types that it knows how to read and write have the code for it, and nothing is looked up as they are.</summary>
 internal static class JsonBodies
 {
-    private const int MostKept = 64 * 1024; // what a thread keeps from a response to the next: a larger one is rare, or its buffer is not what counts
+    private const int MostKept = 64 * 1024; // what is kept from a response to the next: a larger one is rare, or its buffer is not what counts
 
-    [ThreadStatic]
-    private static SimdJsonSerializer? t_serializer;
-
-    [ThreadStatic]
-    private static SimdJsonParser? t_parser;
+    // Whoever takes one has it alone until it gives it back: a value may have code of its own, and that could write another response. One that fails is not given back
+    private static readonly Spare<SimdJsonSerializer> s_serializers = new(static () => new SimdJsonSerializer(), most: 4);
+    private static readonly Spare<SimdJsonParser> s_parsers = new(static () => new SimdJsonParser(), most: 4);
 
     public static ReadOnlySpan<byte> ContentType => "application/json"u8;
 
@@ -25,34 +23,26 @@ internal static class JsonBodies
 
     public static void Respond<T>(ExchangeCore exchange, T? value) where T : ISimdJsonSerializable<T>
     {
-        SimdJsonSerializer serializer = Take();
+        SimdJsonSerializer serializer = s_serializers.Take();
         Respond(exchange, serializer, serializer.Serialize(value));
     }
 
     public static void Respond(ExchangeCore exchange, in ProblemDetails problem)
     {
-        SimdJsonSerializer serializer = Take();
+        SimdJsonSerializer serializer = s_serializers.Take();
         Respond(exchange, serializer, serializer.Serialize(problem), ProblemDetails.ContentType);
     }
 
     public static void Respond<T>(ExchangeCore exchange, ReadOnlySpan<T> values) where T : ISimdJsonSerializable<T>
     {
-        SimdJsonSerializer serializer = Take();
+        SimdJsonSerializer serializer = s_serializers.Take();
         Respond(exchange, serializer, serializer.Serialize(values));
     }
 
     public static void Respond<T>(ExchangeCore exchange, IEnumerable<T>? values) where T : ISimdJsonSerializable<T>
     {
-        SimdJsonSerializer serializer = Take();
+        SimdJsonSerializer serializer = s_serializers.Take();
         Respond(exchange, serializer, serializer.Serialize(values));
-    }
-
-    /// <summary>The one of this thread, that nobody else has until it is given back: a value may have code of its own, and that could write another response. One that fails is not given back.</summary>
-    private static SimdJsonSerializer Take()
-    {
-        SimdJsonSerializer serializer = t_serializer ?? new SimdJsonSerializer();
-        t_serializer = null;
-        return serializer;
     }
 
     private static void Respond(ExchangeCore exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json) => Respond(exchange, serializer, json, ContentType);
@@ -61,7 +51,7 @@ internal static class JsonBodies
     {
         ResponseCompression.RespondUnlessTold(exchange, contentType, json);
         if (json.Length <= MostKept)
-            t_serializer = serializer;
+            s_serializers.Give(serializer);
     }
 
     // ---- Read -------------------------------------------------------------------------------------------------
@@ -77,11 +67,10 @@ internal static class JsonBodies
 
     public static ValueTask<T?[]?> ReadArrayAsync<T>(ExchangeCore exchange, int most) where T : ISimdJsonSerializable<T> => ReadAsync<T?[]>(exchange, most, static (json, out values) =>
     {
-        SimdJsonParser parser = t_parser ?? new SimdJsonParser();
-        t_parser = null;
+        SimdJsonParser parser = s_parsers.Take();
         parser.TryDeserializeArray(json, out values, out SimdJsonException? wrong);
         if (parser.RetainedBytes <= 4 * MostKept)
-            t_parser = parser;
+            s_parsers.Give(parser);
         return wrong;
     });
 

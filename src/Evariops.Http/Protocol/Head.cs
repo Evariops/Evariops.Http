@@ -1,10 +1,11 @@
 using System.Text;
+using Evariops.Http.Buffers;
 
 namespace Evariops.Http.Protocol;
 
 /// <summary>
 /// The head of a request in memory of its own: the bytes, and where each part of them is. It outlives what the connection received them
-/// into, so that a request that waits holds none of that. Rented by the thread that serves the request, for as long as it lasts.
+/// into, so that a request that waits holds none of that. Rented for as long as the request lasts, or the row of those that came together.
 /// </summary>
 internal sealed class Head
 {
@@ -38,19 +39,23 @@ internal sealed class Head
     /// <summary>All the fields that came, each piece of the cookies being one.</summary>
     public int CameCount => Count + _crumbCount;
 
-    [ThreadStatic]
-    private static Stack<Head>? t_free;
+    private static readonly Spare<Head> s_spare = new(static () => new Head(), most: 64);
 
-    public static Head Rent() => (t_free ??= new Stack<Head>()).TryPop(out Head? head) ? head : new Head();
+    public static Head Rent() => s_spare.Take();
 
-    public void Return()
+    /// <summary>Nothing is there any more of the request that it was of.</summary>
+    public void Clear()
     {
         Used = Count = _trailerCount = _crumbCount = 0;
         _cookieAt = -1;
         _cookies = null;
-        Stack<Head> free = t_free ??= new Stack<Head>();
-        if (free.Count < 64 && Bytes.Length <= 8192)
-            free.Push(this);
+    }
+
+    public void Return()
+    {
+        Clear();
+        if (Bytes.Length <= 8192)
+            s_spare.Give(this);
     }
 
     public void Ensure(int size)

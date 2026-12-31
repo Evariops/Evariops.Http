@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using Evariops.Http.Buffers;
 using Evariops.Http.Tls;
 
 namespace Evariops.Http.Quic;
@@ -51,20 +52,20 @@ internal static class OtherPackets
         return length;
     }
 
-    [ThreadStatic]
-    private static AesGcm? t_retry; // it serves one thread at a time
+    /// <summary>By a key that everybody knows. One of these serves one at a time.</summary>
+    private static readonly Spare<AesGcm> s_retry = new(static () => new AesGcm([0xBE, 0x0C, 0x69, 0x0B, 0x9F, 0x66, 0x57, 0x5A, 0x1D, 0x76, 0x6B, 0x54, 0xE3, 0x68, 0xC8, 0x4E], Tag), most: 2);
 
     /// <summary>By a key that everybody knows: it shows that the server has seen what the client sent, and that nothing was damaged (RFC 9001, 5.8).</summary>
     private static void WriteRetryTag(ReadOnlySpan<byte> packet, ReadOnlySpan<byte> firstDestination, Span<byte> tag)
     {
-        ReadOnlySpan<byte> key = [0xBE, 0x0C, 0x69, 0x0B, 0x9F, 0x66, 0x57, 0x5A, 0x1D, 0x76, 0x6B, 0x54, 0xE3, 0x68, 0xC8, 0x4E];
         ReadOnlySpan<byte> nonce = [0x46, 0x15, 0x99, 0xD3, 0x5D, 0x63, 0x2B, 0xF2, 0x23, 0x98, 0x25, 0xBB];
-        AesGcm cipher = t_retry ??= new AesGcm(key, Tag);
+        AesGcm cipher = s_retry.Take();
         Span<byte> shown = stackalloc byte[1 + firstDestination.Length + packet.Length]; // a datagram at the most
         shown[0] = (byte)firstDestination.Length;
         firstDestination.CopyTo(shown[1..]);
         packet.CopyTo(shown[(1 + firstDestination.Length)..]);
         cipher.Encrypt(nonce, default, default, tag, shown);
+        s_retry.Give(cipher);
     }
 
     /// <summary>The bytes of what a server gives a client with each of its names, to know the end of a connection by that the server has forgotten.</summary>

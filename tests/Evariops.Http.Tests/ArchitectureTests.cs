@@ -51,6 +51,21 @@ public sealed class ArchitectureTests
         Assert.Equal(["awslc"], NativeLibrariesOf(awsLc));
     }
 
+    /// <summary>
+    /// Nothing is of a thread. A request goes from one to another whenever it waits, and two of them have the same one in turn: what is kept there is of both, as the message of one WebSocket was that of another. What
+    /// serves again is taken by one at a time (<c>Spare</c>).
+    /// </summary>
+    [Fact]
+    public void Nothing_is_kept_by_thread()
+    {
+        const BindingFlags All = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        foreach (Assembly assembly in (Assembly[])[s_engine, typeof(Evariops.Http.Quic.PacketKeys).Assembly, typeof(Evariops.Http.Tls.AwsLcCryptography).Assembly])
+        {
+            Assert.Empty(assembly.GetTypes().SelectMany(static t => t.GetFields(All)).Where(static f => f.IsDefined(typeof(ThreadStaticAttribute))
+                || (f.FieldType.IsGenericType && f.FieldType.GetGenericTypeDefinition() is var of && (of == typeof(ThreadLocal<>) || of == typeof(AsyncLocal<>)))).Select(static f => $"{f.DeclaringType}.{f.Name}"));
+        }
+    }
+
     /// <summary>What is of the wire is nobody's to use: only these namespaces are public.</summary>
     [Fact]
     public void Only_these_namespaces_are_public() =>

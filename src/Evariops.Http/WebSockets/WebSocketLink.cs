@@ -28,10 +28,6 @@ public sealed class WebSocketLink : IDisposable
     /// <summary>A ping that says nothing more.</summary>
     internal static ReadOnlySpan<byte> PingFrame => [0x80 | Ping, 0];
 
-    /// <summary>A small message, until the next is read: nobody keeps its bytes across an await, which a span does not outlive.</summary>
-    [ThreadStatic]
-    private static byte[]? t_small;
-
     private readonly PipeReader _input;
     private readonly PipeWriter _output;
     private readonly ConnectionWatch? _watch; // null: the connection carries other things too, and is not this one's to watch
@@ -40,7 +36,7 @@ public sealed class WebSocketLink : IDisposable
     private bool _isAsked;          // the client, whether it is there: nothing came since
     private ReadOnlySequence<byte> _buffer;
     private int _at;                // of its first segment, used already
-    private PooledBuffer? _message; // one in several frames, or a large one
+    private PooledBuffer? _message; // the last one, until the next is read
     private int _fragmented;        // the kind of the message whose frames are coming, or 0
     private HeldShare _share;       // of these two, and of what came and is no whole frame yet
     private bool _waitsForRest;     // of a message that is large already
@@ -98,7 +94,7 @@ public sealed class WebSocketLink : IDisposable
     public bool TryRead(out MessageKind kind, out ReadOnlySpan<byte> message)
     {
         if (_fragmented == 0)
-            Drop(); // the last one was read
+            Drop(mayServeAgain: true); // the last one was read
         if (_unsent >= MostUnflushed)
         {
             _isFull = true; // a message of a few bytes may be a megabyte once out of its compression, and so may its answer
@@ -117,9 +113,10 @@ public sealed class WebSocketLink : IDisposable
 
             if (frame.IsLast && _fragmented == 0 && frame.Length <= Small && !frame.IsCompressed)
             {
-                Span<byte> small = (t_small ??= new byte[Small]).AsSpan(0, frame.Length);
-                Take(frame, small);
-                return Give(kind = (MessageKind)frame.Code, message = small);
+                PooledBuffer small = _message ??= new PooledBuffer();
+                Take(frame, small.GetSpan(frame.Length)[..frame.Length]);
+                small.Advance(frame.Length);
+                return Give(kind = (MessageKind)frame.Code, message = small.Written);
             }
 
             if (!_share.TryHold(Kept + frame.Length))
@@ -167,10 +164,17 @@ public sealed class WebSocketLink : IDisposable
     /// <summary>The bytes of the last message, or of the beginning of the next.</summary>
     private int Kept => (_message?.Length ?? 0) + (_text?.Length ?? 0);
 
-    private void Drop()
+    /// <summary>The last message was read. Of many small ones that came together, the next goes where it was: the memory is given back once they are all read.</summary>
+    private void Drop(bool mayServeAgain = false)
     {
         if (_message is null)
             return;
+        if (mayServeAgain && _message.Length <= Small && _text is null or { Length: 0 })
+        {
+            _message.Clear();
+            return;
+        }
+
         _message.Release();
         _text?.Release();
         _share.TryHold(0);
