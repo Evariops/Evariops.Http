@@ -64,6 +64,22 @@ public abstract class LogTests
         Assert.All(_book.Lines, static l => Assert.Equal(LogLevel.Information, l.Level));
     }
 
+    /// <summary>At any moment, be it the one that it begins to listen at: there is nothing wrong with that.</summary>
+    [Fact]
+    public async Task It_may_stop_as_soon_as_it_has_started()
+    {
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                await using HttpServer server = Build(NewBuilder().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0"));
+                server.Start();
+                await server.StopAsync(Cancelled);
+            }
+        }, Cancelled)));
+        Assert.Empty(_book.Failures);
+    }
+
     [Fact]
     public async Task What_it_has_to_cut_is_counted()
     {

@@ -22,6 +22,7 @@ internal sealed class SocketListener : ServerListener
     private readonly Socket _socket;
     private readonly CancellationToken _stopping;
     private readonly Action<Exception> _failed;
+    private volatile bool _isUnbound;
 
     /// <exception cref="SocketException">The address cannot be listened to.</exception>
     public SocketListener(IPEndPoint address, int backlog, CancellationToken stopping, Action<Exception> failed)
@@ -58,7 +59,7 @@ internal sealed class SocketListener : ServerListener
             {
                 return SocketConnection.Of(await _socket.AcceptAsync().ConfigureAwait(false), _stopping);
             }
-            catch (Exception e) when (e is ObjectDisposedException or SocketException { SocketErrorCode: SocketError.OperationAborted })
+            catch (Exception e) when (_isUnbound && e is (ObjectDisposedException or SocketException)) // whatever the kernel calls that: it depends on how far it was
             {
                 return null;
             }
@@ -75,6 +76,7 @@ internal sealed class SocketListener : ServerListener
 
     public override ValueTask UnbindAsync()
     {
+        _isUnbound = true;
         _socket.Dispose();
         return default;
     }
