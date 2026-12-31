@@ -4,7 +4,7 @@ using Evariops.Http.WebSockets;
 namespace Evariops.Http;
 
 /// <summary>
-/// The ways to say what serves a path. A handler that waits for nothing is an <see cref="Action{T}"/>, <c>exchange => exchange.Text("Hello!"u8)</c>, and one that does a <see cref="Handler"/>,
+/// The ways to say what serves a path. A handler that waits for nothing is an <see cref="Action{T}"/>, <c>exchange => exchange.Response.Text("Hello!"u8)</c>, and one that does a <see cref="Handler"/>,
 /// <c>async exchange => ...</c>. Each gives back what it was called on, for the next.
 /// </summary>
 /// <remarks>

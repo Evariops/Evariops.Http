@@ -36,7 +36,7 @@ public sealed class ObservingTests
         _router = new Router()
             .Map(Verb.Get, _root + "/hello", static exchange =>
             {
-                exchange.Respond("text/plain"u8, "hello"u8);
+                exchange.Response.Send("text/plain"u8, "hello"u8);
                 return default;
             })
             .Map(Verb.Get, _root + "/later/{*rest}", async exchange =>
@@ -44,7 +44,7 @@ public sealed class ObservingTests
                 await Task.Yield();
                 _within = Activity.Current;
                 exchange.Response.Status = 202;
-                exchange.Respond("text/plain"u8, "later"u8);
+                exchange.Response.Send("text/plain"u8, "later"u8);
             })
             .Map(Verb.Get, _root + "/fails", static _ => throw new InvalidDataException("It fails."))
             .Map(Verb.Get, _root + "/fails-later", static async _ =>
@@ -59,7 +59,7 @@ public sealed class ObservingTests
                 await Task.Yield();
                 throw new InvalidDataException("It fails.");
             })
-            .Map(Verb.Post, _root + "/small", static async exchange => { await exchange.Request.ReadWholeAsync(10); exchange.RespondNumber(exchange.Request.Body.Length); })
+            .Map(Verb.Post, _root + "/small", static async exchange => { await exchange.Request.ReadWholeAsync(10); exchange.Response.Number(exchange.Request.Body.Length); })
             .Map(Verb.Get, _root + "/ws", static async exchange =>
             {
                 using WebSocketLink socket = exchange.AcceptWebSocket();

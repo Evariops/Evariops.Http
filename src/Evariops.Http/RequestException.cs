@@ -5,7 +5,7 @@ namespace Evariops.Http;
 
 /// <summary>A request that cannot be served: the status it is answered with.</summary>
 /// <param name="status">The status of the response.</param>
-/// <param name="reason">Why, for whoever reads the exception: the client is not told. <see cref="Exchange.Problem"/> and <see cref="Reply.Problem"/> tell it.</param>
+/// <param name="reason">Why, for whoever reads the exception: the client is not told. <see cref="HttpResponse.Problem"/> and <see cref="Reply.Problem"/> tell it.</param>
 public sealed class RequestException(int status, string reason) : Exception(reason)
 {
     /// <summary>The status of the response.</summary>

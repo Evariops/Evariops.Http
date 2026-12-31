@@ -72,7 +72,7 @@ public sealed class ThreeProfilesTests : IDisposable
     [Fact]
     public async Task An_application_is_served_by_a_certificate_of_RSA()
     {
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography }).MapGet("/", static x => x.Text(x.IsHttps ? "https" : "http"))
+        await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography }).MapGet("/", static x => x.Response.Text(x.IsHttps ? "https" : "http"))
             .Listen(new IPEndPoint(IPAddress.Loopback, 0), _compatible.ToCertificate());
         server.Start();
         using var handler = new SocketsHttpHandler();

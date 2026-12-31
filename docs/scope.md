@@ -22,7 +22,7 @@ server slower than it was is not taken.
 | HTTP/1.1: strict parsing, chunks, pipelining, `100-continue`; HTTP/1.0 clients | there |
 | HTTP/2, over TLS and in clear, flow control both ways, limits against floods | there. In clear, one port serves it and HTTP/1.1: the first 24 bytes of a client tell (RFC 9113, 3.3). `Upgrade: h2c`, which that RFC gave up, is not taken |
 | HTTP/3, over a QUIC of our own | there, in a library beside the server (`Evariops.Http.Quic`); its table of headers is not used, and its speed was not looked at yet |
-| WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it | there |
+| WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it: `MapWebSocket`, `AcceptWebSocket` | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers, and by a third for older clients, for who asks for it (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method, with parameters | there: the most precise route serves, whatever their order and their number. No constraint on a parameter, nor two in a segment. A path is one however its client writes it (RFC 3986, 6.2.2): needless escapes and segments of dots are gone before a route is looked for, and an escaped slash ends no segment. Empty segments stay, and a proxy in front may see that otherwise |
@@ -31,9 +31,10 @@ server slower than it was is not taken.
 | A cache of these files (`FileCache`), bounded, that the application drives | there (see below). It keeps those asked for last, not yet those asked for most |
 | Compression of responses, Brotli and gzip, as the client would rather have it | there, for whole responses: JSON and pages by themselves, other bytes when the handler says so. Not for those written piece by piece |
 | Saying all this in few lines, in the manner of ASP.NET Core's minimal APIs: `MapGet`, `MapFiles`, `Text`, URLs to listen to, and lambdas that take what they need and return their response | there, by code that is generated as the application is built |
-| Responses of another status, and errors that say what is wrong, in JSON (RFC 9457): `Reply`, `Exchange.Problem` | there. The server explains what a client can put right, as a parameter or a body; a 404, a 405 or a 500 of its own is a status alone |
+| Responses of another status, and errors that say what is wrong, in JSON (RFC 9457): `Reply`, `HttpResponse.Problem` | there. The server explains what a client can put right, as a parameter or a body; a 404, a 405 or a 500 of its own is a status alone |
 | Headers and cookies as parameters of a handler (`FromHeader`, `FromCookie`), pages and single files as its response (`Reply.Html`, `Reply.File`) | there |
 | A request that cannot reach another: what a handler was given does not leave it (`EVHTTP007`, `EVHTTP008`), is of its request alone if it does (`Exchange`), and bodies are lent as spans, that nobody can keep | there, over each version |
+| A request that says two things at once, or that has a say in what is not its own: a value that the query has twice is a 400 unless a handler takes them all (`string[]`), a header in several lines has the value of them all, `Reply.Redirect` stays on the site, and `Reply.File` in its directory | there |
 | Trying an application: a certificate for the machine where it is written (`TlsCertificate.ForDevelopment`), and a client without a network for its tests (`HttpServer.CreateClient`) | there |
 | JSON, both ways, by Evariops.Formats.SimdJson | there, for whole bodies: neither a response that is written as its values come, nor lines of JSON |
 | Listening, accepting, limits of connections, stopping without cutting a request | there |

@@ -32,7 +32,7 @@ public sealed class CookieTests
     private static readonly Router s_tells = new Router().MapGet("/", static x =>
     {
         x.Request.TryGetQuery("name"u8, out ReadOnlySpan<byte> name);
-        x.Text(x.Request.TryGetCookie(name, out ReadOnlySpan<byte> value) ? $"[{Encoding.Latin1.GetString(value)}]" : "none");
+        x.Response.Text(x.Request.TryGetCookie(name, out ReadOnlySpan<byte> value) ? $"[{Encoding.Latin1.GetString(value)}]" : "none");
     });
 
     [Theory]
@@ -78,7 +78,7 @@ public sealed class CookieTests
 
             x.Request.TryGetHeader("cookie"u8, out ReadOnlySpan<byte> whole);
             x.Request.TryGetCookie("c"u8, out ReadOnlySpan<byte> one);
-            x.Text($"{text}{Encoding.Latin1.GetString(whole)}|{Encoding.Latin1.GetString(one)}");
+            x.Response.Text($"{text}{Encoding.Latin1.GetString(whole)}|{Encoding.Latin1.GetString(one)}");
         });
         const string Told = "cookie=a=1; b=2; c=3|x-last=1|cookie=a=1; b=2; c=3|x-last=1|a=1; b=2; c=3|3";
         Assert.Equal(Told, await AskAsync(router, 2, "", "a=1", "b=2", "c=3"));
@@ -153,7 +153,7 @@ public sealed class CookieTests
     {
         string set = Assert.Single(await SetByAsync(x => x.AddCookie("a", value, new() { Secure = false, HttpOnly = false })));
         Assert.Equal($"a={written}; path=/; samesite=lax", set);
-        Router router = new Router().MapGet("/", x => x.Text(x.Request.TryGetCookie("a"u8, out ReadOnlySpan<byte> read) && Encoding.UTF8.GetString(read) == value ? "same" : "other"));
+        Router router = new Router().MapGet("/", x => x.Response.Text(x.Request.TryGetCookie("a"u8, out ReadOnlySpan<byte> read) && Encoding.UTF8.GetString(read) == value ? "same" : "other"));
         Assert.Equal("same", await AskAsync(router, 1, "", set.Split("; ")[0]));
     }
 

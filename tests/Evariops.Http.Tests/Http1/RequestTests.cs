@@ -7,14 +7,14 @@ public sealed class RequestTests
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/hello", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "hello"u8);
+            exchange.Response.Send("text/plain"u8, "hello"u8);
             return default;
         })
         .Map(Verb.Post, "/echo", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(1024);
             byte[] body = exchange.Request.Body.ToArray();
-            exchange.Respond("text/plain"u8, body);
+            exchange.Response.Send("text/plain"u8, body);
         });
 
     [Fact]

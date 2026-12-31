@@ -64,7 +64,7 @@ public static class StaticFiles
 
     private static readonly FileCache s_none = new(capacity: 0);
 
-    /// <summary>Sends the one file that a handler names (<see cref="Exchange.SendFileAsync"/>), of which nothing is kept.</summary>
+    /// <summary>Sends the one file that a handler names (<see cref="HttpResponse.SendFileAsync"/>), of which nothing is kept.</summary>
     internal static ValueTask SendAsync(ExchangeCore exchange, string directory, string name, string? contentType, string? downloadName, string? cacheControl)
     {
         var words = new Words(cacheControl, downloadName);

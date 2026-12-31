@@ -26,7 +26,7 @@ public sealed class Beginnings(StrictIdentity strict) : IClassFixture<StrictIden
 
     private static readonly Router s_router = new Router().Map(Verb.Get, "/", static exchange =>
     {
-        exchange.Respond("text/plain"u8, "root"u8);
+        exchange.Response.Send("text/plain"u8, "root"u8);
         return default;
     });
 

@@ -35,19 +35,19 @@ public sealed class SharedMemory : IDisposable
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
         .Map(Verb.Get, "/large", static exchange =>
         {
             byte[] large = ArrayPool<byte>.Shared.Rent(Megabyte);
-            exchange.Respond("application/octet-stream"u8, large.AsSpan(0, Megabyte));
+            exchange.Response.Send("application/octet-stream"u8, large.AsSpan(0, Megabyte));
             ArrayPool<byte>.Shared.Return(large);
             return default;
         })
         .Map(Verb.Get, "/smaller", static exchange =>
         {
-            exchange.Respond("application/octet-stream"u8, new byte[100_000]);
+            exchange.Response.Send("application/octet-stream"u8, new byte[100_000]);
             return default;
         })
         .Map(Verb.Get, "/large-piece", static async exchange =>
@@ -55,13 +55,13 @@ public sealed class SharedMemory : IDisposable
             exchange.Response.Start("application/octet-stream"u8, Megabyte);
             await exchange.Response.WriteAsync(new ReadOnlySequence<byte>(new byte[Megabyte]));
         })
-        .Map(Verb.Post, "/whole", static async exchange => { await exchange.Request.ReadWholeAsync(2 * Megabyte); exchange.RespondNumber(exchange.Request.Body.Length); })
+        .Map(Verb.Post, "/whole", static async exchange => { await exchange.Request.ReadWholeAsync(2 * Megabyte); exchange.Response.Number(exchange.Request.Body.Length); })
         .Map(Verb.Post, "/pieces", static async exchange =>
         {
             long length = 0;
             while (await exchange.Request.ReadAsync())
                 length += exchange.Request.Body.Length;
-            exchange.RespondNumber(length);
+            exchange.Response.Number(length);
         })
         .Map(Verb.Post, "/unread", static _ => new ValueTask(new TaskCompletionSource().Task))
         .Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task))

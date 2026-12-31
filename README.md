@@ -18,7 +18,7 @@ using Evariops.Http;
 
 var app = new HttpServer();
 
-app.MapGet("/", exchange => exchange.Text("Hello!"u8));
+app.MapGet("/", exchange => exchange.Response.Text("Hello!"u8));
 
 await app.RunAsync("http://localhost:8080"); // until Ctrl+C
 ```
@@ -88,7 +88,7 @@ partial record User(int Id, string Name);
 ```
 
 That is [Evariops.Formats.SimdJson](https://github.com/Evariops/Evariops.Formats), which comes with the server. If you'd rather use another serializer, give its bytes to
-`exchange.Respond("application/json"u8, bytes)`.
+`exchange.Response.Send("application/json"u8, bytes)`.
 
 **Other answers than 200.** Return a `Reply`. Problems go out as `application/problem+json`, the standard way to say what is wrong:
 

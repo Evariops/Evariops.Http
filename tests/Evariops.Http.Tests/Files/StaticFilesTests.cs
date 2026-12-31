@@ -20,7 +20,7 @@ public sealed class StaticFilesTests : IDisposable
         _router = new Router()
             .Map(Verb.Get, "/files/private/{*rest}", static exchange =>
             {
-                exchange.Respond(403);
+                exchange.Response.SendStatus(403);
                 return default;
             })
             .Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(files));

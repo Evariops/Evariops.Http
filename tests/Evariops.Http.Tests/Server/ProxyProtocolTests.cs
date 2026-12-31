@@ -30,7 +30,7 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
             TrustedProxies = [IPNetwork.Parse("127.0.0.2/31")],
             Limits = new() { MaxConcurrentConnections = 100, MaxConcurrentConnectionsPerAddress = ofOneAddress },
         });
-        server.MapGet("/", static exchange => exchange.Text($"[{exchange.Client} {(exchange.IsHttps ? "https" : "http")}]"));
+        server.MapGet("/", static exchange => exchange.Response.Text($"[{exchange.Client} {(exchange.IsHttps ? "https" : "http")}]"));
         var any = new IPEndPoint(IPAddress.Loopback, 0);
         server.ListenProxyProtocol(any, tls ?? []).Listen(any);
         also?.Invoke(server);

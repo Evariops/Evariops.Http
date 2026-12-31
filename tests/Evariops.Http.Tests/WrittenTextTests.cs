@@ -43,7 +43,7 @@ public sealed class WrittenTextTests
         {
             Assert.Throws<ArgumentException>(() => x.Response.AddHeader(name, value));
             Assert.Throws<ArgumentException>(() => x.Response.AddHeader(Encoding.Latin1.GetBytes(name), value));
-            x.Text("fine"u8);
+            x.Response.Text("fine"u8);
         }), Get);
         Assert.StartsWith("HTTP/1.1 200 ", answer);
         Assert.DoesNotContain("stolen", answer);
@@ -54,7 +54,7 @@ public sealed class WrittenTextTests
         Assert.StartsWith("HTTP/1.1 200 ", await EngineConnection.AnswerAsync(new Router().MapGet("/", static x =>
         {
             Assert.Throws<ArgumentException>(() => x.Response.AddHeader(new string('x', 1000), "a"));
-            x.Text("fine"u8);
+            x.Response.Text("fine"u8);
         }), Get));
 
     /// <summary>A piece is copied before the call returns, by each version: what it was made of is the handler's again, though nothing has left yet.</summary>

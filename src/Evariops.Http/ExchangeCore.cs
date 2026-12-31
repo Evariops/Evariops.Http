@@ -487,7 +487,7 @@ internal abstract class ExchangeCore
         Respond(default, default(ReadOnlySpan<byte>));
     }
 
-    /// <inheritdoc cref="Exchange.Problem"/>
+    /// <inheritdoc cref="HttpResponse.Problem"/>
     [MethodImpl(MethodImplOptions.NoInlining)] // a handler that refuses what it is given has this in its way: it is not to be slower for those that it serves
     internal void Problem(int status, string detail)
     {

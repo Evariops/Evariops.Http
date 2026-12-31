@@ -11,7 +11,7 @@ public sealed class FieldTests
         .Map(Verb.Get, "/", static exchange =>
         {
             string text = $"{Encoding.Latin1.GetString(exchange.Request.Authority)}|{exchange.Request.HeaderCount}|{(exchange.Request.TryGetHeader("cookie"u8, out ReadOnlySpan<byte> cookie) ? Encoding.Latin1.GetString(cookie) : "none")}";
-            exchange.Respond("text/plain"u8, Encoding.Latin1.GetBytes(text));
+            exchange.Response.Send("text/plain"u8, Encoding.Latin1.GetBytes(text));
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>

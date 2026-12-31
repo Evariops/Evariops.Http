@@ -15,17 +15,17 @@ internal static class Serving
         Router router = new Router()
             .Map(Verb.Get, "/small", static exchange =>
             {
-                exchange.Respond("text/plain"u8, "Hello, World!"u8);
+                exchange.Response.Send("text/plain"u8, "Hello, World!"u8);
                 return default;
             })
             .Map(Verb.Get, "/large", exchange =>
             {
-                exchange.RespondWith("application/octet-stream"u8, large);
+                exchange.Response.SendStatic("application/octet-stream"u8, large);
                 return default;
             })
             .Map(Verb.Get, "/huge", exchange =>
             {
-                exchange.RespondWith("application/octet-stream"u8, huge);
+                exchange.Response.SendStatic("application/octet-stream"u8, huge);
                 return default;
             });
         var options = new HttpServerOptions

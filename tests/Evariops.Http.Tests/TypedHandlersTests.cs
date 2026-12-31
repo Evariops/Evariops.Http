@@ -194,12 +194,12 @@ public sealed class TypedHandlersTests
                 exchange.Response.AddHeader("location"u8, "/users/1"u8);
                 return $"{exchange.Request.Verb} {id}";
             })
-            .MapGet("/given", (Exchange exchange, string? name) => exchange.Text($"given {name}"))
+            .MapGet("/given", (Exchange exchange, string? name) => exchange.Response.Text($"given {name}"))
             .MapGet("/left", (CancellationToken left) => $"{left.CanBeCanceled} {left.IsCancellationRequested}")
             .MapGet("/gone", (Exchange exchange) => { exchange.Response.Status = 410; })
             .MapGet("/itself", (Exchange exchange) =>
             {
-                exchange.Respond(403);
+                exchange.Response.SendStatus(403);
                 return (string?)null;
             });
         await AssertAsync(router, "/users/7", "Post 7", 201, "POST");
@@ -279,7 +279,7 @@ public sealed class TypedHandlersTests
             .MapGet("/mistake/one", (string? text) => text is null ? (User)null! : new User(1, text))
             .MapGet("/mistake/answered", (Exchange exchange) =>
             {
-                exchange.Respond(403);
+                exchange.Response.SendStatus(403);
                 return Sure(null);
             });
         foreach (string path in (string[])["", "/method", "/later", "/list", "/one"])

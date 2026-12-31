@@ -19,7 +19,7 @@ public sealed class ConnectionLifeTests
         var connection = new EngineConnection(new Router().Map(Verb.Get, "/waits", async exchange =>
         {
             await mayEnd.Task;
-            exchange.Respond("text/plain"u8, "done"u8);
+            exchange.Response.Send("text/plain"u8, "done"u8);
         }), isHttp2: true);
         await connection.SendAsync([.. Preface, .. Get(1, "/waits")]);
         connection.TakeAnswer();
@@ -77,7 +77,7 @@ public sealed class ConnectionLifeTests
     {
         var connection = new EngineConnection(new Router().Map(Verb.Get, "/large", static exchange =>
         {
-            exchange.Respond("text/plain"u8, new byte[1_000_000]); // more than the window of the client
+            exchange.Response.Send("text/plain"u8, new byte[1_000_000]); // more than the window of the client
             return default;
         }), isHttp2: true);
         await connection.SendAsync([.. Preface, .. Get(1, "/large")]);

@@ -23,16 +23,16 @@ public sealed class NegotiatedCompressionTests
 
     private static readonly Router s_router = new Router()
         .MapGet("/users", () => s_users)
-        .MapGet("/exchange", static x => x.Json(s_users.AsSpan()))
+        .MapGet("/exchange", static x => x.Response.Json(s_users.AsSpan()))
         .MapGet("/page", () => Reply.Html(s_page))
         .MapGet("/small", () => s_users[0])
         .MapGet("/secret", static x =>
         {
             x.Response.MayBeCompressed = false;
-            x.Json(s_users.AsSpan());
+            x.Response.Json(s_users.AsSpan());
         })
-        .MapGet("/noise", static x => x.Html(s_noise))
-        .MapGet("/bytes", static x => x.Respond("application/json"u8, Encoding.UTF8.GetBytes(s_page)));
+        .MapGet("/noise", static x => x.Response.Html(s_noise))
+        .MapGet("/bytes", static x => x.Response.Send("application/json"u8, Encoding.UTF8.GetBytes(s_page)));
 
     private sealed record Answer(string? Coding, string? Vary, string Body);
 

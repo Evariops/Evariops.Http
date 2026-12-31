@@ -37,7 +37,7 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
         _files = new DirectoryInfo(files.Root);
         _router = new Router()
             .MapGet("/reply", () => Reply.File(_files, "report.pdf"))
-            .MapGet("/exchange", exchange => exchange.SendFileAsync(_files, "report.pdf"))
+            .MapGet("/exchange", exchange => exchange.Response.SendFileAsync(_files, "report.pdf"))
             .MapPost("/posted", () => Reply.File(_files, "report.pdf"))
             .MapGet("/named", (string name) => Reply.File(_files, "report.pdf", "application/x-mine", name, cacheControl: null))
             .MapGet("/none", () => Reply.File(_files, "none.pdf", downloadName: "a.pdf"))
@@ -47,7 +47,7 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
             .MapGet("/gone", async exchange =>
             {
                 exchange.Response.Status = 410;
-                await exchange.SendFileAsync(_files, "gone.html");
+                await exchange.Response.SendFileAsync(_files, "gone.html");
             })
             .MapGet("/either/{id}", Reply<Spot> (int id) => id switch
             {
@@ -61,8 +61,8 @@ public sealed class SentFileTests : IClassFixture<SentFileTests.Written>
                 return id == 1 ? new Spot(1, 2) : Reply.File(_files, "report.pdf");
             })
             .MapPost("/of/a/body", (Spot spot) => spot.X == 1 ? Reply.File(_files, "report.pdf") : Reply.Html("<p>é</p>"))
-            .MapGet("/page", static exchange => exchange.Html("<p>é</p>"))
-            .MapGet("/page/bytes", static exchange => exchange.Html("<p>b</p>"u8));
+            .MapGet("/page", static exchange => exchange.Response.Html("<p>é</p>"))
+            .MapGet("/page/bytes", static exchange => exchange.Response.Html("<p>b</p>"u8));
     }
 
     private string Of(string name) => Path.Combine(_files.FullName, name);

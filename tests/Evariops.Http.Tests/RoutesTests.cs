@@ -19,12 +19,12 @@ public sealed class RoutesTests
     public async Task Each_method_has_its_route(string verb, string answer)
     {
         Router router = new Router()
-            .MapGet("/", static exchange => exchange.Text("get"u8))
-            .MapPost("/", static exchange => exchange.Text("post"u8))
-            .MapPut("/", static exchange => exchange.Text("put"u8))
-            .MapDelete("/", static exchange => exchange.Text("delete"u8))
-            .MapPatch("/", static exchange => exchange.Text("patch"u8))
-            .Map(Verb.Options, "/", static exchange => exchange.Text("options"u8));
+            .MapGet("/", static exchange => exchange.Response.Text("get"u8))
+            .MapPost("/", static exchange => exchange.Response.Text("post"u8))
+            .MapPut("/", static exchange => exchange.Response.Text("put"u8))
+            .MapDelete("/", static exchange => exchange.Response.Text("delete"u8))
+            .MapPatch("/", static exchange => exchange.Response.Text("patch"u8))
+            .Map(Verb.Options, "/", static exchange => exchange.Response.Text("options"u8));
         Assert.EndsWith("\r\n\r\n" + answer, await AskAsync(router, verb, "/"));
     }
 
@@ -52,7 +52,7 @@ public sealed class RoutesTests
             await exchange.Request.ReadWholeAsync(1000);
             byte[] body = exchange.Request.Body.ToArray();
             await Task.Delay(20);
-            exchange.Text($"length {body.Length}");
+            exchange.Response.Text($"length {body.Length}");
         }
     }
 
@@ -63,12 +63,12 @@ public sealed class RoutesTests
         Assert.EndsWith("\r\n\r\nnow", await AskAsync(router, "GET", "/now"));
         Assert.EndsWith("\r\n\r\nlater", await AskAsync(router, "GET", "/later"));
 
-        static void Now(Exchange exchange) => exchange.Text("now"u8);
+        static void Now(Exchange exchange) => exchange.Response.Text("now"u8);
 
         static async ValueTask Later(Exchange exchange)
         {
             await Task.Yield();
-            exchange.Text("later"u8);
+            exchange.Response.Text("later"u8);
         }
     }
 
@@ -108,11 +108,11 @@ public sealed class RoutesTests
     public void A_route_has_a_path_and_a_handler()
     {
         var router = new Router();
-        Assert.Throws<ArgumentException>(() => router.MapGet("nowhere", static exchange => exchange.Respond(204)));
-        Assert.Throws<ArgumentNullException>(() => router.MapGet(null!, static exchange => exchange.Respond(204)));
+        Assert.Throws<ArgumentException>(() => router.MapGet("nowhere", static exchange => exchange.Response.SendStatus(204)));
+        Assert.Throws<ArgumentNullException>(() => router.MapGet(null!, static exchange => exchange.Response.SendStatus(204)));
         Assert.Throws<ArgumentNullException>(() => router.MapGet("/", (Handler)null!));
         Assert.Throws<ArgumentNullException>(() => router.MapGet("/", (Action<Exchange>)null!));
-        Assert.Throws<ArgumentNullException>(() => ((Router)null!).MapGet("/", static exchange => exchange.Respond(204)));
+        Assert.Throws<ArgumentNullException>(() => ((Router)null!).MapGet("/", static exchange => exchange.Response.SendStatus(204)));
     }
 
     // ---- Texts ----------------------------------------------------------------------------------------------
@@ -129,8 +129,8 @@ public sealed class RoutesTests
     public async Task A_text_is_in_UTF8(string piece, int times)
     {
         string text = string.Concat(Enumerable.Repeat(piece, times));
-        string ofString = await EngineConnection.AnswerAsync(new Router().MapGet("/", exchange => exchange.Text(text)), "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
-        string ofBytes = await EngineConnection.AnswerAsync(new Router().MapGet("/", exchange => exchange.Text(Encoding.UTF8.GetBytes(text))), "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+        string ofString = await EngineConnection.AnswerAsync(new Router().MapGet("/", exchange => exchange.Response.Text(text)), "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+        string ofBytes = await EngineConnection.AnswerAsync(new Router().MapGet("/", exchange => exchange.Response.Text(Encoding.UTF8.GetBytes(text))), "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
         Assert.Contains("\r\nContent-Type: text/plain; charset=utf-8\r\n", ofString);
         Assert.Contains($"\r\nContent-Length: {Encoding.UTF8.GetByteCount(text)}\r\n", ofString);
         Assert.Equal(text, Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(ofString[(ofString.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..])));
@@ -143,7 +143,7 @@ public sealed class RoutesTests
         string answer = await EngineConnection.AnswerAsync(new Router().MapGet("/", static exchange =>
         {
             exchange.Response.Status = 418;
-            exchange.Text("I'm a teapot");
+            exchange.Response.Text("I'm a teapot");
         }), "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
         Assert.StartsWith("HTTP/1.1 418 ", answer);
         Assert.EndsWith("\r\n\r\nI'm a teapot", answer);

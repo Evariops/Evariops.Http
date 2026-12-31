@@ -6,7 +6,7 @@ HTTP/3, by `Evariops.Http.Quic`.
 ```csharp
 var app = new HttpServer();
 
-app.MapGet("/hello", exchange => exchange.Text("hello"u8));
+app.MapGet("/hello", exchange => exchange.Response.Text("hello"u8));
 app.MapPost("/users", (User user) => $"Hello, {user.Name}");
 app.MapFiles("/files", "/srv/www");
 
@@ -52,12 +52,21 @@ app.MapGet("/hello", exchange =>
 {
     exchange.Request.TryGetHeader("accept-language"u8, out ReadOnlySpan<byte> language); // what the client says
     exchange.Response.AddHeader("content-language"u8, "fr"u8);                           // what it is told
-    exchange.Text("Bonjour"u8);
+    exchange.Response.Text("Bonjour"u8);
 });
 ```
 
-`exchange.Request` is what the client asks, and `exchange.Response` what it gets: the status, the fields, and a body that is written piece by piece. A body that is there whole goes by the exchange itself: `Text`,
-`Json`, `Problem`, `Respond`. Nothing of a request is read before it is asked for: of a field, the server makes sure that it is one and remembers where it is, and no more.
+`exchange.Request` is what the client asks, and `exchange.Response` what it gets, so that it is always said which of them a call is about. A body that is there whole goes at once:
+
+| | |
+|:--|:--|
+| `Text`, `Html`, `Json`, `Number` | that, with its type |
+| `Problem(422, "...")` | what is wrong, in JSON (see below) |
+| `SendStatus(401)` | a status, without a body |
+| `Send("image/png"u8, bytes)`, `SendCompressed` | bytes of any type, as they are or compressed for who takes that. `SendStatic`, for bytes that never change, spares a copy |
+| `SendFileAsync(directory, "7.pdf")` | a file (see below) |
+
+A response is given once: a second one is an `InvalidOperationException`. Nothing of a request is read before it is asked for: of a field, the server makes sure that it is one and remembers where it is, and no more.
 
 Names and values are bytes or texts, as you have them: `AddHeader("x-frame-options"u8, "DENY"u8)`, `AddHeader("x-request-id", id)`. The first is written as it is, and goes faster. A body that you make as you go is
 written the same way:
@@ -79,7 +88,7 @@ The body of a request is waited for, and is then `Body`:
 app.MapPost("/sign", async exchange =>
 {
     await exchange.Request.ReadWholeAsync();
-    exchange.Text(Convert.ToHexString(SHA256.HashData(exchange.Request.Body)));
+    exchange.Response.Text(Convert.ToHexString(SHA256.HashData(exchange.Request.Body)));
 });
 
 app.MapPost("/sum", async exchange =>
@@ -87,7 +96,7 @@ app.MapPost("/sum", async exchange =>
     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
     while (await exchange.Request.ReadAsync())      // piece by piece, however long it is
         hash.AppendData(exchange.Request.Body);
-    exchange.Text(Convert.ToHexString(hash.GetCurrentHash()));
+    exchange.Response.Text(Convert.ToHexString(hash.GetCurrentHash()));
 });
 
 app.MapPut("/files/one", async exchange =>
@@ -141,7 +150,7 @@ What would have it outlast the handler, or be had by a thread that nobody waits 
 
 ```csharp
 _last = exchange;                                  // EVHTTP007: a field has it for longer
-_ = Task.Run(() => exchange.Text("late"));         // EVHTTP007: a lambda that has it may be called later
+_ = Task.Run(() => exchange.Response.Text("late"));         // EVHTTP007: a lambda that has it may be called later
 _ = SaveAsync(exchange);                           // EVHTTP008: nobody waits for this
 await Task.WhenAll(A(exchange), B(exchange));      // EVHTTP008: both would have it at once
 ```
@@ -178,7 +187,7 @@ app.MapPost("/login", async exchange =>
 app.MapGet("/me", exchange =>
 {
     if (!exchange.Request.TryGetCookie("session"u8, out ReadOnlySpan<byte> token))
-        exchange.Respond(401);
+        exchange.Response.SendStatus(401);
     ...
 });
 
@@ -223,11 +232,11 @@ A text that a handler returns is plain: `Reply.Html` says that it is a page. Wha
 saves it by that name instead of showing it. Nothing of it is kept in memory; for the files of a site, `MapFiles` keeps the small ones. What is sent is in
 the directory that you name, or below it: the name may be a client's, and `../secret` or `/etc/passwd` is a 404.
 
-With the `Exchange`, that is `exchange.Html(...)` and `await exchange.SendFileAsync(...)`, which go with any status: `exchange.Response.Status = 404` before the page of an error.
+With the `Exchange`, that is `exchange.Response.Html(...)` and `await exchange.Response.SendFileAsync(...)`, which go with any status: `exchange.Response.Status = 404` before the page of an error.
 
 ### What is wrong
 
-A problem is told in JSON, `application/problem+json`, as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) has it. `exchange.Problem(422, "...")` gives the same without a `Reply`:
+A problem is told in JSON, `application/problem+json`, as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) has it. `exchange.Response.Problem(422, "...")` gives the same without a `Reply`:
 
 ```json
 {"title":"Unprocessable Content","status":422,"detail":"The id is not that of the path."}
@@ -256,7 +265,7 @@ app.MapPost("/users", (User user) => ...);           // 400 when it does not rea
 app.MapPost("/import", async exchange =>
 {
     User?[]? users = await exchange.Request.ReadJsonArrayAsync<User>(most: 16 * 1024 * 1024);
-    exchange.Json(users);
+    exchange.Response.Json(users);
 });
 ```
 
@@ -267,7 +276,7 @@ without a question, and not this. To be read, it takes about ten times its lengt
 ## Compression
 
 What the server writes itself, JSON and pages of HTML, is compressed as each client asks (`accept-encoding`): by Brotli or gzip, whichever it would rather have, and not at all for who takes neither. A response of less than 256
-bytes is left as it is, and nobody looks at what the client takes. Bytes of your own go by `exchange.RespondCompressed(type, bytes)` for the same, and by `Respond` as they are.
+bytes is left as it is, and nobody looks at what the client takes. Bytes of your own go by `exchange.Response.SendCompressed(type, bytes)` for the same, and by `Send` as they are.
 
 Behind a proxy that compresses, or to spare the processor, `HttpServerOptions.CompressesResponses = false` turns it off for the server.
 
@@ -309,7 +318,7 @@ app.MapGet("/live", async exchange =>
 {
     if (!exchange.Request.IsWebSocket)
     {
-        exchange.Html(page);
+        exchange.Response.Html(page);
         return;
     }
 

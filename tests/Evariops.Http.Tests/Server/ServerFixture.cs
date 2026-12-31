@@ -46,24 +46,24 @@ public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = fals
         Router router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {
-                exchange.Respond("text/plain"u8, "hello"u8);
+                exchange.Response.Send("text/plain"u8, "hello"u8);
                 return default;
             })
             .Map(Verb.Get, "/large", static exchange =>
             {
-                exchange.Respond("application/octet-stream"u8, Large);
+                exchange.Response.Send("application/octet-stream"u8, Large);
                 return default;
             })
             .Map(Verb.Get, "/compressed", static exchange =>
             {
-                exchange.RespondCompressed("text/html"u8, Page);
+                exchange.Response.SendCompressed("text/html"u8, Page);
                 return default;
             })
             .Map(Verb.Get, "/fields", static exchange =>
             {
                 for (int i = 0; i < 50; i++)
                     exchange.Response.AddHeader(Encoding.ASCII.GetBytes($"x-{i}"), Encoding.ASCII.GetBytes(new string((char)('a' + i % 26), 800)));
-                exchange.Respond("text/plain"u8, "hello"u8);
+                exchange.Response.Send("text/plain"u8, "hello"u8);
                 return default;
             })
             .Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(files))

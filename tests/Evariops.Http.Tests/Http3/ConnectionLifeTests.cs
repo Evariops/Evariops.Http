@@ -20,18 +20,18 @@ public sealed class ConnectionLifeTests
     public ConnectionLifeTests() => _connection = new QuicInMemory(new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
         .Map(Verb.Get, "/waits", async exchange =>
         {
             await _goesOn.Task;
-            exchange.Respond("text/plain"u8, "at last"u8);
+            exchange.Response.Send("text/plain"u8, "at last"u8);
         })
         .Map(Verb.Get, "/large", exchange =>
         {
             Interlocked.Increment(ref _served);
-            exchange.Respond("text/plain"u8, new byte[400_000]);
+            exchange.Response.Send("text/plain"u8, new byte[400_000]);
             return default;
         })
         .Map(Verb.Get, "/endless", async exchange =>
@@ -53,7 +53,7 @@ public sealed class ConnectionLifeTests
             try
             {
                 await exchange.Request.ReadWholeAsync(1_000_000);
-                exchange.RespondNumber(exchange.Request.Body.Length);
+                exchange.Response.Number(exchange.Request.Body.Length);
             }
             catch (Exception e)
             {
@@ -66,7 +66,7 @@ public sealed class ConnectionLifeTests
             long length = 0;
             while (await exchange.Request.ReadAsync())
                 length += exchange.Request.Body.Length;
-            exchange.RespondNumber(length);
+            exchange.Response.Number(length);
         })
         .Map(Verb.Get, "/ws", async exchange =>
         {
@@ -172,7 +172,7 @@ public sealed class ConnectionLifeTests
         Exception? At(string there) => when == there ? fault : null;
         var connection = new QuicInMemory(new Router().Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         }), new Observer(new HttpServerOptions { Logger = book }, isTls: true), failsToTell: At("says its own"));
         await connection.Open(isRequest: false, failsToRead: At("reads the settings")).SendAsync([0, .. Frame(Settings)]);

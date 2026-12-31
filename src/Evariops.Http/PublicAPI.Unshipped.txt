@@ -18,24 +18,9 @@ Evariops.Http.Exchange.AcceptWebSocket(Evariops.Http.WebSockets.WebSocketAcceptC
 Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 Evariops.Http.Exchange.ClientLeft.get -> System.Threading.CancellationToken
 Evariops.Http.Exchange.Exchange() -> void
-Evariops.Http.Exchange.Html(System.ReadOnlySpan<byte> utf8) -> void
-Evariops.Http.Exchange.Html(string! html) -> void
 Evariops.Http.Exchange.IsHttps.get -> bool
-Evariops.Http.Exchange.Json<T>(System.Collections.Generic.IEnumerable<T>? values) -> void
-Evariops.Http.Exchange.Json<T>(System.ReadOnlySpan<T> values) -> void
-Evariops.Http.Exchange.Json<T>(T? value) -> void
-Evariops.Http.Exchange.Problem(int status, string! detail) -> void
 Evariops.Http.Exchange.Request.get -> Evariops.Http.HttpRequest
-Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
-Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, in System.Buffers.ReadOnlySequence<byte> body) -> void
-Evariops.Http.Exchange.Respond(int status) -> void
-Evariops.Http.Exchange.RespondCompressed(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
-Evariops.Http.Exchange.RespondNumber(long value) -> void
-Evariops.Http.Exchange.RespondWith(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
 Evariops.Http.Exchange.Response.get -> Evariops.Http.HttpResponse
-Evariops.Http.Exchange.SendFileAsync(System.IO.DirectoryInfo! directory, string! name, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") -> System.Threading.Tasks.ValueTask
-Evariops.Http.Exchange.Text(System.ReadOnlySpan<byte> utf8) -> void
-Evariops.Http.Exchange.Text(string! text) -> void
 Evariops.Http.Exchange.Version.get -> System.Version!
 Evariops.Http.Files.FileCache
 Evariops.Http.Files.FileCache.Capacity.get -> long
@@ -104,12 +89,27 @@ Evariops.Http.HttpResponse.AddTrailer(System.ReadOnlySpan<byte> name, System.Rea
 Evariops.Http.HttpResponse.DeleteCookie(string! name, Evariops.Http.CookieOptions? options = null) -> void
 Evariops.Http.HttpResponse.FlushAsync() -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpResponse.HasStarted.get -> bool
+Evariops.Http.HttpResponse.Html(System.ReadOnlySpan<byte> utf8) -> void
+Evariops.Http.HttpResponse.Html(string! html) -> void
 Evariops.Http.HttpResponse.HttpResponse() -> void
+Evariops.Http.HttpResponse.Json<T>(System.Collections.Generic.IEnumerable<T>? values) -> void
+Evariops.Http.HttpResponse.Json<T>(System.ReadOnlySpan<T> values) -> void
+Evariops.Http.HttpResponse.Json<T>(T? value) -> void
 Evariops.Http.HttpResponse.MayBeCompressed.get -> bool
 Evariops.Http.HttpResponse.MayBeCompressed.set -> void
+Evariops.Http.HttpResponse.Number(long value) -> void
+Evariops.Http.HttpResponse.Problem(int status, string! detail) -> void
+Evariops.Http.HttpResponse.Send(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
+Evariops.Http.HttpResponse.Send(System.ReadOnlySpan<byte> contentType, in System.Buffers.ReadOnlySequence<byte> body) -> void
+Evariops.Http.HttpResponse.SendCompressed(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
+Evariops.Http.HttpResponse.SendFileAsync(System.IO.DirectoryInfo! directory, string! name, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") -> System.Threading.Tasks.ValueTask
+Evariops.Http.HttpResponse.SendStatic(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
+Evariops.Http.HttpResponse.SendStatus(int status) -> void
 Evariops.Http.HttpResponse.Start(System.ReadOnlySpan<byte> contentType, long length) -> void
 Evariops.Http.HttpResponse.Status.get -> int
 Evariops.Http.HttpResponse.Status.set -> void
+Evariops.Http.HttpResponse.Text(System.ReadOnlySpan<byte> utf8) -> void
+Evariops.Http.HttpResponse.Text(string! text) -> void
 Evariops.Http.HttpResponse.WriteAsync(System.Buffers.ReadOnlySequence<byte> piece) -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpResponse.WriteAsync(System.ReadOnlySpan<byte> piece) -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpResponse.WriteAsync(string! text) -> System.Threading.Tasks.ValueTask

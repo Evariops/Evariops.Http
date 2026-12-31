@@ -84,7 +84,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
                             return;
                         if (!mayBeNull)
                             throw new global::System.InvalidOperationException("The handler returned null, and its code says that it never does. One that may is to say so, by a type as 'string?': its client gets a 404 then.");
-                        exchange.Respond(404);
+                        exchange.Response.SendStatus(404);
                     }
 
                     public static void Text(global::Evariops.Http.Exchange exchange, string? text, bool mayBeNull)
@@ -92,7 +92,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
                         if (text is null)
                             Missing(exchange, mayBeNull);
                         else
-                            exchange.Text(text);
+                            exchange.Response.Text(text);
                     }
 
                     public static void Bytes(global::Evariops.Http.Exchange exchange, byte[]? bytes, bool mayBeNull)
@@ -100,7 +100,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
                         if (bytes is null)
                             Missing(exchange, mayBeNull);
                         else
-                            exchange.Respond("application/octet-stream"u8, bytes);
+                            exchange.Response.Send("application/octet-stream"u8, bytes);
                     }
 
                     public static void Bytes(global::Evariops.Http.Exchange exchange, global::System.ReadOnlyMemory<byte>? bytes, bool mayBeNull)
@@ -108,7 +108,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
                         if (bytes is null)
                             Missing(exchange, mayBeNull);
                         else
-                            exchange.Respond("application/octet-stream"u8, bytes.GetValueOrDefault().Span);
+                            exchange.Response.Send("application/octet-stream"u8, bytes.GetValueOrDefault().Span);
                     }
 
                     public static void Bool(global::Evariops.Http.Exchange exchange, bool? value, bool mayBeNull)
@@ -116,7 +116,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
                         if (value is null)
                             Missing(exchange, mayBeNull);
                         else
-                            exchange.Respond("application/json"u8, value.GetValueOrDefault() ? "true"u8 : "false"u8);
+                            exchange.Response.Send("application/json"u8, value.GetValueOrDefault() ? "true"u8 : "false"u8);
                     }
 
                     public static void Object<TValue>(global::Evariops.Http.Exchange exchange, TValue? value, bool mayBeNull) where TValue : class, global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TValue>
@@ -124,7 +124,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
                         if (value is null)
                             Missing(exchange, mayBeNull);
                         else
-                            exchange.Json(value);
+                            exchange.Response.Json(value);
                     }
 
                     public static void Value<TValue>(global::Evariops.Http.Exchange exchange, TValue? value, bool mayBeNull) where TValue : struct, global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TValue>
@@ -132,7 +132,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
                         if (value is null)
                             Missing(exchange, mayBeNull);
                         else
-                            exchange.Json(value.GetValueOrDefault());
+                            exchange.Response.Json(value.GetValueOrDefault());
                     }
 
                     public static void List<TValue>(global::Evariops.Http.Exchange exchange, global::System.Collections.Generic.IEnumerable<TValue>? values, bool mayBeNull) where TValue : global::Evariops.Formats.SimdJson.ISimdJsonSerializable<TValue>
@@ -140,7 +140,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
                         if (values is null)
                             Missing(exchange, mayBeNull);
                         else
-                            exchange.Json(values);
+                            exchange.Response.Json(values);
                     }
 
                     public static void Number<TValue>(global::Evariops.Http.Exchange exchange, TValue? value, bool mayBeNull) where TValue : struct, global::System.IUtf8SpanFormattable
@@ -153,7 +153,7 @@ public sealed class RouteGenerator : IIncrementalGenerator
 
                         global::System.Span<byte> text = stackalloc byte[48];
                         value.GetValueOrDefault().TryFormat(text, out int length, default, global::System.Globalization.CultureInfo.InvariantCulture);
-                        exchange.Respond("application/json"u8, text[..length]);
+                        exchange.Response.Send("application/json"u8, text[..length]);
                     }
                 }
 

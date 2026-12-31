@@ -57,7 +57,7 @@ public sealed class BodyTests
         string first = Encoding.Latin1.GetString(x.Request.Body);
         await x.Request.ReadWholeAsync(); // it is there already
         Assert.Equal(first, Encoding.Latin1.GetString(x.Request.Body));
-        x.Text(x.Request.Body);
+        x.Response.Text(x.Request.Body);
     }), s_pieces));
 
     [Theory]
@@ -94,7 +94,7 @@ public sealed class BodyTests
         string text = Encoding.Latin1.GetString(x.Request.Body);
         await x.Request.ReadWholeAsync();
         text += Encoding.Latin1.GetString(x.Request.Body);
-        x.Text((text == string.Concat(s_pieces)).ToString());
+        x.Response.Text((text == string.Concat(s_pieces)).ToString());
     }), s_pieces));
 
     [Theory]
@@ -103,7 +103,7 @@ public sealed class BodyTests
     {
         using var into = new MemoryStream();
         await x.Request.CopyToAsync(into, TestContext.Current.CancellationToken);
-        x.Text(into.ToArray());
+        x.Response.Text(into.ToArray());
     }), s_pieces));
 
     /// <summary>What a slow stream has been given is its own: the server reads on into its own memory, and not into that.</summary>
@@ -113,7 +113,7 @@ public sealed class BodyTests
     {
         using var into = new SlowStream();
         await x.Request.CopyToAsync(into, TestContext.Current.CancellationToken);
-        x.Text(into.ToArray());
+        x.Response.Text(into.ToArray());
     }), s_pieces));
 
     private sealed class SlowStream : MemoryStream
@@ -130,7 +130,7 @@ public sealed class BodyTests
     public async Task One_that_was_not_read_is_not_taken_for_an_empty_one(int version) => Assert.Equal("said", await PostAsync(version, new Router().MapPost("/", static x =>
     {
         Assert.Contains("ReadWholeAsync", Assert.Throws<InvalidOperationException>(() => _ = x.Request.Body).Message);
-        x.Text("said"u8);
+        x.Response.Text("said"u8);
     }), "abc"));
 
     [Fact]
@@ -138,7 +138,7 @@ public sealed class BodyTests
     {
         int before = x.Request.Body.Length;
         await x.Request.ReadWholeAsync();
-        x.Text($"{before} {x.Request.Body.Length} {await x.Request.ReadAsync()}");
+        x.Response.Text($"{before} {x.Request.Body.Length} {await x.Request.ReadAsync()}");
     }), "GET / HTTP/1.1\r\nHost: a\r\n\r\n"));
 
     /// <summary>What was read of one request is not the body of the next.</summary>

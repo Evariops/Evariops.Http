@@ -18,7 +18,7 @@ public sealed partial class RequestLogTests
     private readonly Router _router;
 
     public RequestLogTests() => _router = new Router()
-        .MapGet("/text", static x => x.Text("Hello!"u8))
+        .MapGet("/text", static x => x.Response.Text("Hello!"u8))
         .MapGet("/none", static x => x.Response.Status = 204)
         .MapGet("/fails", static _ => throw new InvalidOperationException("on purpose"))
         .MapGet("/stream", static async x =>
@@ -26,7 +26,7 @@ public sealed partial class RequestLogTests
             x.Response.Start("text/plain"u8, -1);
             await x.Response.WriteAsync(new ReadOnlySequence<byte>("a"u8.ToArray()));
         })
-        .MapPost("/post", static async x => { await x.Request.ReadWholeAsync(100); x.Json([new Spot(x.Request.Body.Length, 0)]); })
+        .MapPost("/post", static async x => { await x.Request.ReadWholeAsync(100); x.Response.Json([new Spot(x.Request.Body.Length, 0)]); })
         .MapGet("/logs", async x =>
         {
             await Task.Yield();

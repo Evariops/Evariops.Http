@@ -11,13 +11,13 @@ public sealed class Trailers
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
         .Map(Verb.Post, "/whole", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(1_000);
-            exchange.Respond("text/plain"u8, "read"u8);
+            exchange.Response.Send("text/plain"u8, "read"u8);
         })
         .Map(Verb.Post, "/pieces", static async exchange =>
         {
@@ -25,11 +25,11 @@ public sealed class Trailers
             {
             }
 
-            exchange.Respond("text/plain"u8, "read"u8);
+            exchange.Response.Send("text/plain"u8, "read"u8);
         })
         .Map(Verb.Post, "/unread", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "not read"u8);
+            exchange.Response.Send("text/plain"u8, "not read"u8);
             return default;
         });
 

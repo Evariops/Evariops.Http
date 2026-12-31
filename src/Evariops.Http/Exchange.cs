@@ -1,19 +1,12 @@
-using System.Buffers;
-using System.Buffers.Text;
 using System.Net;
 using System.Runtime.CompilerServices;
-using System.Text;
-using Evariops.Formats.SimdJson;
-using Evariops.Http.Compression;
-using Evariops.Http.Files;
-using Evariops.Http.Json;
 using Evariops.Http.WebSockets;
 
 namespace Evariops.Http;
 
 /// <summary>
-/// A request and its response, the same to a handler whatever the version of HTTP. What is read of the client is its <see cref="Request"/>, and what it is sent beside its body is its <see cref="Response"/>; a response
-/// that is there whole is given here.
+/// A request and its response, the same to a handler whatever the version of HTTP: what is read of the client is its <see cref="Request"/>, and all that it is sent is its <see cref="Response"/>. The rest is of both: whose they
+/// are, and by what they came.
 /// </summary>
 /// <remarks>
 /// It is the handler's until what it returned has ended, and is of that request and of no other: the server uses its memory for the next one, which may be somebody else's. What goes on after the handler, a task that nobody
@@ -53,7 +46,7 @@ public readonly struct Exchange
     /// <summary>What the client asks.</summary>
     public ref readonly HttpRequest Request => ref Core.Request;
 
-    /// <summary>What it gets: the status, the fields, and a body that is written piece by piece.</summary>
+    /// <summary>What it gets: the status, the fields, and the body, whole or piece by piece.</summary>
     public ref readonly HttpResponse Response => ref Core.Response;
 
     /// <summary>
@@ -92,120 +85,4 @@ public readonly struct Exchange
     /// </exception>
     /// <exception cref="InvalidOperationException">The request has its response already.</exception>
     public WebSocketLink AcceptWebSocket(WebSocketAcceptContext? context = null) => Core.AcceptWebSocket(context);
-
-    /// <summary>The whole response.</summary>
-    public void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body) => Core.Respond(contentType, body);
-
-    /// <summary>The same, from memory that nobody changes any more: it may be read after this returns.</summary>
-    public void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body) => Core.RespondWith(contentType, body);
-
-    /// <summary>A response without a body.</summary>
-    public void Respond(int status) => Core.Respond(status);
-
-    /// <summary>The whole response: a problem that the client is told of, in JSON (<c>application/problem+json</c>, RFC 9457).</summary>
-    /// <param name="status">The status, that of an error: 400 to 599.</param>
-    /// <param name="detail">What is wrong with this request, for whoever sent it. What went wrong in the application is for its log.</param>
-    /// <exception cref="ArgumentOutOfRangeException">The status is that of no error.</exception>
-    public void Problem(int status, string detail) => Core.Problem(status, detail);
-
-    /// <summary>The same, of a body in several pieces.</summary>
-    public void Respond(ReadOnlySpan<byte> contentType, in ReadOnlySequence<byte> body)
-    {
-        if (body.IsSingleSegment)
-        {
-            Respond(contentType, body.FirstSpan);
-            return;
-        }
-
-        int length = checked((int)body.Length);
-        byte[] whole = ArrayPool<byte>.Shared.Rent(length);
-        body.CopyTo(whole);
-        Respond(contentType, whole.AsSpan(0, length));
-        ArrayPool<byte>.Shared.Return(whole);
-    }
-
-    /// <summary>The whole response, compressed by Brotli or gzip for a client that takes it so, whichever it would rather have. <see cref="Json{T}(T)"/> and <see cref="Html(string)"/> do so by themselves.</summary>
-    public void RespondCompressed(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body) => ResponseCompression.Respond(Core, contentType, body);
-
-    /// <summary>The whole response, a text.</summary>
-    /// <param name="utf8">The text, in UTF-8: <c>"Hello!"u8</c>.</param>
-    public void Text(ReadOnlySpan<byte> utf8) => Respond("text/plain; charset=utf-8"u8, utf8);
-
-    /// <summary>The whole response, a text.</summary>
-    /// <param name="text">The text. One that is there in UTF-8 already goes faster.</param>
-    public void Text(string text)
-    {
-        ArgumentNullException.ThrowIfNull(text);
-        RespondText(text, isHtml: false);
-    }
-
-    /// <summary>The whole response, a page of HTML.</summary>
-    /// <param name="utf8">The page, in UTF-8.</param>
-    /// <remarks>What a client has had a say in is to be encoded before it is put there, by <see cref="WebUtility.HtmlEncode(string)"/>: it could be a script, which the browsers of others would run.</remarks>
-    public void Html(ReadOnlySpan<byte> utf8) => ResponseCompression.RespondUnlessTold(Core, "text/html; charset=utf-8"u8, utf8);
-
-    /// <summary>The whole response, a page of HTML.</summary>
-    /// <param name="html">The page. One that is there in UTF-8 already goes faster.</param>
-    /// <inheritdoc cref="Html(ReadOnlySpan{byte})" path="/remarks"/>
-    public void Html(string html)
-    {
-        ArgumentNullException.ThrowIfNull(html);
-        RespondText(html, isHtml: true);
-    }
-
-    [SkipLocalsInit]
-    private void RespondText(string text, bool isHtml)
-    {
-        const int OnStack = 512, MostPerChar = 3;
-        byte[]? rented = null;
-        Span<byte> into = text.Length <= OnStack / MostPerChar ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
-        into = into[..Encoding.UTF8.GetBytes(text, into)];
-        if (isHtml)
-            Html(into);
-        else
-            Text(into);
-        if (rented is not null)
-            ArrayPool<byte>.Shared.Return(rented);
-    }
-
-    /// <summary>
-    /// The whole response, a file. A client that has this version of it already gets a 304 and no file, and one that has the beginning of it may ask for the rest, as with <see cref="Routes.MapFiles"/>: it goes as it is on
-    /// the disk, piece by piece, and nothing of it is kept in memory. When there is no such file, the client gets a 404.
-    /// </summary>
-    /// <param name="directory">The directory that it is in, or below: <c>new DirectoryInfo("/srv/invoices")</c>. Nothing outside of it is sent, but what a link in it names.</param>
-    /// <param name="name">Its name there, <c>7.pdf</c> or <c>2026/7.pdf</c>, which a client may have a say in: one that leads elsewhere, as <c>../secret</c> or <c>/etc/passwd</c>, is that of no file.</param>
-    /// <param name="contentType">What it is, <c>application/pdf</c>. By default, what the end of its name says.</param>
-    /// <param name="downloadName">The name by which a browser is to save it, rather than show it. It may have any letter.</param>
-    /// <param name="cacheControl">How long a client may go on with it, as <c>cache-control</c> says it. By default it asks each time whether the file has changed. With null nothing is said.</param>
-    /// <exception cref="ArgumentException">The type or <c>cache-control</c> is no value of a field.</exception>
-    /// <exception cref="UnauthorizedAccessException">The server may not read it.</exception>
-    public ValueTask SendFileAsync(DirectoryInfo directory, string name, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache")
-    {
-        ArgumentNullException.ThrowIfNull(directory);
-        ArgumentNullException.ThrowIfNull(name);
-        return StaticFiles.SendAsync(Core, directory.FullName, name, contentType, downloadName, cacheControl);
-    }
-
-    /// <summary>The whole response, a value in JSON, compressed for a client that takes it so (<see cref="HttpResponse.MayBeCompressed"/>).</summary>
-    /// <typeparam name="T">What it is: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
-    /// <param name="value">The value, or null, which is <c>null</c> in JSON too.</param>
-    public void Json<T>(T? value) where T : ISimdJsonSerializable<T> => JsonBodies.Respond(Core, value);
-
-    /// <summary>The whole response, an array of values in JSON.</summary>
-    /// <typeparam name="T">What they are: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
-    /// <param name="values">The values.</param>
-    public void Json<T>(ReadOnlySpan<T> values) where T : ISimdJsonSerializable<T> => JsonBodies.Respond(Core, values);
-
-    /// <summary>The whole response, an array of values in JSON.</summary>
-    /// <typeparam name="T">What they are: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
-    /// <param name="values">The values, or null, which is <c>null</c> in JSON too.</param>
-    public void Json<T>(IEnumerable<T>? values) where T : ISimdJsonSerializable<T> => JsonBodies.Respond(Core, values);
-
-    /// <summary>A number as text.</summary>
-    public void RespondNumber(long value)
-    {
-        Span<byte> text = stackalloc byte[20];
-        Utf8Formatter.TryFormat(value, text, out int length);
-        Respond("text/plain"u8, text[..length]);
-    }
 }

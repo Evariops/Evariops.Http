@@ -28,7 +28,7 @@ public abstract class ListeningTests
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
-    private HttpServer NewServer() => new HttpServer(_options).MapGet("/hello", static exchange => exchange.Text("hello"u8));
+    private HttpServer NewServer() => new HttpServer(_options).MapGet("/hello", static exchange => exchange.Response.Text("hello"u8));
 
     /// <summary>A port that was free a moment ago, of TCP and of UDP. It is none of those that the system gives, which the other tests get at any moment.</summary>
     private static int FreePort()
@@ -128,7 +128,7 @@ public abstract class ListeningTests
         await using HttpServer server = NewServer().Listen($"http://localhost:{port}");
         server.Start();
         Assert.Equal([new IPEndPoint(IPAddress.Loopback, port), new IPEndPoint(IPAddress.IPv6Loopback, port)], server.Addresses);
-        Assert.Throws<InvalidOperationException>(() => server.MapGet("/late", static exchange => exchange.Text("late"u8)));
+        Assert.Throws<InvalidOperationException>(() => server.MapGet("/late", static exchange => exchange.Response.Text("late"u8)));
         await AssertHelloAsync($"127.0.0.1:{port}");
         await AssertHelloAsync($"[::1]:{port}");
     }
@@ -159,7 +159,7 @@ public abstract class ListeningTests
     {
         int port = FreePort();
         var app = new HttpServer();
-        app.MapGet("/hello", static x => x.Text("hello"u8));
+        app.MapGet("/hello", static x => x.Response.Text("hello"u8));
         Task running = app.RunAsync($"http://localhost:{port}");
         await AssertHelloAsync($"localhost:{port}");
         Assert.False(running.IsCompleted);
@@ -297,7 +297,7 @@ public abstract class ListeningTests
         using var identity = new TestIdentity();
         TlsCryptography awsLc = UnderTest.AwsLc;
         TlsCryptography? beside = null;
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Transport = _options.Transport, Cryptography = awsLc }).MapGet("/hello", static exchange => exchange.Text("hello"u8))
+        await using HttpServer server = new HttpServer(new HttpServerOptions { Transport = _options.Transport, Cryptography = awsLc }).MapGet("/hello", static exchange => exchange.Response.Text("hello"u8))
             .Listen("https://127.0.0.1:0", identity.Server)
             .UseHttp3((address, offer, context) =>
             {

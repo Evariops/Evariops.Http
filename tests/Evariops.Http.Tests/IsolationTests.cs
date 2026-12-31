@@ -37,13 +37,13 @@ public sealed class IsolationTests
         })
         .MapGet("/twice", static x =>
         {
-            x.Text("once"u8);
-            Assert.Throws<InvalidOperationException>(() => x.Json(new User(1, new string('a', 1000))));
+            x.Response.Text("once"u8);
+            Assert.Throws<InvalidOperationException>(() => x.Response.Json(new User(1, new string('a', 1000))));
         })
         .MapGet("/looks", x =>
         {
             _seen.Add(Look(x.Core));
-            x.Text("looks"u8);
+            x.Response.Text("looks"u8);
         });
 
     /// <summary>All the fields of an exchange, and of what it has of its own, by their names. Of memory that is used again, how much of it is.</summary>

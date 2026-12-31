@@ -22,19 +22,19 @@ public sealed class QuicHttp3(StrictIdentity strict) : IClassFixture<StrictIdent
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
         .Map(Verb.Get, "/large", static exchange =>
         {
-            exchange.RespondWith("application/octet-stream"u8, s_large);
+            exchange.Response.SendStatic("application/octet-stream"u8, s_large);
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(1_000_000);
             byte[] body = exchange.Request.Body.ToArray();
-            exchange.Respond("text/plain"u8, body);
+            exchange.Response.Send("text/plain"u8, body);
         });
 
     private readonly CancellationTokenSource _stopping = new();

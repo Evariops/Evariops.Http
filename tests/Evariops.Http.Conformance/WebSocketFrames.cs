@@ -30,7 +30,7 @@ public abstract class WebSocketFrames(int overHttp)
         while (await socket.WaitAsync());
     }).Map(Verb.Get, "/page", static exchange =>
     {
-        exchange.Respond("text/plain"u8, "a page"u8);
+        exchange.Response.Send("text/plain"u8, "a page"u8);
         return default;
     });
 

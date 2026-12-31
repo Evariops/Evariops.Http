@@ -13,7 +13,7 @@ public sealed class TrailerTests
             string text = Encoding.Latin1.GetString(body);
             text += exchange.Request.TryGetTrailer("X-Sum"u8, out ReadOnlySpan<byte> sum) ? $"|{Encoding.Latin1.GetString(sum)}" : "|none";
             text += exchange.Request.TryGetHeader("x-sum"u8, out _) ? "|a field" : "";
-            exchange.Respond("text/plain"u8, Encoding.Latin1.GetBytes(text));
+            exchange.Response.Send("text/plain"u8, Encoding.Latin1.GetBytes(text));
         })
         .Map(Verb.Get, "/write", static async exchange =>
         {
@@ -87,7 +87,7 @@ public sealed class TrailerTests
     {
         Router router = new Router().Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, [.. exchange.Request.Authority, .. " "u8, .. exchange.Request.Path, .. " "u8, .. exchange.Request.Query]);
+            exchange.Response.Send("text/plain"u8, [.. exchange.Request.Authority, .. " "u8, .. exchange.Request.Path, .. " "u8, .. exchange.Request.Query]);
             return default;
         });
         Assert.EndsWith("\r\n\r\n" + expected, await EngineConnection.AnswerAsync(router, request));

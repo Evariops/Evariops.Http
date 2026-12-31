@@ -23,7 +23,7 @@ public sealed class RouterTests
             text.Append('|').Append(Encoding.UTF8.GetString(value));
         }
 
-        exchange.Text(text.ToString());
+        exchange.Response.Text(text.ToString());
     };
 
     private static Router Of(params IEnumerable<string> routes)
@@ -96,13 +96,13 @@ public sealed class RouterTests
             .MapGet("/number/{n}", static x =>
             {
                 if (x.Request.TryGetParameter("n"u8, out int n))
-                    x.Text($"{n}");
+                    x.Response.Text($"{n}");
                 else
-                    x.Respond(400);
+                    x.Response.SendStatus(400);
             })
-            .MapGet("/id/{id}", static x => x.Text($"{x.Request.TryGetParameter("id"u8, out Guid id)} {id:N}"))
-            .MapGet("/none/{id}", static x => x.Text($"{x.Request.TryGetParameter("ID"u8, out ReadOnlySpan<byte> _)} {x.Request.TryGetParameter("other"u8, out int _)}"))
-            .MapGet("/exact", static x => x.Text($"{x.Request.TryGetParameter("id"u8, out ReadOnlySpan<byte> _)}"));
+            .MapGet("/id/{id}", static x => x.Response.Text($"{x.Request.TryGetParameter("id"u8, out Guid id)} {id:N}"))
+            .MapGet("/none/{id}", static x => x.Response.Text($"{x.Request.TryGetParameter("ID"u8, out ReadOnlySpan<byte> _)} {x.Request.TryGetParameter("other"u8, out int _)}"))
+            .MapGet("/exact", static x => x.Response.Text($"{x.Request.TryGetParameter("id"u8, out ReadOnlySpan<byte> _)}"));
         Assert.Equal((200, "-42"), await AskAsync(router, "/number/-42"));
         Assert.Equal((200, "42"), await AskAsync(router, "/number/%34%32"));
         Assert.Equal((400, ""), await AskAsync(router, "/number/4x"));
@@ -117,8 +117,8 @@ public sealed class RouterTests
     public async Task A_request_has_no_parameter_of_another()
     {
         Router router = new Router()
-            .MapGet("/users/{id}", static x => x.Text($"[{(x.Request.TryGetParameter("id"u8, out ReadOnlySpan<byte> id) ? Encoding.UTF8.GetString(id) : "none")}|{Encoding.UTF8.GetString(x.Request.Rest)}]"))
-            .MapGet("/exact", static x => x.Text($"[{(x.Request.TryGetParameter("id"u8, out ReadOnlySpan<byte> _) ? "some" : "none")}|{Encoding.UTF8.GetString(x.Request.Rest)}]"));
+            .MapGet("/users/{id}", static x => x.Response.Text($"[{(x.Request.TryGetParameter("id"u8, out ReadOnlySpan<byte> id) ? Encoding.UTF8.GetString(id) : "none")}|{Encoding.UTF8.GetString(x.Request.Rest)}]"))
+            .MapGet("/exact", static x => x.Response.Text($"[{(x.Request.TryGetParameter("id"u8, out ReadOnlySpan<byte> _) ? "some" : "none")}|{Encoding.UTF8.GetString(x.Request.Rest)}]"));
         string answer = await EngineConnection.AnswerAsync(router, string.Concat(((string[])["/users/one", "/exact", "/users/2", "/exact"]).Select(static p => $"GET {p} HTTP/1.1\r\nHost: a\r\n\r\n")));
         Assert.Equal(["[one|]", "[none|]", "[2|]", "[none|]"], answer.Split('[').Skip(1).Select(static p => "[" + p[..(p.IndexOf(']') + 1)]));
     }
@@ -226,10 +226,10 @@ public sealed class RouterTests
     {
         var router = new Router();
         if (isFirst)
-            router.Map(Verb.Head, "/{x}", static x => x.Respond(202));
-        router.MapGet("/{x}", static x => x.Text("got"u8)).MapGet("/{x}/y", static x => x.Text("got"u8));
+            router.Map(Verb.Head, "/{x}", static x => x.Response.SendStatus(202));
+        router.MapGet("/{x}", static x => x.Response.Text("got"u8)).MapGet("/{x}/y", static x => x.Response.Text("got"u8));
         if (!isFirst)
-            router.Map(Verb.Head, "/{x}", static x => x.Respond(202));
+            router.Map(Verb.Head, "/{x}", static x => x.Response.SendStatus(202));
         Assert.Equal((202, ""), await AskAsync(router, "/a", "HEAD"));
         Assert.Equal((200, ""), await AskAsync(router, "/a/y", "HEAD"));
         Assert.Equal((200, "got"), await AskAsync(router, "/a"));
@@ -257,7 +257,7 @@ public sealed class RouterTests
     [InlineData("/{a}/%zz")]
     [InlineData("/{a}?b")]
     [InlineData("/{a}/{b}/{c}/{d}/{e}/{f}/{g}/{h}/{i}")]
-    public void A_path_that_no_request_would_have_is_refused(string path) => Assert.Throws<ArgumentException>(() => new Router().MapGet(path, static x => x.Respond(204)));
+    public void A_path_that_no_request_would_have_is_refused(string path) => Assert.Throws<ArgumentException>(() => new Router().MapGet(path, static x => x.Response.SendStatus(204)));
 
     [Theory]
     [InlineData("/a", "/a")]
@@ -267,25 +267,25 @@ public sealed class RouterTests
     [InlineData("/{a}/{*b}", "/{c}/{*d}")]
     public void Two_routes_are_not_of_the_same_paths(string first, string second)
     {
-        Router router = new Router().MapGet(first, static x => x.Respond(204)).MapPost(second, static x => x.Respond(204));
-        Assert.Contains($"by {first}.", Assert.Throws<ArgumentException>(() => router.MapGet(second, static x => x.Respond(204))).Message);
+        Router router = new Router().MapGet(first, static x => x.Response.SendStatus(204)).MapPost(second, static x => x.Response.SendStatus(204));
+        Assert.Contains($"by {first}.", Assert.Throws<ArgumentException>(() => router.MapGet(second, static x => x.Response.SendStatus(204))).Message);
     }
 
     /// <summary>Requests look for their routes on any thread, and wait for nobody: one that is added meanwhile would be found, or not, or break what they read.</summary>
     [Fact]
     public async Task A_route_that_comes_once_requests_are_served_is_refused()
     {
-        Router router = new Router().MapGet("/", static x => x.Text("root"u8));
+        Router router = new Router().MapGet("/", static x => x.Response.Text("root"u8));
         Assert.Equal((404, ""), await AskAsync(router, "/late"));
-        InvalidOperationException refused = Assert.Throws<InvalidOperationException>(() => router.MapGet("/late", static x => x.Text("late"u8)));
+        InvalidOperationException refused = Assert.Throws<InvalidOperationException>(() => router.MapGet("/late", static x => x.Response.Text("late"u8)));
         Assert.Contains("'/late' comes too late", refused.Message);
         Assert.Equal((404, ""), await AskAsync(router, "/late"));
 
         await using var app = new HttpServer();
         using HttpClient client = app.CreateClient();
-        app.MapGet("/", static x => x.Text("root"u8)); // nobody has asked yet
+        app.MapGet("/", static x => x.Response.Text("root"u8)); // nobody has asked yet
         Assert.Equal("root", await client.GetStringAsync("/", TestContext.Current.CancellationToken));
-        Assert.Throws<InvalidOperationException>(() => app.MapGroup("/api").MapGet("/late", static x => x.Text("late"u8)));
+        Assert.Throws<InvalidOperationException>(() => app.MapGroup("/api").MapGet("/late", static x => x.Response.Text("late"u8)));
     }
 
     // ---- Groups ----------------------------------------------------------------------------------------------
@@ -295,9 +295,9 @@ public sealed class RouterTests
     {
         var router = new Router();
         IRoutes api = router.MapGroup("/api/");
-        api.MapGet("/", static x => x.Text("api"u8)).MapGet("/time", static x => x.Text("time"u8));
+        api.MapGet("/", static x => x.Response.Text("api"u8)).MapGet("/time", static x => x.Response.Text("time"u8));
         api.MapGroup("/users/{id}").MapGet("", Tell("{id}")).MapGet("/posts/{post}", Tell("{id}{post}"));
-        router.MapGroup("/").MapGet("/", static x => x.Text("root"u8));
+        router.MapGroup("/").MapGet("/", static x => x.Response.Text("root"u8));
         Assert.Equal((200, "api"), await AskAsync(router, "/api"));
         Assert.Equal((404, ""), await AskAsync(router, "/api/"));
         Assert.Equal((200, "time"), await AskAsync(router, "/api/time"));
@@ -305,7 +305,7 @@ public sealed class RouterTests
         Assert.Equal((200, "{id}{post}|7|8"), await AskAsync(router, "/api/users/7/posts/8"));
         Assert.Equal((200, "root"), await AskAsync(router, "/"));
         Assert.Throws<ArgumentException>(() => router.MapGroup("api"));
-        Assert.Throws<ArgumentException>(() => api.MapGet("time", static x => x.Respond(204)));
+        Assert.Throws<ArgumentException>(() => api.MapGet("time", static x => x.Response.SendStatus(204)));
     }
 
     [Fact]

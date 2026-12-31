@@ -68,7 +68,7 @@ public abstract class GrpcTests : IAsyncDisposable
     {
         exchange.Response.AddHeader("grpc-status"u8, "5"u8);
         exchange.Response.AddHeader("grpc-message"u8, "no such thing"u8);
-        exchange.Respond("application/grpc"u8, default(ReadOnlySpan<byte>));
+        exchange.Response.Send("application/grpc"u8, default(ReadOnlySpan<byte>));
         return default;
     }
 

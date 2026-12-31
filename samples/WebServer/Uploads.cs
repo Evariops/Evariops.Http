@@ -37,7 +37,7 @@ internal static class Uploads
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             while (await exchange.Request.ReadAsync()) // piece by piece, in the memory of the server
                 hash.AppendData(exchange.Request.Body);
-            exchange.Text(Convert.ToHexStringLower(hash.GetCurrentHash()));
+            exchange.Response.Text(Convert.ToHexStringLower(hash.GetCurrentHash()));
         });
     }
 }

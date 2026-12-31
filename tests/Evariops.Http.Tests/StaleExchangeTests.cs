@@ -24,21 +24,6 @@ public sealed class StaleExchangeTests
         ("ClientLeft", static x => _ = x.ClientLeft),
         ("Version", static x => _ = x.Version),
         ("AcceptWebSocket", static x => x.AcceptWebSocket()),
-        ("Respond", static x => x.Respond(200)),
-        ("Respond", static x => x.Respond("a/b"u8, "stale"u8)),
-        ("Respond", static x => x.Respond("a/b"u8, new ReadOnlySequence<byte>([1]))),
-        ("RespondWith", static x => x.RespondWith("a/b"u8, new byte[] { 1 })),
-        ("RespondCompressed", static x => x.RespondCompressed("a/b"u8, "stale"u8)),
-        ("RespondNumber", static x => x.RespondNumber(1)),
-        ("Text", static x => x.Text("stale"u8)),
-        ("Text", static x => x.Text("stale")),
-        ("Html", static x => x.Html("stale"u8)),
-        ("Html", static x => x.Html("stale")),
-        ("Json", static x => x.Json(new User(1, "stale"))),
-        ("Json", static x => x.Json(new[] { new User(1, "stale") }.AsSpan())),
-        ("Json", static x => x.Json(Enumerable.Repeat(new User(1, "stale"), 1))),
-        ("Problem", static x => x.Problem(400, "stale")),
-        ("SendFileAsync", static x => _ = x.SendFileAsync(new DirectoryInfo("/"), "none")),
     ];
 
     private static readonly (string Name, Action<HttpRequest> Ask)[] s_ofRequests =
@@ -86,6 +71,21 @@ public sealed class StaleExchangeTests
         ("AddHeader", static r => r.AddHeader("x-stale", "1")),
         ("AddCookie", static r => r.AddCookie("stale", "1")),
         ("DeleteCookie", static r => r.DeleteCookie("stale")),
+        ("SendStatus", static r => r.SendStatus(200)),
+        ("Send", static r => r.Send("a/b"u8, "stale"u8)),
+        ("Send", static r => r.Send("a/b"u8, new ReadOnlySequence<byte>([1]))),
+        ("SendStatic", static r => r.SendStatic("a/b"u8, new byte[] { 1 })),
+        ("SendCompressed", static r => r.SendCompressed("a/b"u8, "stale"u8)),
+        ("Number", static r => r.Number(1)),
+        ("Text", static r => r.Text("stale"u8)),
+        ("Text", static r => r.Text("stale")),
+        ("Html", static r => r.Html("stale"u8)),
+        ("Html", static r => r.Html("stale")),
+        ("Json", static r => r.Json(new User(1, "stale"))),
+        ("Json", static r => r.Json(new[] { new User(1, "stale") }.AsSpan())),
+        ("Json", static r => r.Json(Enumerable.Repeat(new User(1, "stale"), 1))),
+        ("Problem", static r => r.Problem(400, "stale")),
+        ("SendFileAsync", static r => _ = r.SendFileAsync(new DirectoryInfo("/"), "none")),
         ("AddTrailer", static r => r.AddTrailer("x-stale"u8, "1"u8)),
         ("Start", static r => r.Start("a/b"u8, -1)),
         ("WriteAsync", static r => _ = r.WriteAsync(new ReadOnlySequence<byte>([1]))),
@@ -159,13 +159,13 @@ public sealed class StaleExchangeTests
             .MapGet("/keeps", x =>
             {
                 kept.Keep(x);
-                x.Text("keeps"u8);
+                x.Response.Text("keeps"u8);
             })
             .MapGet("/keeps/later", async x =>
             {
                 await Task.Yield();
                 kept.Keep(x);
-                x.Text("keeps"u8);
+                x.Response.Text("keeps"u8);
             })
             .MapGet("/next", async x =>
             {
@@ -217,7 +217,7 @@ public sealed class StaleExchangeTests
     public async Task Nor_is_what_was_told_of_it()
     {
         var kept = new Kept();
-        var connection = new EngineConnection(new Router().MapGet("/", static x => x.Text("a"u8)));
+        var connection = new EngineConnection(new Router().MapGet("/", static x => x.Response.Text("a"u8)));
         int status = 0;
         connection.Clock.Observer = new Hosting.Observer(new HttpServerOptions
         {
@@ -246,12 +246,12 @@ public sealed class StaleExchangeTests
             {
                 waiting = x.Request.ReadAsync().AsTask();
                 Assert.False(waiting.IsCompleted);
-                x.Text("gone"u8);
+                x.Response.Text("gone"u8);
             })
             .MapPost("/next", static async x =>
             {
                 await x.Request.ReadWholeAsync();
-                x.Text(x.Request.Body);
+                x.Response.Text(x.Request.Body);
             });
         if (version == 2)
         {
@@ -282,9 +282,9 @@ public sealed class StaleExchangeTests
             .MapPost("/gives/up", x =>
             {
                 waiting = x.Request.ReadWholeAsync().AsTask();
-                x.Text("gone"u8);
+                x.Response.Text("gone"u8);
             })
-            .MapGet("/next", static x => x.Text("next"u8)));
+            .MapGet("/next", static x => x.Response.Text("next"u8)));
         await connection.SendAsync("POST /gives/up HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc");
         await connection.Served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.EndsWith("\r\n\r\ngone", Encoding.Latin1.GetString(connection.TakeAnswer()));

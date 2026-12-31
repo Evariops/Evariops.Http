@@ -15,7 +15,7 @@ public sealed class BodyDeadlineTests
         long length = body.Length;
         if (then is not null)
             await then();
-        exchange.RespondNumber(length);
+        exchange.Response.Number(length);
     });
 
     [Theory]
@@ -77,7 +77,7 @@ public sealed class BodyDeadlineTests
             await mayGoOn.Task;
             while (await exchange.Request.ReadAsync())
                 length += exchange.Request.Body.Length;
-            exchange.RespondNumber(length);
+            exchange.Response.Number(length);
         }));
         await connection.SendAsync(Post);
         await connection.SendAsync("123");

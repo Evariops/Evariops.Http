@@ -19,11 +19,11 @@ public static class Application
         app.MapGet("/add", (int a, int b = 1) => a + b); // /add?a=41
 
         // Or it takes the exchange, which is the request and its response: here with bytes that are there already, the fastest there is
-        app.MapGet("/hello", exchange => exchange.Text("Hello!"u8));
+        app.MapGet("/hello", exchange => exchange.Response.Text("Hello!"u8));
         app.MapPost("/shout", async exchange =>
         {
             await exchange.Request.ReadWholeAsync(most: 64 * 1024);
-            exchange.Text(Encoding.UTF8.GetString(exchange.Request.Body).ToUpperInvariant());
+            exchange.Response.Text(Encoding.UTF8.GetString(exchange.Request.Body).ToUpperInvariant());
         });
 
         app.MapFiles("/files", files);

@@ -33,18 +33,18 @@ public abstract class Crowds : IAsyncLifetime
         Router router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {
-                exchange.Respond("text/plain"u8, "hello"u8);
+                exchange.Response.Send("text/plain"u8, "hello"u8);
                 return default;
             })
             .Map(Verb.Get, "/large", static exchange =>
             {
-                exchange.Respond("text/plain"u8, s_large);
+                exchange.Response.Send("text/plain"u8, s_large);
                 return default;
             })
             .Map(Verb.Get, "/later", static async exchange =>
             {
                 await Task.Delay(20);
-                exchange.Respond("text/plain"u8, "later"u8);
+                exchange.Response.Send("text/plain"u8, "later"u8);
             })
             .Map(Verb.Get, "/pieces", static async exchange =>
             {
@@ -58,13 +58,13 @@ public abstract class Crowds : IAsyncLifetime
             .Map(Verb.Post, "/unread", async exchange =>
             {
                 await _all.Task;
-                exchange.Respond("text/plain"u8, "enough"u8);
+                exchange.Response.Send("text/plain"u8, "enough"u8);
             })
             .Map(Verb.Post, "/length", static async exchange =>
             {
                 await exchange.Request.ReadWholeAsync(1_000_000);
                 byte[] body = exchange.Request.Body.ToArray();
-                exchange.RespondNumber(body.Length);
+                exchange.Response.Number(body.Length);
             });
         var any = new IPEndPoint(IPAddress.Loopback, 0);
         _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Logger = _failures, Cryptography = UnderTest.Cryptography }).Listen(any).ListenHttp2(any).Listen(any, _identity.ToCertificate());

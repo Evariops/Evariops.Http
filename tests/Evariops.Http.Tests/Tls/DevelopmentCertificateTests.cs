@@ -82,7 +82,7 @@ public sealed class DevelopmentCertificateTests : IDisposable
     {
         Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
         await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography, Logger = null })
-            .Listen(new IPEndPoint(IPAddress.Loopback, 0), TlsCertificate.ForDevelopment(_directory)).MapGet("/", static x => x.Text("hello"u8));
+            .Listen(new IPEndPoint(IPAddress.Loopback, 0), TlsCertificate.ForDevelopment(_directory)).MapGet("/", static x => x.Response.Text("hello"u8));
         server.Start();
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {

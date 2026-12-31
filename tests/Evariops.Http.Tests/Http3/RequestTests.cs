@@ -10,12 +10,12 @@ public sealed class RequestTests
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
         .Map(Verb.Get, "/large", static exchange =>
         {
-            exchange.RespondWith("application/octet-stream"u8, s_large);
+            exchange.Response.SendStatic("application/octet-stream"u8, s_large);
             return default;
         })
         .Map(Verb.Get, "/pieces", static async exchange =>
@@ -26,8 +26,8 @@ public sealed class RequestTests
         })
         .Map(Verb.Get, "/twice", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "first"u8);
-            exchange.Respond("text/plain"u8, "second"u8);
+            exchange.Response.Send("text/plain"u8, "first"u8);
+            exchange.Response.Send("text/plain"u8, "second"u8);
             return default;
         })
         .Map(Verb.Get, "/short", static async exchange =>
@@ -43,20 +43,20 @@ public sealed class RequestTests
         })
         .Map(Verb.Get, "/type", static exchange =>
         {
-            exchange.Respond("text/plain\r\nx: y"u8, "a"u8);
+            exchange.Response.Send("text/plain\r\nx: y"u8, "a"u8);
             return default;
         })
         .Map(Verb.Get, "/cookies", static exchange =>
         {
             exchange.Request.TryGetHeader("cookie"u8, out ReadOnlySpan<byte> cookies);
-            exchange.Respond("text/plain"u8, cookies);
+            exchange.Response.Send("text/plain"u8, cookies);
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(1_000_000);
             byte[] body = exchange.Request.Body.ToArray();
-            exchange.Respond("text/plain"u8, body);
+            exchange.Response.Send("text/plain"u8, body);
         })
         .Map(Verb.Post, "/echo", static async exchange =>
         {
@@ -67,7 +67,7 @@ public sealed class RequestTests
         })
         .Map(Verb.Post, "/ignores", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "no thanks"u8);
+            exchange.Response.Send("text/plain"u8, "no thanks"u8);
             return default;
         });
 

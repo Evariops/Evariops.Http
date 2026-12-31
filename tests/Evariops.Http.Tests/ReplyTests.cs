@@ -147,12 +147,12 @@ public sealed class ReplyTests
     {
         var told = new Logbook();
         Router router = new Router()
-            .MapGet("/said", (Exchange exchange) => { exchange.Respond(403); return default(Reply); })
+            .MapGet("/said", (Exchange exchange) => { exchange.Response.SendStatus(403); return default(Reply); })
             .MapGet("/unsaid", () => default(Reply))
             .MapGet("/unsaid/value", () => (Reply<User>)default(Reply))
-            .MapGet("/twice", (Exchange exchange) => { exchange.Respond(403); return Reply.Created("/here"); })
-            .MapGet("/twice/value", (Exchange exchange) => { exchange.Respond(403); return Reply.Created("/here", 1); })
-            .MapGet("/twice/problem", (Exchange exchange) => { exchange.Respond(403); return Reply.Problem(422, "?"); });
+            .MapGet("/twice", (Exchange exchange) => { exchange.Response.SendStatus(403); return Reply.Created("/here"); })
+            .MapGet("/twice/value", (Exchange exchange) => { exchange.Response.SendStatus(403); return Reply.Created("/here", 1); })
+            .MapGet("/twice/problem", (Exchange exchange) => { exchange.Response.SendStatus(403); return Reply.Problem(422, "?"); });
         Assert.Equal((403, "", "", ""), await AskAsync(router, "/said", told: told));
         Assert.Equal((204, "", "", ""), await AskAsync(router, "/unsaid", told: told));
         Assert.Equal((204, "", "", ""), await AskAsync(router, "/unsaid/value", told: told));
@@ -236,12 +236,12 @@ public sealed class ReplyTests
     {
         var told = new Logbook();
         Router router = new Router()
-            .MapGet("/", static x => x.Problem(409, "This name is taken."))
-            .MapGet("/none", static x => x.Problem(200, "?"))
+            .MapGet("/", static x => x.Response.Problem(409, "This name is taken."))
+            .MapGet("/none", static x => x.Response.Problem(200, "?"))
             .MapGet("/twice", static x =>
             {
-                x.Respond(403);
-                x.Problem(409, "?");
+                x.Response.SendStatus(403);
+                x.Response.Problem(409, "?");
             });
         Assert.Equal((409, "", ProblemJson, """{"title":"Conflict","status":409,"detail":"This name is taken."}"""), await AskAsync(router, "/", told: told));
         Assert.Empty(told.Failures);

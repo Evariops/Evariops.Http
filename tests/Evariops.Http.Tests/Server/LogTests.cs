@@ -29,7 +29,7 @@ public abstract class LogTests
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
     private HttpServer NewServer(int mostConnections = 100) => new HttpServer(new HttpServerOptions { Transport = _transport, Cryptography = UnderTest.Cryptography, Logger = _book, Limits = new() { MaxConcurrentConnections = mostConnections }, ShutdownTimeout = TimeSpan.FromMilliseconds(100) })
-        .MapGet("/hello", static x => x.Text("hello"u8))
+        .MapGet("/hello", static x => x.Response.Text("hello"u8))
         .MapGet("/waits", async _ =>
         {
             _waits.SetResult();

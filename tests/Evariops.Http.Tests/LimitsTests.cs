@@ -10,7 +10,7 @@ public sealed class LimitsTests
     private static readonly TimeSpan s_guard = TimeSpan.FromSeconds(5);
 
     private static readonly Router s_router = new Router()
-        .MapGet("/{*rest}", static x => x.Text($"{x.Request.Target.Length} {(x.Request.TryGetHeader("x"u8, out ReadOnlySpan<byte> value) ? value.Length : 0)}"));
+        .MapGet("/{*rest}", static x => x.Response.Text($"{x.Request.Target.Length} {(x.Request.TryGetHeader("x"u8, out ReadOnlySpan<byte> value) ? value.Length : 0)}"));
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
@@ -129,7 +129,7 @@ public sealed class LimitsTests
     public async Task The_longest_has_its_parameters(int version)
     {
         var limits = new HttpServerLimits { MaxRequestLineSize = 65_535, MaxRequestHeadersTotalSize = 100_000 };
-        Router router = new Router().MapGet("/{one}/{two}", static x => x.Text($"{(x.Request.TryGetParameter("one"u8, out ReadOnlySpan<byte> one) ? one.Length : 0)} {(x.Request.TryGetParameter("two"u8, out ReadOnlySpan<byte> two) ? two[^1] : 0)}"));
+        Router router = new Router().MapGet("/{one}/{two}", static x => x.Response.Text($"{(x.Request.TryGetParameter("one"u8, out ReadOnlySpan<byte> one) ? one.Length : 0)} {(x.Request.TryGetParameter("two"u8, out ReadOnlySpan<byte> two) ? two[^1] : 0)}"));
         string path = "/" + new string('a', 65_531) + "/bc";
         if (version == 1)
         {
@@ -158,14 +158,14 @@ public sealed class LimitsTests
     // ---- Bodies -----------------------------------------------------------------------------------------------
 
     private static readonly Router s_bodies = new Router()
-        .MapPost("/whole", static async x => { await x.Request.ReadWholeAsync(); x.RespondNumber(x.Request.Body.Length); })
-        .MapPost("/told", static async x => { await x.Request.ReadWholeAsync(500); x.RespondNumber(x.Request.Body.Length); })
+        .MapPost("/whole", static async x => { await x.Request.ReadWholeAsync(); x.Response.Number(x.Request.Body.Length); })
+        .MapPost("/told", static async x => { await x.Request.ReadWholeAsync(500); x.Response.Number(x.Request.Body.Length); })
         .MapPost("/pieces", static async x =>
         {
             long length = 0;
             while (await x.Request.ReadAsync())
                 length += x.Request.Body.Length;
-            x.RespondNumber(length);
+            x.Response.Number(length);
         })
         .MapPost("/more/{most}", static async x =>
         {
@@ -174,7 +174,7 @@ public sealed class LimitsTests
             long length = 0;
             while (await x.Request.ReadAsync())
                 length += x.Request.Body.Length;
-            x.Text($"{before} {x.Request.MaxRequestBodySize?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"} {length}");
+            x.Response.Text($"{before} {x.Request.MaxRequestBodySize?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"} {length}");
         })
         .MapPost("/caught", static async x =>
         {
@@ -186,10 +186,10 @@ public sealed class LimitsTests
             }
             catch (RequestException e)
             {
-                x.Text($"caught {e.Status}");
+                x.Response.Text($"caught {e.Status}");
             }
         })
-        .MapPost("/ignored", static x => x.Text("ignored"u8))
+        .MapPost("/ignored", static x => x.Response.Text("ignored"u8))
         .MapPost("/json", (Spot[] spots) => spots.Length);
 
     /// <summary>What a server answers to a body of so many bytes, whose length was told or not, and whether it goes on with the connection.</summary>

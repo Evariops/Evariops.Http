@@ -14,7 +14,7 @@ public sealed class Http3Frames
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
         .Map(Verb.Get, "/fields", static exchange =>
@@ -26,14 +26,14 @@ public sealed class Http3Frames
                 all.Append(Encoding.Latin1.GetString(name)).Append('=').Append(Encoding.Latin1.GetString(value)).Append(';');
             }
 
-            exchange.Respond("text/plain"u8, Encoding.Latin1.GetBytes(all.ToString()));
+            exchange.Response.Send("text/plain"u8, Encoding.Latin1.GetBytes(all.ToString()));
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(1_000_000);
             byte[] body = exchange.Request.Body.ToArray();
-            exchange.RespondNumber(body.Length);
+            exchange.Response.Number(body.Length);
         });
 
     private static byte[] Settings_(params long[] pairs) => Frame(Settings, [.. pairs.SelectMany(static p => Number(p))]);

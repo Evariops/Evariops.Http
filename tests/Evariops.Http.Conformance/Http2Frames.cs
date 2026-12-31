@@ -17,20 +17,20 @@ public sealed class Http2Frames
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
         .Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task))
         .Map(Verb.Get, "/large", static exchange =>
         {
-            exchange.Respond("text/plain"u8, new byte[100_000]);
+            exchange.Response.Send("text/plain"u8, new byte[100_000]);
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(1_000_000);
             byte[] body = exchange.Request.Body.ToArray();
-            exchange.RespondNumber(body.Length);
+            exchange.Response.Number(body.Length);
         });
 
     // ---- The client --------------------------------------------------------------------------------------------

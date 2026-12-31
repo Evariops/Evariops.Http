@@ -10,7 +10,7 @@ public sealed class ClientAddressTests
 {
     private static readonly Router s_router = new Router().Map(Verb.Get, "/", static exchange =>
     {
-        exchange.Respond("text/plain"u8, Encoding.ASCII.GetBytes($"[{exchange.Client}]"));
+        exchange.Response.Send("text/plain"u8, Encoding.ASCII.GetBytes($"[{exchange.Client}]"));
         return default;
     });
 
@@ -51,7 +51,7 @@ public sealed class ClientAddressTests
         }
     }
 
-    private static readonly Router s_schemes = new Router().MapGet("/", static exchange => exchange.Text(exchange.IsHttps ? "[https]" : "[http]"));
+    private static readonly Router s_schemes = new Router().MapGet("/", static exchange => exchange.Response.Text(exchange.IsHttps ? "[https]" : "[http]"));
 
     /// <summary>Through as many proxies of ours as X-Forwarded-For tells, the first of them has seen the client. What is before it is what the client says.</summary>
     [Theory]

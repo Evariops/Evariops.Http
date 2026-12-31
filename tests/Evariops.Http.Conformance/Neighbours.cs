@@ -93,7 +93,7 @@ public sealed class Neighbours
         {
             exchange.Response.Status = 201;
             exchange.Response.AddHeader("x-own"u8, exchange.Request.Query);
-            exchange.Respond("text/own"u8, "own"u8);
+            exchange.Response.Send("text/own"u8, "own"u8);
             return default;
         })
         .Map(Verb.Get, "/fails", static exchange =>
@@ -117,7 +117,7 @@ public sealed class Neighbours
         text.Append(CultureInfo.InvariantCulture, $"({Encoding.Latin1.GetString(body)})");
         foreach (string name in (string[])["x-sum", "x-other", "x-1"])
             text.Append(exchange.Request.TryGetTrailer(Encoding.ASCII.GetBytes(name), out ReadOnlySpan<byte> value) ? $"<{name}={Encoding.Latin1.GetString(value)}>" : "");
-        exchange.Respond("text/plain"u8, Encoding.Latin1.GetBytes(text.ToString()));
+        exchange.Response.Send("text/plain"u8, Encoding.Latin1.GetBytes(text.ToString()));
     }
 
     // ---- What is wanted ------------------------------------------------------------------------------------------------

@@ -35,7 +35,7 @@ public abstract class LeavingClientTests : IAsyncDisposable
         Router router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {
-                exchange.Respond("text/plain"u8, "hello"u8);
+                exchange.Response.Send("text/plain"u8, "hello"u8);
                 return default;
             })
             .Map(Verb.Get, "/waits", async exchange =>
@@ -55,7 +55,7 @@ public abstract class LeavingClientTests : IAsyncDisposable
                 _begun.SetResult(exchange.ClientLeft);
                 while (!exchange.ClientLeft.IsCancellationRequested)
                     await Task.Delay(5);
-                exchange.Respond("text/plain"u8, "all the same"u8);
+                exchange.Response.Send("text/plain"u8, "all the same"u8);
                 _stopped.SetResult();
             });
         var any = new IPEndPoint(IPAddress.Loopback, 0);

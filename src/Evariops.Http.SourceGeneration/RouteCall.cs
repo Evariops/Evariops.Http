@@ -273,7 +273,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
         }
 
         /// <summary>Tells the client what it has to send, by the names that it knows. What it sent is not told: it has that.</summary>
-        private static string Refuse(string why) => $"{{ exchange.Problem(400, {SymbolDisplay.FormatLiteral(why, quote: true)}); {Return} }}";
+        private static string Refuse(string why) => $"{{ exchange.Response.Problem(400, {SymbolDisplay.FormatLiteral(why, quote: true)}); {Return} }}";
 
         /// <summary>What a text has to be, for whoever writes a client. Null when that is not known here.</summary>
         private static string? WhatIs(ITypeSymbol type)
@@ -539,7 +539,7 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
 
             ITypeSymbol bare = Underlying(type) ?? type;
             if (IsBytes(bare))
-                return $"exchange.Text({called});";
+                return $"exchange.Response.Text({called});";
             string? sending = bare switch
             {
                 { SpecialType: SpecialType.System_String } => "Text",

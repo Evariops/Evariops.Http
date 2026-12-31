@@ -38,19 +38,19 @@ public abstract class Http3Tests : IAsyncDisposable
         _router = new Router()
             .Map(Verb.Get, "/hello", static exchange =>
             {
-                exchange.Respond("text/plain"u8, "hello"u8);
+                exchange.Response.Send("text/plain"u8, "hello"u8);
                 return default;
             })
             .Map(Verb.Get, "/large", static exchange =>
             {
-                exchange.RespondWith("application/octet-stream"u8, s_large);
+                exchange.Response.SendStatic("application/octet-stream"u8, s_large);
                 return default;
             })
             .Map(Verb.Get, "/waits", async exchange =>
             {
                 _began.TrySetResult();
                 await _goesOn.Task;
-                exchange.RespondWith("application/octet-stream"u8, s_large);
+                exchange.Response.SendStatic("application/octet-stream"u8, s_large);
             })
             .Map(Verb.Get, "/endless", async exchange =>
             {
@@ -70,12 +70,12 @@ public abstract class Http3Tests : IAsyncDisposable
             {
                 await exchange.Request.ReadWholeAsync(10_000_000);
                 byte[] body = exchange.Request.Body.ToArray();
-                exchange.Respond("application/octet-stream"u8, body);
+                exchange.Response.Send("application/octet-stream"u8, body);
             })
             .Map(Verb.Post, "/ignores", static exchange =>
             {
                 exchange.Response.Status = 403;
-                exchange.Respond("text/plain"u8, "no thanks"u8);
+                exchange.Response.Send("text/plain"u8, "no thanks"u8);
                 return default;
             })
             .Map(Verb.Post, "/test.Echo/{*rest}", Echo)

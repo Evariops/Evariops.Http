@@ -18,7 +18,7 @@ public sealed class SlowReaderTests
         Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         const int Length = 3_000_000;
         CancellationToken cancelled = TestContext.Current.CancellationToken;
-        Router router = new Router().MapGet("/", static x => x.Respond("application/octet-stream"u8, new byte[Length]));
+        Router router = new Router().MapGet("/", static x => x.Response.Send("application/octet-stream"u8, new byte[Length]));
         var address = new IPEndPoint(IPAddress.Loopback, 0);
         ServerListener listener = Here.HasRings && transport == HttpTransport.Rings
             ? new RingListener(new RingTransport(new RingTransportOptions { MaxUnsentSize = SocketListener.MostUnsent }).Listen(address), handlersMayBlock: false, CancellationToken.None)

@@ -18,7 +18,7 @@ public sealed class MemoryClientTests : IAsyncDisposable
         _app = new HttpServer(new HttpServerOptions { Logger = _book, Limits = new() { MaxRequestBodySize = 1000 } })
             .MapGet("/users/{id}", (int id) => id == 1 ? new User(1, "Ada") : null)
             .MapPost("/users", (User user) => Reply.Created($"/users/{user.Id}", user))
-            .MapGet("/version", x => x.Text($"{x.Version} {x.Client?.Address} {Encoding.ASCII.GetString(x.Request.Authority)}"))
+            .MapGet("/version", x => x.Response.Text($"{x.Version} {x.Client?.Address} {Encoding.ASCII.GetString(x.Request.Authority)}"))
             .MapPost("/login", static x => x.Response.AddCookie("session", "s 1"))
             .MapGet("/me", ([FromCookie] string? session) => session ?? "nobody")
             .MapPost("/logout", static x => x.Response.DeleteCookie("session"))

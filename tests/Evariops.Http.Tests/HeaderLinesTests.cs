@@ -8,7 +8,7 @@ namespace Evariops.Http.Tests;
 public sealed class HeaderLinesTests
 {
     private static readonly Router s_router = new Router()
-        .MapGet("/", static x => x.Text(x.Request.TryGetHeader("X-Role"u8, out ReadOnlySpan<byte> role) ? role : "none"u8))
+        .MapGet("/", static x => x.Response.Text(x.Request.TryGetHeader("X-Role"u8, out ReadOnlySpan<byte> role) ? role : "none"u8))
         .MapGet("/typed", ([FromHeader("x-role")] string? role) => role ?? "none")
         .MapGet("/number", ([FromHeader("x-role")] int role) => role)
         .MapGet("/lines", static x =>
@@ -21,7 +21,7 @@ public sealed class HeaderLinesTests
                     lines.Append('[').Append(Encoding.ASCII.GetString(value)).Append(']');
             }
 
-            x.Text(lines.ToString());
+            x.Response.Text(lines.ToString());
         });
 
     private static async Task<string> AskAsync(int version, string path, params string[] roles)

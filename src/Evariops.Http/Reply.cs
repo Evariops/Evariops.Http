@@ -89,7 +89,7 @@ public readonly record struct Reply
     private static int CheckRedirect(int status) => status is 301 or 302 or 303 or 307 or 308 ? status
         : throw new ArgumentOutOfRangeException(nameof(status), status, "A client goes elsewhere by 301, 302, 303, 307 or 308.");
 
-    /// <summary>A problem that the client is told of, in JSON (<see cref="Exchange.Problem"/>).</summary>
+    /// <summary>A problem that the client is told of, in JSON (<see cref="HttpResponse.Problem"/>).</summary>
     /// <param name="status">The status, that of an error: 400 to 599.</param>
     /// <param name="detail">What is wrong with this request.</param>
     /// <exception cref="ArgumentOutOfRangeException">The status is that of no error.</exception>
@@ -111,7 +111,7 @@ public readonly record struct Reply
         return new(status, Kind.Html, html);
     }
 
-    /// <summary>A file, as <see cref="Exchange.SendFileAsync"/> sends it: whole, in part or not at all, by what the client has of it already. A 404 when there is none.</summary>
+    /// <summary>A file, as <see cref="HttpResponse.SendFileAsync"/> sends it: whole, in part or not at all, by what the client has of it already. A 404 when there is none.</summary>
     /// <param name="directory">The directory that it is in, or below: <c>new DirectoryInfo("/srv/invoices")</c>. Nothing outside of it is sent, but what a link in it names.</param>
     /// <param name="name">Its name there, <c>7.pdf</c> or <c>2026/7.pdf</c>, which a client may have a say in: one that leads elsewhere, as <c>../secret</c> or <c>/etc/passwd</c>, is that of no file.</param>
     /// <param name="contentType">What it is, <c>application/pdf</c>. By default, what the end of its name says.</param>
@@ -177,11 +177,11 @@ public readonly record struct Reply
         switch (_kind)
         {
             case Kind.Problem:
-                exchange.Problem(Status, (string)_what!);
+                exchange.Response.Problem(Status, (string)_what!);
                 break;
             case Kind.Html:
                 Begin(exchange.Core);
-                exchange.Html((string)_what!);
+                exchange.Response.Html((string)_what!);
                 break;
             case Kind.File:
                 var file = (SentFile)_what!;
@@ -191,7 +191,7 @@ public readonly record struct Reply
                 if (Status == 0)
                     break; // it says nothing, as a handler that returns nothing
                 Begin(exchange.Core);
-                exchange.Respond(Status);
+                exchange.Response.SendStatus(Status);
                 break;
         }
 

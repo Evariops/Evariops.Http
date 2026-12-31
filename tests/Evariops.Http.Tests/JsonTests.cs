@@ -56,18 +56,18 @@ public sealed class JsonTests
     {
         var ada = new User(1, "Ada");
         Router router = new Router()
-            .MapGet("/one", x => x.Json(ada))
-            .MapGet("/two", x => x.Json(new User(2, "é\"\n") { Friend = ada }))
-            .MapGet("/value", static x => x.Json(new Spot(3, -4)))
-            .MapGet("/none", static x => x.Json((User?)null))
-            .MapGet("/array", x => x.Json([ada, ada]))
-            .MapGet("/list", x => x.Json(new List<User> { ada }))
-            .MapGet("/sequence", x => x.Json(Enumerable.Range(1, 3).Select(static i => new Spot(i, i))))
-            .MapGet("/empty", static x => x.Json(Array.Empty<User>()))
+            .MapGet("/one", x => x.Response.Json(ada))
+            .MapGet("/two", x => x.Response.Json(new User(2, "é\"\n") { Friend = ada }))
+            .MapGet("/value", static x => x.Response.Json(new Spot(3, -4)))
+            .MapGet("/none", static x => x.Response.Json((User?)null))
+            .MapGet("/array", x => x.Response.Json([ada, ada]))
+            .MapGet("/list", x => x.Response.Json(new List<User> { ada }))
+            .MapGet("/sequence", x => x.Response.Json(Enumerable.Range(1, 3).Select(static i => new Spot(i, i))))
+            .MapGet("/empty", static x => x.Response.Json(Array.Empty<User>()))
             .MapGet("/created", x =>
             {
                 x.Response.Status = 201;
-                x.Json(ada);
+                x.Response.Json(ada);
             });
         Assert.Equal((200, Json, Ada), await AskAsync(router, "GET", "/one"));
         Assert.Equal((200, Json, """{"id":2,"name":"é\"\n","friend":""" + Ada + "}"), await AskAsync(router, "GET", "/two"));
@@ -87,10 +87,10 @@ public sealed class JsonTests
     public async Task It_reads_them(int pieces)
     {
         Router router = new Router()
-            .MapPost("/one", static async x => x.Text((await x.Request.ReadJsonAsync<User>())?.ToString() ?? "none"))
-            .MapPost("/value", static async x => x.Text($"{await x.Request.ReadJsonAsync<Spot>()}"))
-            .MapPost("/array", static async x => x.Text($"{(await x.Request.ReadJsonArrayAsync<Spot>())?.Length.ToString(CultureInfo.InvariantCulture) ?? "none"}"))
-            .MapPost("/little", static async x => x.Text($"{await x.Request.ReadJsonAsync<Spot>(20)}"));
+            .MapPost("/one", static async x => x.Response.Text((await x.Request.ReadJsonAsync<User>())?.ToString() ?? "none"))
+            .MapPost("/value", static async x => x.Response.Text($"{await x.Request.ReadJsonAsync<Spot>()}"))
+            .MapPost("/array", static async x => x.Response.Text($"{(await x.Request.ReadJsonArrayAsync<Spot>())?.Length.ToString(CultureInfo.InvariantCulture) ?? "none"}"))
+            .MapPost("/little", static async x => x.Response.Text($"{await x.Request.ReadJsonAsync<Spot>(20)}"));
         string name = string.Concat(Enumerable.Repeat("é😀\\n", 2000));
         Assert.Equal((200, new User(7, name.Replace("\\n", "\n", StringComparison.Ordinal)).ToString()), Told(await AskAsync(router, "POST", "/one", $$"""{ "name": "{{name}}", "id": 7 }""", pieces: pieces)));
         Assert.Equal((200, "Spot { X = 1, Y = 2 }"), Told(await AskAsync(router, "POST", "/value", """{"X":1,"Y":2}""", pieces: pieces)));
@@ -129,7 +129,7 @@ public sealed class JsonTests
     public async Task A_body_says_that_it_is_JSON(string type, bool isJson)
     {
         Assert.Equal(isJson, JsonBodies.IsJson(Encoding.ASCII.GetBytes(type)));
-        Router router = new Router().MapPost("/", static async x => x.Text($"{await x.Request.ReadJsonAsync<Spot>()}"));
+        Router router = new Router().MapPost("/", static async x => x.Response.Text($"{await x.Request.ReadJsonAsync<Spot>()}"));
         Assert.Equal(isJson ? 200 : 415, (await AskAsync(router, "POST", "/", """{"X":1,"Y":2}""", type)).Status);
         Assert.Equal(415, (await AskAsync(router, "POST", "/", """{"X":1,"Y":2}""", type: null)).Status);
     }
@@ -206,7 +206,7 @@ public sealed class JsonTests
     [Fact]
     public async Task One_too_deep_is_explained()
     {
-        Router router = new Router().MapPost("/", static async x => x.Text($"{await x.Request.ReadJsonAsync<User>()}"));
+        Router router = new Router().MapPost("/", static async x => x.Response.Text($"{await x.Request.ReadJsonAsync<User>()}"));
         Assert.Equal(Refused(400, "The body has too many values within one another."), await AskAsync(router, "POST", "/", new string('[', 5000) + new string(']', 5000)));
     }
 
@@ -224,13 +224,13 @@ public sealed class JsonTests
     [Fact]
     public async Task One_that_is_written_within_another_does_not_mix_with_it()
     {
-        Router router = new Router().MapGet("/", static x => x.Json(Nested()));
+        Router router = new Router().MapGet("/", static x => x.Response.Json(Nested()));
         Assert.Equal((200, Json, """[{"X":1,"Y":1},{"X":2,"Y":2}]"""), await AskAsync(router, "GET", "/"));
 
         static IEnumerable<Spot> Nested()
         {
             yield return new Spot(1, 1);
-            Assert.EndsWith("""{"id":1,"name":"inner","friend":null}""", EngineConnection.AnswerAsync(new Router().MapGet("/", static x => x.Json(new User(1, "inner"))), "GET / HTTP/1.1\r\nHost: a\r\n\r\n").GetAwaiter().GetResult());
+            Assert.EndsWith("""{"id":1,"name":"inner","friend":null}""", EngineConnection.AnswerAsync(new Router().MapGet("/", static x => x.Response.Json(new User(1, "inner"))), "GET / HTTP/1.1\r\nHost: a\r\n\r\n").GetAwaiter().GetResult());
             yield return new Spot(2, 2);
         }
     }
@@ -238,7 +238,7 @@ public sealed class JsonTests
     [Fact]
     public async Task A_value_that_fails_is_a_handler_that_fails()
     {
-        Router router = new Router().MapGet("/", static x => x.Json(Failing())).MapGet("/after", static x => x.Json(new Spot(1, 2)));
+        Router router = new Router().MapGet("/", static x => x.Response.Json(Failing())).MapGet("/after", static x => x.Response.Json(new Spot(1, 2)));
         Assert.Equal(500, (await AskAsync(router, "GET", "/")).Status);
         Assert.Equal((200, Json, """{"X":1,"Y":2}"""), await AskAsync(router, "GET", "/after"));
 

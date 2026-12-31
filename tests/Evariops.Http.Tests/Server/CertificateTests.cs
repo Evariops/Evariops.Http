@@ -27,7 +27,7 @@ public abstract class CertificateTests : IAsyncDisposable
         Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         Router router = new Router().Map(Verb.Get, "/hello", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "hello"u8);
+            exchange.Response.Send("text/plain"u8, "hello"u8);
             return default;
         });
         TlsCertificate[] certificates = [_one.Server, _other.Server];

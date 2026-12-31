@@ -174,14 +174,14 @@ public abstract class QuicEndpointTests : IAsyncDisposable
     private readonly Router _router = new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(10_000_000);
             byte[] body = exchange.Request.Body.ToArray();
-            exchange.Respond("text/plain"u8, body);
+            exchange.Response.Send("text/plain"u8, body);
         });
     private readonly Socket _stranger = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
     private readonly TaskCompletionSource<int> _knownAtTheEnd = new(TaskCreationOptions.RunContinuationsAsynchronously);

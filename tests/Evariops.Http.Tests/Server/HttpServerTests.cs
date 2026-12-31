@@ -22,7 +22,7 @@ public sealed class HttpServerOnRingsTests() : HttpServerTests(HttpTransport.Rin
     {
         await using HttpServer server = new HttpServer(new Router().Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, Thread.CurrentThread.IsThreadPoolThread ? "pool"u8 : "ring"u8);
+            exchange.Response.Send("text/plain"u8, Thread.CurrentThread.IsThreadPoolThread ? "pool"u8 : "ring"u8);
             return default;
         }), new HttpServerOptions { HandlersMayBlock = mayBlock }).Listen(new IPEndPoint(IPAddress.Loopback, 0));
         server.Start();
@@ -62,24 +62,24 @@ public abstract class HttpServerTests
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/hello", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "hello"u8);
+            exchange.Response.Send("text/plain"u8, "hello"u8);
             return default;
         })
         .Map(Verb.Post, "/length", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(16 * 1024 * 1024);
             byte[] body = exchange.Request.Body.ToArray();
-            exchange.RespondNumber(body.Length);
+            exchange.Response.Number(body.Length);
         })
         .Map(Verb.Post, "/small", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(1024);
             byte[] body = exchange.Request.Body.ToArray();
-            exchange.RespondNumber(body.Length);
+            exchange.Response.Number(body.Length);
         })
         .Map(Verb.Get, "/large", static exchange =>
         {
-            exchange.Respond("application/octet-stream"u8, s_large);
+            exchange.Response.Send("application/octet-stream"u8, s_large);
             return default;
         })
         .Map(Verb.Get, "/fails", static async exchange =>
@@ -148,7 +148,7 @@ public abstract class HttpServerTests
         {
             begun.SetResult();
             await mayEnd.Task;
-            exchange.Respond("text/plain"u8, "done"u8);
+            exchange.Response.Send("text/plain"u8, "done"u8);
         }));
         using Socket client = await ConnectAsync(server, "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
         await begun.Task.WaitAsync(s_guard, Cancelled);
@@ -455,7 +455,7 @@ public abstract class HttpServerTests
         await using HttpServer server = Started(new Router().Map(Verb.Get, "/", exchange =>
         {
             all.Signal();
-            exchange.Respond(all.Wait(s_guard) ? 200 : 503);
+            exchange.Response.SendStatus(all.Wait(s_guard) ? 200 : 503);
             return default;
         }), new HttpServerOptions { Transport = _transport, HandlersMayBlock = true });
         string[] answers = await Task.WhenAll(Enumerable.Range(0, Requests).Select(async _ =>

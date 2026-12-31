@@ -8,7 +8,7 @@ namespace Evariops.Http.Tests.Http2;
 /// <summary>A port in clear, where a client speaks HTTP/1.1 or HTTP/2: its first bytes tell, and nothing after them (RFC 9113, 3.3).</summary>
 public sealed class BeginningTests
 {
-    private static readonly Router s_router = new Router().MapGet("/", static x => x.Text(x.Version.Major == 2 ? "2"u8 : "1.1"u8)).MapPost("/", static x => x.Text("posted"u8));
+    private static readonly Router s_router = new Router().MapGet("/", static x => x.Response.Text(x.Version.Major == 2 ? "2"u8 : "1.1"u8)).MapPost("/", static x => x.Response.Text("posted"u8));
 
     private static byte[] First => Preface[..24];
 

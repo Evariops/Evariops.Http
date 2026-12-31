@@ -59,12 +59,12 @@ public sealed class LeavingTests
                 Begun("later").SetResult(default);
                 await _goesOn.Task;
                 _stopped.Enqueue(exchange.ClientLeft.IsCancellationRequested.ToString());
-                exchange.Respond("text/plain"u8, "done"u8);
+                exchange.Response.Send("text/plain"u8, "done"u8);
             })
             .Map(Verb.Get, "/quick/{*rest}", exchange =>
             {
                 Begun(Encoding.ASCII.GetString(exchange.Request.Rest)).SetResult(exchange.ClientLeft);
-                exchange.Respond("text/plain"u8, "quick"u8);
+                exchange.Response.Send("text/plain"u8, "quick"u8);
                 return default;
             })
             .Map(Verb.Get, "/times-out/{*rest}", static async exchange =>

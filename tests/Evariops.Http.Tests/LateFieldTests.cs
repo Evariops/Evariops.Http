@@ -10,7 +10,7 @@ public sealed class LateFieldTests
     private static readonly Router s_router = new Router()
         .MapGet("/late", static x =>
         {
-            x.Text("late"u8);
+            x.Response.Text("late"u8);
             AddTooLate(x);
         })
         .MapGet("/started", static async x =>
@@ -21,10 +21,10 @@ public sealed class LateFieldTests
         })
         .MapGet("/twice", static x => // the second one says how it is coded before it is found to be too much
         {
-            x.Text("late"u8);
-            Assert.Throws<InvalidOperationException>(() => x.Json(new User(1, new string('a', 1000))));
+            x.Response.Text("late"u8);
+            Assert.Throws<InvalidOperationException>(() => x.Response.Json(new User(1, new string('a', 1000))));
         })
-        .MapGet("/next", static x => x.Text("next"u8));
+        .MapGet("/next", static x => x.Response.Text("next"u8));
 
     private static void AddTooLate(Exchange x)
     {

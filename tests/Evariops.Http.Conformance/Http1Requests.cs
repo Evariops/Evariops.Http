@@ -12,7 +12,7 @@ public sealed class Http1Requests
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
         .Map(Verb.Get, "/fields", static exchange =>
@@ -24,19 +24,19 @@ public sealed class Http1Requests
                 text.Append(CultureInfo.InvariantCulture, $"[{Encoding.Latin1.GetString(name)}={Encoding.Latin1.GetString(value)}]");
             }
 
-            exchange.Respond("text/plain"u8, Encoding.Latin1.GetBytes(text.ToString()));
+            exchange.Response.Send("text/plain"u8, Encoding.Latin1.GetBytes(text.ToString()));
             return default;
         })
         .Map(Verb.Get, "/query", static exchange =>
         {
-            exchange.Respond("text/plain"u8, exchange.Request.Query);
+            exchange.Response.Send("text/plain"u8, exchange.Request.Query);
             return default;
         })
         .Map(Verb.Post, "/", static async exchange =>
         {
             await exchange.Request.ReadWholeAsync(100_000);
             byte[] body = exchange.Request.Body.ToArray();
-            exchange.Respond("text/plain"u8, body);
+            exchange.Response.Send("text/plain"u8, body);
         });
 
     /// <summary>The statuses of the responses, and whether the connection was left open for more.</summary>

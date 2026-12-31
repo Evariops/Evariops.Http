@@ -83,7 +83,7 @@ public sealed class UdpPortTests : IAsyncDisposable
         new Random(1).NextBytes(large);
         Router router = new Router().Map(Verb.Get, "/", exchange =>
         {
-            exchange.RespondWith("application/octet-stream"u8, large);
+            exchange.Response.SendStatic("application/octet-stream"u8, large);
             return default;
         });
         Task serving = Task.Run(async () =>

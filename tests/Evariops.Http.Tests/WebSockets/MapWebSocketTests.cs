@@ -27,7 +27,7 @@ public sealed class MapWebSocketTests : IAsyncDisposable
             {
                 if (!exchange.Request.IsWebSocket)
                 {
-                    exchange.Text("a page"u8);
+                    exchange.Response.Text("a page"u8);
                     return;
                 }
 
@@ -41,7 +41,7 @@ public sealed class MapWebSocketTests : IAsyncDisposable
             })
             .MapGet("/late", static exchange =>
             {
-                exchange.Text("done"u8);
+                exchange.Response.Text("done"u8);
                 Assert.Throws<InvalidOperationException>(() => exchange.AcceptWebSocket());
             });
         _app.MapGroup("/rooms/{room}").MapWebSocket("/ws", async (string room, WebSocketLink socket) =>

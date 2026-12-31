@@ -28,9 +28,9 @@ public sealed class RequestAnalyzerTests
 
         public static class Helpers
         {
-            public static async Task Slowly(Exchange x) { await Task.Yield(); x.Text("a"); }
+            public static async Task Slowly(Exchange x) { await Task.Yield(); x.Response.Text("a"); }
             public static async ValueTask<string> Read(HttpRequest request) { await request.ReadWholeAsync(); return request.Body.Length.ToString(); }
-            public static void Quickly(Exchange x) => x.Text("a");
+            public static void Quickly(Exchange x) => x.Response.Text("a");
             public static void Anything(object any) { }
             public static void Any<T>(T any) { }
         }
@@ -64,30 +64,30 @@ public sealed class RequestAnalyzerTests
     [InlineData("private static (int, Exchange) s_pair;", "EVHTTP007 s_pair")]
     [InlineData("public static Exchange Kept { get; set; }", "EVHTTP007 Kept")]
     [InlineData("private struct Held { public Exchange X; }", "EVHTTP007 X")]
-    [InlineData("private sealed class Held(Exchange x) { public void Use() => x.Text(\"a\"); }", "EVHTTP007 x")]
+    [InlineData("private sealed class Held(Exchange x) { public void Use() => x.Response.Text(\"a\"); }", "EVHTTP007 x")]
     [InlineData("private sealed record Held(Exchange X);", "EVHTTP007 X")]
     [InlineData("public static IEnumerable<int> Go(Exchange x) { yield return x.Response.Status; }", "EVHTTP007 x")]
     [InlineData("public static async IAsyncEnumerable<int> Go(Exchange x) { await Task.Yield(); yield return x.Response.Status; }", "EVHTTP007 x")]
-    [InlineData("public static async void Go(Exchange x) { await Task.Yield(); x.Text(\"a\"); }", "EVHTTP008 Go")]
+    [InlineData("public static async void Go(Exchange x) { await Task.Yield(); x.Response.Text(\"a\"); }", "EVHTTP008 Go")]
     [InlineData("public static readonly Action<Exchange> Go = async x => { await Task.Yield(); };", "EVHTTP008 async x => { await Task.Yield(); }")]
     // These have none that lasts
     [InlineData("private static Handler? s_handler; private static Action<Exchange>? s_action; private static Func<Exchange, Task>? s_later;")]
     [InlineData("private ref struct Held { public Exchange X; }")]
-    [InlineData("private ref struct Held(Exchange x) { public void Use() => x.Text(\"a\"); }")]
+    [InlineData("private ref struct Held(Exchange x) { public void Use() => x.Response.Text(\"a\"); }")]
     [InlineData("public static Exchange Same(Exchange x) => x;")]
     [InlineData("public static HttpRequest Of(Exchange x) => x.Request;")]
     public async Task What_outlasts_a_handler_has_none(string members, params string[] said) => Assert.Equal(said, await SaidOfAsync(members));
 
     [Theory]
     // A lambda that has it
-    [InlineData("_ = Task.Run(() => x.Text(\"a\"));", "EVHTTP007 x")]
+    [InlineData("_ = Task.Run(() => x.Response.Text(\"a\"));", "EVHTTP007 x")]
     [InlineData("await Task.Run(() => Helpers.Quickly(x));", "EVHTTP007 x")]
     [InlineData("var response = x.Response; ThreadPool.QueueUserWorkItem(_ => response.AddHeader(\"a\", \"b\"));", "EVHTTP007 response")]
     [InlineData("foreach (string name in new[] { \"a\" }.Where(n => x.Request.TryGetHeader(\"a\"u8, out _))) { }", "EVHTTP007 x")]
     [InlineData("using WebSocketLink? socket = x.AcceptWebSocket(); new Timer(_ => socket?.Dispose());", "EVHTTP007 socket")]
-    [InlineData("void Say() => x.Text(\"a\"); _ = Task.Run(Say);", "EVHTTP007 Say")]
-    [InlineData("void Say() => x.Text(\"a\"); Action later = Say; later();", "EVHTTP007 Say")]
-    [InlineData("Func<string, CancellationToken, Task>? later = null; Action<string> say = x.Text; say(\"a\");", "EVHTTP007 x.Text")]
+    [InlineData("void Say() => x.Response.Text(\"a\"); _ = Task.Run(Say);", "EVHTTP007 Say")]
+    [InlineData("void Say() => x.Response.Text(\"a\"); Action later = Say; later();", "EVHTTP007 Say")]
+    [InlineData("Func<string, CancellationToken, Task>? later = null; Action<string> say = x.Response.Text; say(\"a\");", "EVHTTP007 x.Response.Text")]
     // Something that may hold it
     [InlineData("Helpers.Anything(x);", "EVHTTP007 x")]
     [InlineData("object kept = x.Request;", "EVHTTP007 x.Request")]
@@ -104,7 +104,7 @@ public sealed class RequestAnalyzerTests
     [InlineData("await Task.WhenAny(x.Request.ReadWholeAsync().AsTask(), Task.Delay(1));", "EVHTTP008 x.Request.ReadWholeAsync()")]
     [InlineData("_ = x.Response.WriteAsync(\"a\");", "EVHTTP008 x.Response.WriteAsync(\"a\")")]
     [InlineData("_ = Helpers.Read(x.Request);", "EVHTTP008 Helpers.Read(x.Request)")]
-    [InlineData("async Task Say() { await Task.Yield(); x.Text(\"a\"); } _ = Say();", "EVHTTP008 Say()")]
+    [InlineData("async Task Say() { await Task.Yield(); x.Response.Text(\"a\"); } _ = Say();", "EVHTTP008 Say()")]
     [InlineData("using WebSocketLink socket = x.AcceptWebSocket(); var waits = socket.WaitAsync();", "EVHTTP008 socket.WaitAsync()")]
     public async Task There_is_no_way_out_of_a_handler(string body, params string[] said) => Assert.Equal(said, await SaidOfHandlerAsync(body));
 
@@ -113,19 +113,19 @@ public sealed class RequestAnalyzerTests
     [Theory]
     [InlineData("await Helpers.Slowly(x);")]
     [InlineData("await Helpers.Slowly(x).ConfigureAwait(false);")]
-    [InlineData("x.Text(await Helpers.Read(x.Request));")]
-    [InlineData("await x.Request.ReadWholeAsync(); x.Text(x.Request.Body);")]
+    [InlineData("x.Response.Text(await Helpers.Read(x.Request));")]
+    [InlineData("await x.Request.ReadWholeAsync(); x.Response.Text(x.Request.Body);")]
     [InlineData("while (await x.Request.ReadAsync()) await x.Response.WriteAsync(x.Request.Body);")]
     [InlineData("await (x.IsHttps ? Helpers.Slowly(x) : Helpers.Slowly(x));")]
     [InlineData("await (x.Request.Verb switch { Verb.Get => Helpers.Slowly(x), _ => Task.CompletedTask });")]
     [InlineData("await x.Response.WriteAsync(\"a\").AsTask();")]
     [InlineData("var request = x.Request; var response = x.Response; response.Status = 201; Helpers.Quickly(x);")]
-    [InlineData("(Exchange same, int one) = (x, 1); same.RespondNumber(one);")]
-    [InlineData("void Say(string text) => x.Text(text); Say(\"a\");")]
-    [InlineData("async Task Say() { await Task.Yield(); x.Text(\"a\"); } await Say();")]
-    [InlineData("static async Task Say(Exchange y) { await Task.Yield(); y.Text(\"a\"); } await Say(x);")]
-    [InlineData("Handler next = static y => { y.Text(\"a\"); return default; }; await next(x);")]
-    [InlineData("string text = (await Helpers.Read(x.Request)).Trim(); await Task.Run(() => text.Length); x.Text(text);")]
+    [InlineData("(Exchange same, int one) = (x, 1); same.Response.Number(one);")]
+    [InlineData("void Say(string text) => x.Response.Text(text); Say(\"a\");")]
+    [InlineData("async Task Say() { await Task.Yield(); x.Response.Text(\"a\"); } await Say();")]
+    [InlineData("static async Task Say(Exchange y) { await Task.Yield(); y.Response.Text(\"a\"); } await Say(x);")]
+    [InlineData("Handler next = static y => { y.Response.Text(\"a\"); return default; }; await next(x);")]
+    [InlineData("string text = (await Helpers.Read(x.Request)).Trim(); await Task.Run(() => text.Length); x.Response.Text(text);")]
     [InlineData("await Task.WhenAll(Task.Delay(1, x.ClientLeft), Task.Delay(1, x.ClientLeft));")]
     [InlineData("using WebSocketLink socket = x.AcceptWebSocket(); do while (socket.TryRead(out MessageKind kind, out ReadOnlySpan<byte> message)) socket.Write(kind, message); while (await socket.WaitAsync());")]
     [InlineData("await using var file = File.Create(\"a\"); await x.Request.CopyToAsync(file);")]
@@ -135,7 +135,7 @@ public sealed class RequestAnalyzerTests
     [Theory]
     [InlineData("public static Task Go(Exchange x) => Helpers.Slowly(x);")]
     [InlineData("public static ValueTask Go(Exchange x) { x.Response.Status = 201; return new ValueTask(Helpers.Slowly(x)); }")]
-    [InlineData("public static void Map(HttpServer app) => app.MapGet(\"/\", x => x.SendFileAsync(new System.IO.DirectoryInfo(\"/\"), \"a\")).MapGet(\"/b\", Helpers.Quickly).MapPost(\"/c\", async (int id, Exchange x) => { await Helpers.Slowly(x); return id; });")]
+    [InlineData("public static void Map(HttpServer app) => app.MapGet(\"/\", x => x.Response.SendFileAsync(new System.IO.DirectoryInfo(\"/\"), \"a\")).MapGet(\"/b\", Helpers.Quickly).MapPost(\"/c\", async (int id, Exchange x) => { await Helpers.Slowly(x); return id; });")]
     [InlineData("public static Handler Around(Handler next) => async x => { x.Response.AddHeader(\"a\", \"b\"); await next(x); };")]
     [InlineData("public static readonly HttpServerOptions Options = new() { Served = (x, elapsed) => Console.WriteLine($\"{x.Client} {x.Response.Status}\") };")]
     public async Task Nor_of_what_goes_between_methods(string members) => Assert.Empty(await SaidOfAsync(members));
@@ -148,7 +148,7 @@ public sealed class RequestAnalyzerTests
     [Fact]
     public async Task It_says_what_to_do()
     {
-        CSharpCompilation app = s_nothing.AddSyntaxTrees(CSharpSyntaxTree.ParseText(Beginning + "public static class App { public static void Map(HttpServer app) => app.MapGet(\"/\", x => { _ = Task.Run(() => x.Text(\"a\")); _ = Helpers.Slowly(x); }); }", cancellationToken: Cancelled));
+        CSharpCompilation app = s_nothing.AddSyntaxTrees(CSharpSyntaxTree.ParseText(Beginning + "public static class App { public static void Map(HttpServer app) => app.MapGet(\"/\", x => { _ = Task.Run(() => x.Response.Text(\"a\")); _ = Helpers.Slowly(x); }); }", cancellationToken: Cancelled));
         Assert.Equal(
         [
             "'x' is of one request, and ends with its handler: a lambda that has it may be called later. Write a loop, or take what you need out of it first, a text or a value",

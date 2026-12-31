@@ -9,12 +9,12 @@ public sealed class ResponseTests
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/fine", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "fine"u8);
+            exchange.Response.Send("text/plain"u8, "fine"u8);
             return default;
         })
         .Map(Verb.Get, "/type", static exchange =>
         {
-            exchange.Respond("text/plain\r\nx: y"u8, "a"u8);
+            exchange.Response.Send("text/plain\r\nx: y"u8, "a"u8);
             return default;
         })
         .Map(Verb.Get, "/field", static exchange =>
@@ -26,7 +26,7 @@ public sealed class ResponseTests
         .Map(Verb.Get, "/status", static exchange =>
         {
             exchange.Response.Status = 204;
-            exchange.Respond("text/plain"u8, "a body"u8);
+            exchange.Response.Send("text/plain"u8, "a body"u8);
             return default;
         })
         .Map(Verb.Get, "/none", static exchange =>
@@ -42,14 +42,14 @@ public sealed class ResponseTests
         })
         .Map(Verb.Get, "/twice", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "first"u8);
-            exchange.Respond("text/plain"u8, "second"u8);
+            exchange.Response.Send("text/plain"u8, "first"u8);
+            exchange.Response.Send("text/plain"u8, "second"u8);
             return default;
         })
         .Map(Verb.Get, "/begun", static exchange =>
         {
             exchange.Response.Start("text/plain"u8, -1);
-            exchange.Respond("text/plain"u8, "second"u8);
+            exchange.Response.Send("text/plain"u8, "second"u8);
             return default;
         });
 

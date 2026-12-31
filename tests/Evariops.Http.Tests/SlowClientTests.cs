@@ -13,23 +13,23 @@ public sealed class SlowClientTests
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/large", static exchange =>
         {
-            exchange.Respond("text/plain"u8, s_large);
+            exchange.Response.Send("text/plain"u8, s_large);
             return default;
         })
-        .MapGet("/middle", static x => x.Respond("text/plain"u8, new byte[200_000]))
+        .MapGet("/middle", static x => x.Response.Send("text/plain"u8, new byte[200_000]))
         .Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task))
         .Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, "root"u8);
+            exchange.Response.Send("text/plain"u8, "root"u8);
             return default;
         })
-        .Map(Verb.Post, "/whole", static async exchange => { await exchange.Request.ReadWholeAsync(2_000_000); exchange.RespondNumber(exchange.Request.Body.Length); })
+        .Map(Verb.Post, "/whole", static async exchange => { await exchange.Request.ReadWholeAsync(2_000_000); exchange.Response.Number(exchange.Request.Body.Length); })
         .Map(Verb.Post, "/pieces", static async exchange =>
         {
             long length = 0;
             while (await exchange.Request.ReadAsync())
                 length += exchange.Request.Body.Length;
-            exchange.RespondNumber(length);
+            exchange.Response.Number(length);
         })
         .Map(Verb.Get, "/ws", static async exchange =>
         {

@@ -94,7 +94,7 @@ public sealed class HeldShares : IDisposable
         {
             Number?[]? numbers = await exchange.Request.ReadJsonArrayAsync<Number>();
             during = Number.Held;
-            exchange.RespondNumber(numbers!.Length);
+            exchange.Response.Number(numbers!.Length);
         });
         byte[] large = Body(1_200_000), small = Body(900_000);
         HeldBytes.Most = _before + 20_000_000;

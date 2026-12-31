@@ -24,7 +24,7 @@ public sealed class HeldMemory
     private static readonly Router s_router = new Router()
         .Map(Verb.Get, "/large", static exchange =>
         {
-            exchange.Respond("application/octet-stream"u8, new byte[Megabyte]);
+            exchange.Response.Send("application/octet-stream"u8, new byte[Megabyte]);
             return default;
         })
         .Map(Verb.Get, "/pieces", static async exchange =>
