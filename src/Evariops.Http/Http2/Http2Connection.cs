@@ -738,10 +738,14 @@ internal sealed class Http2Connection
         stream.IsServed = true;
         if (error is not null)
             _watch.Observer.Failed(error = stream.CauseOf(error), stream, stream.Client);
-        stream.ForgetClient();
+        stream.EndTurn();
         stream.End(error);
         if (stream.IsWatched)
+        {
             _watch.Observer.End(stream, error);
+            stream.EndTurn(); // for who was told
+        }
+
         if (!IsDone(stream))
             return false;
         Over(stream);
@@ -765,7 +769,7 @@ internal sealed class Http2Connection
         _costs -= stream.Counted;
         stream.Counted = 0;
         Counts(0);
-        if (!stream.IsQueued && _spare.Count < MostSpare)
+        if (!stream.IsQueued && !stream.IsLost && _spare.Count < MostSpare)
             _spare.Push(stream);
     }
 

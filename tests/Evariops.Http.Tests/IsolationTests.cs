@@ -42,12 +42,12 @@ public sealed class IsolationTests
         })
         .MapGet("/looks", x =>
         {
-            _seen.Add(Look(x));
+            _seen.Add(Look(x.Core));
             x.Text("looks"u8);
         });
 
     /// <summary>All the fields of an exchange, and of what it has of its own, by their names. Of memory that is used again, how much of it is.</summary>
-    private static Dictionary<string, string> Look(Exchange exchange)
+    private static Dictionary<string, string> Look(ExchangeCore exchange)
     {
         var all = new Dictionary<string, string>();
         for (Type? type = exchange.GetType(); type != typeof(object); type = type.BaseType)
@@ -99,7 +99,7 @@ public sealed class IsolationTests
             stream += 2;
         }
 
-        await connection.SendAsync(Get(9, "/looks")); // whatever came before: its number is the client's to choose
+        await connection.SendAsync(Get(9, "/looks")); // whatever came before
     }
 
     private async Task Over3Async(params string[] before)
@@ -114,8 +114,8 @@ public sealed class IsolationTests
         await (await quic.AskAsync(Http3Client.Get("/looks"))).AnswerAsync();
     }
 
-    /// <summary>What a connection has whatever its requests are: that the response before has still to leave.</summary>
-    private static readonly string[] s_ofConnections = ["Http1Connection._unflushed"];
+    /// <summary>What a connection has whatever its requests are: that the response before has still to leave, and the number of the request that it serves, with what is made of that for its handler.</summary>
+    private static readonly string[] s_ofConnections = ["Http1Connection._unflushed", "ExchangeCore.<Number>k__BackingField", "ExchangeCore._request._exchange._number", "ExchangeCore._response._exchange._number"];
 
     [Theory]
     [InlineData(1)]

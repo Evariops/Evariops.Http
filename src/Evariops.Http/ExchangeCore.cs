@@ -1,0 +1,464 @@
+using System.Buffers;
+using System.Net;
+using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
+using System.Text;
+using Evariops.Http.Json;
+using Evariops.Http.Protocol;
+using Evariops.Http.Routing;
+using Evariops.Http.WebSockets;
+using Evariops.IO.Rings.Transport;
+
+namespace Evariops.Http;
+
+/// <summary>
+/// A request and its response, as the server has them: the connection of HTTP/1.1, or a stream of HTTP/2 or HTTP/3. It serves one request after the other, and that is why no handler has it: what those are given is an
+/// <see cref="Exchange"/>, that is of one request and of no other.
+/// </summary>
+internal abstract class ExchangeCore
+{
+    private protected Head Head = null!;
+
+    /// <summary>
+    /// What is of one request and of its response. An exchange serves one after the other, and the next may be somebody else's: all of this is made anew as it begins (<see cref="BeginTurn"/>), so that nothing has to be
+    /// remembered to be cleared. A field that is of a request goes here, or in the like of it of each version, and nowhere else: <c>IsolationTests</c> looks at all of them.
+    /// </summary>
+    private struct Turn
+    {
+        public int Target, TargetLength, Path, PathLength, QueryLength, Authority, AuthorityLength, RestAt; // in the head
+        public bool HasWrongPath;
+        public Verb Verb;
+        public string? UnknownVerb;
+        public Route? Route;
+        public RouteValues Values;
+        public long MostBody;
+        public int Status;
+        public bool? MayBeCompressed;
+
+        // For who watches over the server (Observer)
+        public bool IsWatched, IsActive, IsWatchedAsHttps;
+        public long BeganAt;
+        public System.Diagnostics.Activity? Activity;
+        public Hosting.RequestLog? Log;
+    }
+
+    private Turn _turn;
+
+    private protected ExchangeCore()
+    {
+        var exchange = new Exchange(this);
+        (_request, _response) = (new HttpRequest(exchange), new HttpResponse(exchange));
+    }
+
+    /// <summary>Another request begins: there is nothing left of the one before. All of it is cleared where it is, which takes no longer than to clear some of it.</summary>
+    private protected void BeginTurn()
+    {
+        _turn = default;
+        _turn.MostBody = OfServer;
+        _turn.Status = 200;
+    }
+
+    /// <summary>Which request it serves, of all those that it has: whoever has an <see cref="Exchange"/> of another has that of a request that is over.</summary>
+    internal int Number { get; private set; }
+
+    /// <summary>The handler of the request is done, or whoever was told of it: what they were given is of nothing any more, and whoever still waits for something of it is told so.</summary>
+    internal virtual void EndTurn()
+    {
+        int number = ++Number;
+        HttpRequest.Renumber(in _request, number);
+        HttpResponse.Renumber(in _response, number);
+        _transport.Unregister();
+        _transport = default;
+        _departure.Forget();
+    }
+
+    private HttpRequest _request;
+    private HttpResponse _response;
+
+    /// <summary>The request as its handler sees it. It is kept here for a value to be given to what it has, which C# lets nobody do to a structure that a property gives.</summary>
+    internal ref readonly HttpRequest Request => ref _request;
+
+    /// <summary>The same of the response.</summary>
+    internal ref readonly HttpResponse Response => ref _response;
+
+    internal ref bool IsWatched => ref _turn.IsWatched;
+    internal ref bool IsActive => ref _turn.IsActive;
+    internal ref bool IsWatchedAsHttps => ref _turn.IsWatchedAsHttps;
+    internal ref long BeganAt => ref _turn.BeganAt;
+    internal ref System.Diagnostics.Activity? Activity => ref _turn.Activity;
+    internal ref Hosting.RequestLog? Log => ref _turn.Log;
+
+    /// <summary>The connection that the request came by.</summary>
+    internal abstract Hosting.ConnectionWatch Watch { get; }
+
+    /// <inheritdoc cref="Exchange.Client"/>
+    internal IPEndPoint? Client
+    {
+        get
+        {
+            if (Watch.Client is not { } peer)
+                return null;
+            if (peer.Address.IsIPv4MappedToIPv6)
+                peer = new IPEndPoint(Hosting.TrustedProxies.Plain(peer.Address), peer.Port);
+            return Watch.Proxies is { } proxies && Head is not null ? proxies.ClientOf(this, peer, out _) : peer;
+        }
+    }
+
+    /// <inheritdoc cref="Exchange.IsHttps"/>
+    internal bool IsHttps => (Watch.Proxies is { } proxies && Head is not null && Watch.Client is { } peer ? proxies.IsHttps(this, peer) : null) ?? Watch.IsTls;
+
+    private Departure _departure;
+    private CancellationTokenRegistration _transport; // which tells of it, over some versions
+
+    /// <inheritdoc cref="Exchange.ClientLeft"/>
+    internal CancellationToken ClientLeft
+    {
+        get
+        {
+            Departure.Source source = _departure.Take(Watch, out bool isNew);
+            if (isNew)
+                _transport = Leaving.UnsafeRegister(static s => ((Departure.Source)s!).Tell(), source);
+            return source.Token;
+        }
+    }
+
+    /// <summary>What is cancelled when the transport of the request finds that the client has left, unless the request is told of it by <see cref="TellLeft"/>.</summary>
+    private protected virtual CancellationToken Leaving => default;
+
+    private protected void TellLeft() => _departure.Tell();
+
+    /// <summary>Why a handler has ended: one that stops since its client has left has not failed.</summary>
+    internal Exception CauseOf(Exception error) =>
+        error is OperationCanceledException && ClientLeft.IsCancellationRequested ? new ClientGoneException("The handler stopped, for its client has left.", error) : error;
+
+    /// <inheritdoc cref="Exchange.Version"/>
+    internal abstract Version Version { get; }
+
+    // ---- The request, as the server has it ------------------------------------------------------------------
+
+    /// <inheritdoc cref="HttpRequest.Verb"/>
+    internal Verb Verb
+    {
+        get => _turn.Verb;
+        private protected set => _turn.Verb = value;
+    }
+
+    /// <summary>The method of a request whose <see cref="Verb"/> is <see cref="Verb.Other"/>.</summary>
+    internal string? UnknownVerb => _turn.UnknownVerb;
+
+    private protected void SetVerb(ReadOnlySpan<byte> method)
+    {
+        Verb = Verbs.Parse(method);
+        _turn.UnknownVerb = Verb == Verb.Other ? Encoding.ASCII.GetString(method) : null;
+    }
+
+    /// <inheritdoc cref="HttpRequest.Path"/>
+    internal ReadOnlySpan<byte> Path => Head.Bytes.AsSpan(_turn.Path, _turn.PathLength);
+
+    /// <inheritdoc cref="HttpRequest.Target"/>
+    internal ReadOnlySpan<byte> Target => Head.Bytes.AsSpan(_turn.Target, _turn.TargetLength);
+
+    /// <inheritdoc cref="HttpRequest.Query"/>
+    internal ReadOnlySpan<byte> Query => _turn.QueryLength == 0 ? default : Head.Bytes.AsSpan(_turn.Target + _turn.TargetLength - _turn.QueryLength, _turn.QueryLength);
+
+    /// <inheritdoc cref="HttpRequest.Authority"/>
+    internal ReadOnlySpan<byte> Authority => _turn.AuthorityLength > 0 ? Head.Bytes.AsSpan(_turn.Authority, _turn.AuthorityLength) : TryGetHeader("host"u8, out ReadOnlySpan<byte> host) ? host : default;
+
+    private protected void SetAuthority(int at, int length)
+    {
+        _turn.Authority = at;
+        _turn.AuthorityLength = length;
+    }
+
+    /// <inheritdoc cref="HttpRequest.Rest"/>
+    internal ReadOnlySpan<byte> Rest => Path[RestAt..];
+
+    internal ref int RestAt => ref _turn.RestAt;
+
+    /// <summary>What serves the request, once it was found: if it has parameters, or if somebody watches over the server.</summary>
+    internal ref Route? Route => ref _turn.Route;
+
+    internal ref RouteValues Values => ref _turn.Values;
+
+    /// <summary>Whether an escape of the path is not whole: it is as it was sent, and is that of nothing.</summary>
+    internal bool HasWrongPath => _turn.HasWrongPath;
+
+    /// <summary>Whether the path is not written as it was sent, for it had another form.</summary>
+    internal bool HasOtherPath => _turn.Path != _turn.Target;
+
+    private protected void SetTarget(int at, int length)
+    {
+        ReadOnlySpan<byte> target = Head.Bytes.AsSpan(at, length);
+        int question = target.IndexOf((byte)'?');
+        (_turn.Target, _turn.TargetLength) = (at, length);
+        _turn.Path = at;
+        _turn.PathLength = question < 0 ? length : question;
+        _turn.QueryLength = question < 0 ? 0 : length - question - 1;
+        _turn.HasWrongPath = false;
+        if (UriText.MayNotBeNormal(target[.._turn.PathLength]))
+            NormalizePath();
+    }
+
+    /// <summary>The path in its normal form, behind the head: what was sent stays as it is.</summary>
+    private void NormalizePath()
+    {
+        Head head = Head;
+        if (_turn.PathLength > Watch.Limits.MaxRequestLineSize)
+            return; // it is refused for that
+        int at = head.Used;
+        head.Ensure(at + _turn.PathLength);
+        _turn.HasWrongPath = !UriText.TryNormalize(Path, head.Bytes.AsSpan(at, _turn.PathLength), out int length);
+        if (HasWrongPath)
+            return;
+        head.Used = at + length;
+        (_turn.Path, _turn.PathLength) = (at, length);
+    }
+
+    /// <inheritdoc cref="HttpRequest.TryGetParameter(ReadOnlySpan{byte}, out ReadOnlySpan{byte})"/>
+    internal bool TryGetParameter(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        value = default;
+        if (Route is not { } route)
+            return false;
+        for (int i = 0; i < route.Parameters.Length; i++)
+        {
+            if (!name.SequenceEqual(route.Parameters[i]))
+                continue;
+            value = Path.Slice((int)(Values[i] >> 16), (int)(Values[i] & 0xffff));
+            if (HasOtherPath && value.Contains((byte)'%')) // one that has escapes was put in its normal form
+                value = Unescape(value);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>A value of the query as it was sent.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryFindInQuery(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        value = default;
+        bool isFound = false;
+        ReadOnlySpan<byte> query = Query;
+        while (!query.IsEmpty)
+        {
+            int end = query.IndexOf((byte)'&');
+            ReadOnlySpan<byte> pair = end < 0 ? query : query[..end];
+            query = end < 0 ? default : query[(end + 1)..];
+            if (pair.StartsWith(name) && (pair.Length == name.Length || pair[name.Length] == '='))
+            {
+                value = pair.Length == name.Length ? default : pair[(name.Length + 1)..];
+                isFound = true;
+            }
+            else if (HasEscapedName(pair, name))
+            {
+                value = pair.IndexOf((byte)'=') is >= 0 and var equals ? pair[(equals + 1)..] : default;
+                isFound = true;
+            }
+        }
+
+        return isFound;
+    }
+
+    /// <summary>Whether a pair has this name, written with escapes. There is one where the two begin to differ, or it has another: that is seen at once of most.</summary>
+    private static bool HasEscapedName(ReadOnlySpan<byte> pair, ReadOnlySpan<byte> name)
+    {
+        int at = 0;
+        while (at < pair.Length && at < name.Length && pair[at] == name[at])
+            at++;
+        if (at >= pair.Length || pair[at] is not ((byte)'%' or (byte)'+'))
+            return false;
+        int equals = pair.IndexOf((byte)'=');
+        return HttpRequest.UnescapeForm(equals < 0 ? pair : pair[..equals]).SequenceEqual(name);
+    }
+
+    private static ReadOnlySpan<byte> Unescape(ReadOnlySpan<byte> text)
+    {
+        var into = new byte[text.Length];
+        return UriText.TryUnescape(text, into, out int length) ? into.AsSpan(0, length) : default;
+    }
+
+    /// <summary>All of its fields, for who looks for several.</summary>
+    internal Head Fields => Head;
+
+    /// <inheritdoc cref="HttpRequest.TryGetHeader"/>
+    internal bool TryGetHeader(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value) => Head.TryGet(name, out value);
+
+    /// <inheritdoc cref="HttpRequest.ContentLength"/>
+    internal abstract long? ContentLength { get; }
+
+    private const long OfServer = -1;
+
+    /// <inheritdoc cref="HttpRequest.MaxRequestBodySize"/>
+    internal long? MaxRequestBodySize
+    {
+        get => _turn.MostBody == OfServer ? Watch.Limits.MaxRequestBodySize : _turn.MostBody == long.MaxValue ? null : _turn.MostBody;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value ?? 0, nameof(value));
+            _turn.MostBody = value ?? long.MaxValue;
+        }
+    }
+
+    /// <summary>The same, where no bound is a number too.</summary>
+    internal long MostOfBody => _turn.MostBody == OfServer ? Watch.Limits.MaxRequestBodySize ?? long.MaxValue : _turn.MostBody;
+
+    /// <inheritdoc cref="HttpRequest.ReadWholeAsync(int)"/>
+    internal abstract ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most);
+
+    /// <inheritdoc cref="HttpRequest.ReadAsync"/>
+    internal abstract ValueTask<ReadOnlySequence<byte>> ReadAsync();
+
+    // ---- The response, as the server has it -----------------------------------------------------------------
+
+    /// <inheritdoc cref="HttpResponse.Status"/>
+    internal ref int Status => ref _turn.Status;
+
+    /// <inheritdoc cref="HttpResponse.MayBeCompressed"/>
+    internal bool MayBeCompressed
+    {
+        get => _turn.MayBeCompressed ?? Watch.CompressesResponses;
+        set => _turn.MayBeCompressed = value;
+    }
+
+    /// <summary>One more field, of a part of the server that has made sure of it already (<see cref="HttpResponse.AddHeader(ReadOnlySpan{byte}, ReadOnlySpan{byte})"/>).</summary>
+    internal void AddKnown(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(name, value);
+
+    /// <summary>Before the head of each response: the first of a connection tells where HTTP/3 is, and a client remembers it for a day.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void Announce(Hosting.ConnectionWatch watch)
+    {
+        if (watch.Announces is not { } where)
+            return;
+        watch.Announces = null;
+        WriteField("alt-svc"u8, where);
+    }
+
+    /// <summary>One more field, that is known to be right.</summary>
+    private protected abstract void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value);
+
+    /// <summary>One more behind the body, that is known to be right too.</summary>
+    internal abstract void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value);
+
+    /// <summary>The status of a response that its handler did not give: the one that it said, or else that there is nothing to say. Its fields go with it.</summary>
+    private protected int StatusOfNothing => Status == 200 ? 204 : Status is > 200 and <= 999 ? Status : 500;
+
+    /// <summary>Whether a response of this status has no body, whatever it is asked for (RFC 9110, 6.4.1).</summary>
+    private protected bool HasNoBody => Status is 204 or 205 or 304;
+
+    /// <summary>What a handler says of its response, before a byte of it is written. A second one would be taken for that of the next request.</summary>
+    private protected void Check(ReadOnlySpan<byte> contentType, bool hasBody, bool hasStarted)
+    {
+        if (hasStarted)
+            throw new InvalidOperationException("The request has its response already.");
+        if (Status != 200)
+            CheckStatus(hasBody);
+        if (!Grammar.IsWholeValue(contentType))
+            throw new ArgumentException("This is no type of a response.");
+    }
+
+    /// <summary>A piece of a response goes between its head and its end.</summary>
+    private protected static void CheckPiece(bool isInPlace)
+    {
+        if (!isInPlace)
+            throw new InvalidOperationException("The response has not started, or is whole already.");
+    }
+
+    private void CheckStatus(bool hasBody)
+    {
+        if (Status is < 200 or > 999)
+            throw new InvalidOperationException($"{Status} is no status that a response ends with.");
+        if (hasBody && HasNoBody)
+            throw new InvalidOperationException($"A response of status {Status} has no body.");
+    }
+
+    /// <inheritdoc cref="HttpResponse.HasStarted"/>
+    internal abstract bool HasStarted { get; }
+
+    /// <inheritdoc cref="HttpResponse.Start"/>
+    internal abstract void Start(ReadOnlySpan<byte> contentType, long length);
+
+    /// <summary>A piece of the body, of which nothing is kept once this returns: it is copied by then. Over once the connection has room for the next.</summary>
+    internal abstract ValueTask WriteAsync(ReadOnlySequence<byte> piece);
+
+    /// <summary>Whether a file goes to the client as it is on the disk, so that nobody has to read it (<see cref="WriteFileAsync"/>): nothing encrypts it, nor cuts it in frames.</summary>
+    [SupportedOSPlatformGuard("linux")]
+    internal virtual bool TakesFiles => false;
+
+    /// <summary>
+    /// The next piece of a file, for a response that was started with the length of all that is sent of it. Over once the connection has room for the next. Tells the length of the piece: 0 when the file is
+    /// shorter than it was.
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    internal virtual ValueTask<int> WriteFileAsync(RingFileSource file, long offset, long count) => throw new NotSupportedException();
+
+    /// <inheritdoc cref="HttpResponse.FlushAsync"/>
+    internal abstract ValueTask FlushAsync();
+
+    /// <summary>The response of a handler that has ended without one: what it said, or why it did not. The client is told what it can do something about.</summary>
+    private protected void RespondTo(Exception? error)
+    {
+        if (error is RequestException { Detail: { } detail } refused)
+        {
+            if (refused.Status == 415)
+                WriteField("accept"u8, JsonBodies.ContentType); // the one type that we ask for ourselves (RFC 9110, 15.5.16)
+            Problem(refused.Status, detail);
+            return;
+        }
+
+        Status = error switch
+        {
+            null => StatusOfNothing,
+            RequestException e => e.Status,
+            _ => 500,
+        };
+        Respond(default, default(ReadOnlySpan<byte>));
+    }
+
+    internal void CheckNotStarted()
+    {
+        if (HasStarted)
+            throw new InvalidOperationException("The request has its response already.");
+    }
+
+    /// <summary>Where what was made is, or where to go (RFC 9110, 10.2.2).</summary>
+    [SkipLocalsInit]
+    internal void AddLocation(string location)
+    {
+        const int OnStack = 512;
+        byte[]? rented = null;
+        Span<byte> into = location.Length <= OnStack / UriText.MostPerChar ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(location.Length * UriText.MostPerChar);
+        WriteField("location"u8, into[..UriText.WriteReference(location, into)]);
+        if (rented is not null)
+            ArrayPool<byte>.Shared.Return(rented);
+    }
+
+    // ---- A response that is there whole ---------------------------------------------------------------------
+
+    /// <summary>The whole response.</summary>
+    internal abstract void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body);
+
+    /// <summary>The same, from memory that nobody changes any more: it may be read after this returns.</summary>
+    internal virtual void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body) => Respond(contentType, body.Span);
+
+    /// <summary>A response without a body.</summary>
+    internal void Respond(int status)
+    {
+        Status = status;
+        Respond(default, default(ReadOnlySpan<byte>));
+    }
+
+    /// <inheritdoc cref="Exchange.Problem"/>
+    [MethodImpl(MethodImplOptions.NoInlining)] // a handler that refuses what it is given has this in its way: it is not to be slower for those that it serves
+    internal void Problem(int status, string detail)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+        Reply.CheckError(status);
+        CheckNotStarted();
+        Status = status;
+        JsonBodies.Respond(this, ProblemDetails.Of(status, detail));
+    }
+
+    /// <inheritdoc cref="Exchange.AcceptWebSocket"/>
+    internal virtual WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null) => null;
+}

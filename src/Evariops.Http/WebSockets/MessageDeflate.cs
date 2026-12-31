@@ -30,7 +30,7 @@ internal static class MessageDeflate
     // ---- What is agreed on (7.1) -------------------------------------------------------------------------------
 
     /// <summary>The first offer of the client that can be taken. The window that it lets the server use, or 0: none can, and nothing is compressed.</summary>
-    public static int Negotiate(Exchange exchange)
+    public static int Negotiate(ExchangeCore exchange)
     {
         for (int i = 0; i < exchange.Request.HeaderCount; i++)
         {

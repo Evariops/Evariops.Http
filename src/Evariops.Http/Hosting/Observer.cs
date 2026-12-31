@@ -49,7 +49,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
     /// <summary>That of the connections. A request may be of another, by what a proxy says.</summary>
     private readonly KeyValuePair<string, object?> _scheme = isTls ? s_https : s_http;
 
-    private static KeyValuePair<string, object?> SchemeOf(Exchange exchange) => exchange.IsWatchedAsHttps ? s_https : s_http;
+    private static KeyValuePair<string, object?> SchemeOf(ExchangeCore exchange) => exchange.IsWatchedAsHttps ? s_https : s_http;
 
     // ---- Requests -----------------------------------------------------------------------------------------------
 
@@ -59,12 +59,12 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
         get => _isTold || s_duration.Enabled || s_active.Enabled || s_source.HasListeners();
     }
 
-    /// <summary>Has a request served. <see cref="End"/> follows once it has its response, if <see cref="Exchange.IsWatched"/>.</summary>
+    /// <summary>Has a request served. <see cref="End"/> follows once it has its response, if <see cref="ExchangeCore.IsWatched"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ValueTask Serve(Router router, Exchange exchange) => IsWanted ? ServeWatched(router, exchange) : router.Serve(exchange);
+    public ValueTask Serve(Router router, ExchangeCore exchange) => IsWanted ? ServeWatched(router, exchange) : router.Serve(exchange);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private ValueTask ServeWatched(Router router, Exchange exchange)
+    private ValueTask ServeWatched(Router router, ExchangeCore exchange)
     {
         exchange.IsWatched = true;
         exchange.BeganAt = Stopwatch.GetTimestamp();
@@ -98,7 +98,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
     }
 
     /// <summary>The last line of a request, within its scope and its activity.</summary>
-    private void Log(RequestLog log, Exchange exchange, Exception? error, TimeSpan elapsed)
+    private void Log(RequestLog log, ExchangeCore exchange, Exception? error, TimeSpan elapsed)
     {
         Activity? before = Activity.Current;
         if (exchange.Activity is { } activity)
@@ -110,7 +110,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
     }
 
     /// <summary>The request has its response, or will have none. Its head is still there.</summary>
-    public void End(Exchange exchange, Exception? error)
+    public void End(ExchangeCore exchange, Exception? error)
     {
         exchange.IsWatched = false;
         TimeSpan elapsed = Stopwatch.GetElapsedTime(exchange.BeganAt);
@@ -152,7 +152,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
 
         try
         {
-            _served?.Invoke(exchange, elapsed);
+            _served?.Invoke(new Exchange(exchange), elapsed);
         }
         catch (Exception e)
         {
@@ -161,7 +161,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
     }
 
     /// <summary>The activity of a request, within that of its client if it has told one (W3C Trace Context). Null: whoever listens does not want this one.</summary>
-    private Activity? Trace(Exchange exchange)
+    private Activity? Trace(ExchangeCore exchange)
     {
         ActivityContext parent = default;
         if (exchange.TryGetHeader("traceparent"u8, out ReadOnlySpan<byte> told))
@@ -179,23 +179,23 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
 
     private static readonly string[] s_methods = [.. Enum.GetValues<Verb>().Select(static v => v == Verb.Other ? "_OTHER" : v.ToString().ToUpperInvariant())];
 
-    private static KeyValuePair<string, object?> MethodOf(Exchange exchange) => new("http.request.method", s_methods[(int)exchange.Verb]);
+    private static KeyValuePair<string, object?> MethodOf(ExchangeCore exchange) => new("http.request.method", s_methods[(int)exchange.Verb]);
 
-    private static string VersionOf(Exchange exchange) => exchange.Version is { Major: 1 } one ? one.Minor == 0 ? "1.0" : "1.1" : exchange.Version.Major == 2 ? "2" : "3";
+    private static string VersionOf(ExchangeCore exchange) => exchange.Version is { Major: 1 } one ? one.Minor == 0 ? "1.0" : "1.1" : exchange.Version.Major == 2 ? "2" : "3";
 
     private static string StatusText(int status) => status == 500 ? "500" : status.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     // ---- Failures -----------------------------------------------------------------------------------------------
 
     /// <summary>A handler has failed: whoever wants to know is told, unless it is its client that left.</summary>
-    public void Failed(Exception error, Exchange? exchange, IPEndPoint? client)
+    public void Failed(Exception error, ExchangeCore? exchange, IPEndPoint? client)
     {
         if (error is not (RequestException or ClientGoneException))
             Tell(error, exchange, client);
     }
 
     /// <summary>Something else did.</summary>
-    public void Tell(Exception error, Exchange? exchange, IPEndPoint? client) => _journal.Failed(error, exchange, client);
+    public void Tell(Exception error, ExchangeCore? exchange, IPEndPoint? client) => _journal.Failed(error, exchange, client);
 
     // ---- Connections --------------------------------------------------------------------------------------------
 

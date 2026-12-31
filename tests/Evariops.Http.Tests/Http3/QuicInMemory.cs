@@ -71,7 +71,8 @@ internal sealed class QuicInMemory : IQuicConnection
             _streams.Add(stream);
         }
 
-        _begun.Writer.TryWrite(stream);
+        if (!_begun.Writer.TryWrite(stream))
+            stream.IsTooLate(); // the server has closed the connection already, and never hears of it
         return stream;
     }
 
@@ -331,6 +332,13 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
     {
         _over.TrySetResult();
         return FailsToEnd is null ? default : ValueTask.FromException(FailsToEnd);
+    }
+
+    /// <summary>It was opened once the connection was over: the server never has it.</summary>
+    public void IsTooLate()
+    {
+        Cut(new IOException("The connection is closed."));
+        _over.TrySetResult();
     }
 
     /// <summary>The connection is over, and the stream with it.</summary>

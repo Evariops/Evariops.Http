@@ -74,7 +74,7 @@ internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = nul
     /// <param name="exception">What was thrown.</param>
     /// <param name="exchange">The request whose handler threw it, if one did.</param>
     /// <param name="client">Whose connection it was, where that is known.</param>
-    public void Failed(Exception exception, Exchange? exchange, IPEndPoint? client)
+    public void Failed(Exception exception, ExchangeCore? exchange, IPEndPoint? client)
     {
         if (exchange is not null)
         {

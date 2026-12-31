@@ -231,7 +231,7 @@ public sealed class FilesOfDisksTests : IDisposable
     {
         Router router = new Router().Map(Verb.Get, "/", static exchange =>
         {
-            exchange.Respond("text/plain"u8, exchange.TakesFiles ? "files"u8 : "bytes"u8);
+            exchange.Respond("text/plain"u8, exchange.Core.TakesFiles ? "files"u8 : "bytes"u8);
             return default;
         });
         await using HttpServer server = Start(router, by);

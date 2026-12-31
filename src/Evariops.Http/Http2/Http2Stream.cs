@@ -73,7 +73,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     internal override ConnectionWatch Watch => connection.Watch;
 
-    public override Version Version => HttpVersion.Version20;
+    internal override Version Version => HttpVersion.Version20;
 
     /// <summary>For the rest of its body. A WebSocket may say nothing for as long as it likes.</summary>
     public bool WaitsForBody => _readable.IsAwaited && !IsSocket;
@@ -119,7 +119,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     public void Begin(int id, long sendWindow, int receiveWindow, bool isEnded)
     {
-        ForgetClient();
+        EndTurn();
         BeginHead(isEnded);
         _turn = default;
         _turn.Id = id;
@@ -258,6 +258,14 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     private static ClientGoneException Aborted() => new("The stream was reset.");
 
+    internal override void EndTurn()
+    {
+        base.EndTurn();
+        IsLost |= _readable.IsAwaited || _writable.IsAwaited;
+        _readable.Set(Aborted());
+        _writable.Set(Aborted());
+    }
+
     /// <summary>The stream is over before its response: whoever waits for it learns it.</summary>
     public void Abort()
     {
@@ -301,7 +309,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         _turn.HasEnded = isLast;
     }
 
-    public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    internal override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
         bool taken = connection.Enter();
         try
@@ -337,7 +345,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         }
     }
 
-    public override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
+    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
     {
         bool taken = connection.Enter();
         try

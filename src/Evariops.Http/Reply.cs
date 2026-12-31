@@ -153,24 +153,23 @@ public readonly record struct Reply
     [EditorBrowsable(EditorBrowsableState.Never)]
     public ValueTask SendAsync(Exchange exchange)
     {
-        ArgumentNullException.ThrowIfNull(exchange);
         switch (_kind)
         {
             case Kind.Problem:
                 exchange.Problem(Status, (string)_what!);
                 break;
             case Kind.Html:
-                Begin(exchange);
+                Begin(exchange.Core);
                 exchange.Html((string)_what!);
                 break;
             case Kind.File:
                 var file = (SentFile)_what!;
-                Begin(exchange);
+                Begin(exchange.Core);
                 return exchange.SendFileAsync(file.Path, file.ContentType, file.DownloadName, file.CacheControl);
             default:
                 if (Status == 0)
                     break; // it says nothing, as a handler that returns nothing
-                Begin(exchange);
+                Begin(exchange.Core);
                 exchange.Respond(Status);
                 break;
         }
@@ -179,7 +178,7 @@ public readonly record struct Reply
     }
 
     /// <summary>All but the value.</summary>
-    internal void Begin(Exchange exchange)
+    internal void Begin(ExchangeCore exchange)
     {
         if (Status == 0)
             return;
@@ -240,13 +239,12 @@ public readonly record struct Reply<T>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public bool TryBegin(Exchange exchange, [MaybeNullWhen(false)] out T value, out ValueTask sent)
     {
-        ArgumentNullException.ThrowIfNull(exchange);
         value = Value!;
         sent = default;
         if (_hasNoValue)
             sent = _reply.SendAsync(exchange);
         else if (value is not null) // that there is nothing there is another response
-            _reply.Begin(exchange);
+            _reply.Begin(exchange.Core);
         return !_hasNoValue;
     }
 }

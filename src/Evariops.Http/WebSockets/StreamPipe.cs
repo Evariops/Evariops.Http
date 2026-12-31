@@ -15,10 +15,12 @@ internal sealed class StreamPipe : PipeReader
     private bool _isHeld;                        // what was given is that, rather than what the stream lent
     private int _examined;                       // of what is held: the reader wants more than that
     private bool _isEnded;
+    private readonly int _number; // of the request that it is of: once that is over, the stream may be that of another
 
     public StreamPipe(StreamExchange stream)
     {
         _stream = stream;
+        _number = stream.Number;
         Output = new Writer(stream);
     }
 
@@ -34,6 +36,7 @@ internal sealed class StreamPipe : PipeReader
     public override async ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
     {
         bool isCancelled = false;
+        _isEnded |= _number != _stream.Number;
         if (_held.Length <= _examined && !_isEnded)
         {
             ReadOnlySequence<byte> piece = await _stream.ReadAsync().ConfigureAwait(false);
@@ -74,7 +77,11 @@ internal sealed class StreamPipe : PipeReader
         return false; // what comes is asked for
     }
 
-    public override void CancelPendingRead() => _stream.TellStop();
+    public override void CancelPendingRead()
+    {
+        if (_number == _stream.Number)
+            _stream.TellStop();
+    }
 
     public override void Complete(Exception? exception = null)
     {
@@ -83,6 +90,7 @@ internal sealed class StreamPipe : PipeReader
     private sealed class Writer(StreamExchange stream) : PipeWriter
     {
         private readonly PooledBuffer _text = new();
+        private readonly int _number = stream.Number;
 
         public void Release() => _text.Release();
 
@@ -96,6 +104,12 @@ internal sealed class StreamPipe : PipeReader
         public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
         {
             ValueTask writing;
+            if (_number != stream.Number)
+            {
+                _text.Release();
+                return new ValueTask<FlushResult>(new FlushResult(isCanceled: false, isCompleted: true)); // it is over, as when its client has left: what is written is of no other request
+            }
+
             try
             {
                 writing = stream.WriteAsync(new ReadOnlySequence<byte>(_text.WrittenMemory));

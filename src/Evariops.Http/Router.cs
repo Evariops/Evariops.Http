@@ -32,7 +32,7 @@ public sealed class Router : IRoutes
         methods.Add(verb, route);
     }
 
-    internal ValueTask Serve(Exchange exchange)
+    internal ValueTask Serve(ExchangeCore exchange)
     {
         if (exchange.HasWrongPath)
         {
@@ -47,20 +47,20 @@ public sealed class Router : IRoutes
             exchange.RestAt = path.Length;
             if (exchange.IsWatched)
                 exchange.Route = route;
-            return route.Handler(exchange);
+            return route.Handler(new Exchange(exchange));
         }
 
         if (path is [(byte)'/', ..] && _patterns?.Find(exchange, path, 0, 0, ref others) is { } found)
         {
             exchange.Route = found;
-            return found.Handler(exchange);
+            return found.Handler(new Exchange(exchange));
         }
 
         Refuse(exchange, path, others);
         return default;
     }
 
-    private static void Refuse(Exchange exchange, ReadOnlySpan<byte> path, uint allowed)
+    private static void Refuse(ExchangeCore exchange, ReadOnlySpan<byte> path, uint allowed)
     {
         exchange.RestAt = 0;
         if (exchange.Verb == Verb.Other)

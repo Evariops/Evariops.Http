@@ -14,8 +14,10 @@ Evariops.Http.CookieOptions.SameSite.init -> void
 Evariops.Http.CookieOptions.Secure.get -> bool
 Evariops.Http.CookieOptions.Secure.init -> void
 Evariops.Http.Exchange
+Evariops.Http.Exchange.AcceptWebSocket(Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> Evariops.Http.WebSockets.WebSocketLink?
 Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 Evariops.Http.Exchange.ClientLeft.get -> System.Threading.CancellationToken
+Evariops.Http.Exchange.Exchange() -> void
 Evariops.Http.Exchange.Html(System.ReadOnlySpan<byte> utf8) -> void
 Evariops.Http.Exchange.Html(string! html) -> void
 Evariops.Http.Exchange.IsHttps.get -> bool
@@ -23,15 +25,18 @@ Evariops.Http.Exchange.Json<T>(System.Collections.Generic.IEnumerable<T>? values
 Evariops.Http.Exchange.Json<T>(System.ReadOnlySpan<T> values) -> void
 Evariops.Http.Exchange.Json<T>(T? value) -> void
 Evariops.Http.Exchange.Problem(int status, string! detail) -> void
-Evariops.Http.Exchange.Request.get -> Evariops.Http.HttpRequest!
+Evariops.Http.Exchange.Request.get -> Evariops.Http.HttpRequest
+Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
 Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, in System.Buffers.ReadOnlySequence<byte> body) -> void
 Evariops.Http.Exchange.Respond(int status) -> void
 Evariops.Http.Exchange.RespondCompressed(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
 Evariops.Http.Exchange.RespondNumber(long value) -> void
-Evariops.Http.Exchange.Response.get -> Evariops.Http.HttpResponse!
+Evariops.Http.Exchange.RespondWith(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
+Evariops.Http.Exchange.Response.get -> Evariops.Http.HttpResponse
 Evariops.Http.Exchange.SendFileAsync(string! path, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") -> System.Threading.Tasks.ValueTask
 Evariops.Http.Exchange.Text(System.ReadOnlySpan<byte> utf8) -> void
 Evariops.Http.Exchange.Text(string! text) -> void
+Evariops.Http.Exchange.Version.get -> System.Version!
 Evariops.Http.Files.FileCache
 Evariops.Http.Files.FileCache.Capacity.get -> long
 Evariops.Http.Files.FileCache.Capacity.set -> void
@@ -64,6 +69,7 @@ Evariops.Http.HttpRequest.Authority.get -> System.ReadOnlySpan<byte>
 Evariops.Http.HttpRequest.ContentLength.get -> long?
 Evariops.Http.HttpRequest.GetHeader(int index, out System.ReadOnlySpan<byte> name, out System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.HttpRequest.HeaderCount.get -> int
+Evariops.Http.HttpRequest.HttpRequest() -> void
 Evariops.Http.HttpRequest.MaxRequestBodySize.get -> long?
 Evariops.Http.HttpRequest.MaxRequestBodySize.set -> void
 Evariops.Http.HttpRequest.Path.get -> System.ReadOnlySpan<byte>
@@ -94,6 +100,7 @@ Evariops.Http.HttpResponse.AddTrailer(System.ReadOnlySpan<byte> name, System.Rea
 Evariops.Http.HttpResponse.DeleteCookie(string! name, Evariops.Http.CookieOptions? options = null) -> void
 Evariops.Http.HttpResponse.FlushAsync() -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpResponse.HasStarted.get -> bool
+Evariops.Http.HttpResponse.HttpResponse() -> void
 Evariops.Http.HttpResponse.MayBeCompressed.get -> bool
 Evariops.Http.HttpResponse.MayBeCompressed.set -> void
 Evariops.Http.HttpResponse.Start(System.ReadOnlySpan<byte> contentType, long length) -> void
@@ -172,7 +179,7 @@ Evariops.Http.Reply.Detail.get -> string?
 Evariops.Http.Reply.Equals(Evariops.Http.Reply other) -> bool
 Evariops.Http.Reply.Location.get -> string?
 Evariops.Http.Reply.Reply() -> void
-Evariops.Http.Reply.SendAsync(Evariops.Http.Exchange! exchange) -> System.Threading.Tasks.ValueTask
+Evariops.Http.Reply.SendAsync(Evariops.Http.Exchange exchange) -> System.Threading.Tasks.ValueTask
 Evariops.Http.Reply.Status.get -> int
 Evariops.Http.Reply<T>
 Evariops.Http.Reply<T>.Detail.get -> string?
@@ -180,7 +187,7 @@ Evariops.Http.Reply<T>.Equals(Evariops.Http.Reply<T> other) -> bool
 Evariops.Http.Reply<T>.Location.get -> string?
 Evariops.Http.Reply<T>.Reply() -> void
 Evariops.Http.Reply<T>.Status.get -> int
-Evariops.Http.Reply<T>.TryBegin(Evariops.Http.Exchange! exchange, out T value, out System.Threading.Tasks.ValueTask sent) -> bool
+Evariops.Http.Reply<T>.TryBegin(Evariops.Http.Exchange exchange, out T value, out System.Threading.Tasks.ValueTask sent) -> bool
 Evariops.Http.Reply<T>.Value.get -> T?
 Evariops.Http.RequestException
 Evariops.Http.RequestException.RequestException(int status, string! reason) -> void
@@ -230,8 +237,6 @@ Evariops.Http.WebSockets.WebSocketLink.Dispose() -> void
 Evariops.Http.WebSockets.WebSocketLink.TryRead(out Evariops.Http.WebSockets.MessageKind kind, out System.ReadOnlySpan<byte> message) -> bool
 Evariops.Http.WebSockets.WebSocketLink.WaitAsync() -> System.Threading.Tasks.ValueTask<bool>
 Evariops.Http.WebSockets.WebSocketLink.Write(Evariops.Http.WebSockets.MessageKind kind, System.ReadOnlySpan<byte> message) -> void
-abstract Evariops.Http.Exchange.Respond(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
-abstract Evariops.Http.Exchange.Version.get -> System.Version!
 abstract Evariops.Http.Hosting.ConnectionWatch.Abort(string! reason) -> void
 abstract Evariops.Http.Tls.TlsCryptography.Supports(Evariops.Http.Tls.TlsProfile! profile) -> bool
 override Evariops.Http.Reply.GetHashCode() -> int
@@ -257,35 +262,33 @@ static Evariops.Http.Reply<T>.implicit operator Evariops.Http.Reply<T>(T value) 
 static Evariops.Http.Reply<T>.operator !=(Evariops.Http.Reply<T> left, Evariops.Http.Reply<T> right) -> bool
 static Evariops.Http.Reply<T>.operator ==(Evariops.Http.Reply<T> left, Evariops.Http.Reply<T> right) -> bool
 static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, Evariops.Http.Handler! handler) -> T
-static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, System.Action<Evariops.Http.Exchange>! handler) -> T
 static Evariops.Http.Routes.Map<T>(this T routes, Evariops.Http.Verb verb, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapDelete<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
-static Evariops.Http.Routes.MapDelete<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapDelete<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange>! handler) -> T
 static Evariops.Http.Routes.MapDelete<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapFiles<T>(this T routes, string! path, string! directory, Evariops.Http.Files.FileCache? cache = null, string? cacheControl = "no-cache") -> T
 static Evariops.Http.Routes.MapGet<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
-static Evariops.Http.Routes.MapGet<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapGet<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange>! handler) -> T
 static Evariops.Http.Routes.MapGet<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapGroup(this Evariops.Http.IRoutes! routes, string! path) -> Evariops.Http.IRoutes!
 static Evariops.Http.Routes.MapPatch<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
-static Evariops.Http.Routes.MapPatch<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapPatch<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange>! handler) -> T
 static Evariops.Http.Routes.MapPatch<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
-static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange>! handler) -> T
 static Evariops.Http.Routes.MapPost<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, Evariops.Http.Handler! handler) -> T
-static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange!>! handler) -> T
+static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Action<Evariops.Http.Exchange>! handler) -> T
 static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Delegate! handler) -> T
 static Evariops.Http.Tls.TlsCryptography.DotNet.get -> Evariops.Http.Tls.TlsCryptography!
 static Evariops.Http.Tls.TlsProfile.Compatible.get -> Evariops.Http.Tls.TlsProfile!
 static Evariops.Http.Tls.TlsProfile.Strict.get -> Evariops.Http.Tls.TlsProfile!
 static Evariops.Http.Tls.TlsProfile.Web.get -> Evariops.Http.Tls.TlsProfile!
-virtual Evariops.Http.Exchange.AcceptWebSocket(Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> Evariops.Http.WebSockets.WebSocketLink?
-virtual Evariops.Http.Exchange.RespondWith(System.ReadOnlySpan<byte> contentType, System.ReadOnlyMemory<byte> body) -> void
-virtual Evariops.Http.Handler.Invoke(Evariops.Http.Exchange! exchange) -> System.Threading.Tasks.ValueTask
+virtual Evariops.Http.Handler.Invoke(Evariops.Http.Exchange exchange) -> System.Threading.Tasks.ValueTask
 virtual Evariops.Http.Hosting.ConnectionWatch.Client.get -> System.Net.IPEndPoint?
 virtual Evariops.Http.Hosting.ConnectionWatch.ClientLeft.get -> System.Threading.CancellationToken
-virtual Evariops.Http.ServedHandler.Invoke(Evariops.Http.Exchange! exchange, System.TimeSpan elapsed) -> void
+virtual Evariops.Http.ServedHandler.Invoke(Evariops.Http.Exchange exchange, System.TimeSpan elapsed) -> void
 ~override Evariops.Http.Reply.Equals(object obj) -> bool
 ~override Evariops.Http.Reply.ToString() -> string
 ~override Evariops.Http.Reply<T>.Equals(object obj) -> bool

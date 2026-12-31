@@ -23,7 +23,7 @@ internal sealed class RequestLog
 
     /// <param name="exchange">The request, whose head is there.</param>
     /// <param name="scheme">How it came: <c>http</c> or <c>https</c>.</param>
-    public RequestLog(Exchange exchange, string scheme)
+    public RequestLog(ExchangeCore exchange, string scheme)
     {
         string path = Encoding.ASCII.GetString(exchange.Path);
         _protocol = exchange.Version is { Major: 1 } one ? one.Minor == 0 ? "HTTP/1.0" : "HTTP/1.1" : exchange.Version.Major == 2 ? "HTTP/2" : "HTTP/3";
@@ -48,7 +48,7 @@ internal sealed class RequestLog
         _sentLength = length < 0 ? null : length;
     }
 
-    public Line Starts(Exchange exchange)
+    public Line Starts(ExchangeCore exchange)
     {
         string? type = exchange.TryGetHeader("content-type"u8, out ReadOnlySpan<byte> told) && !told.IsEmpty ? Encoding.ASCII.GetString(told) : null;
         long? length = exchange.TryGetHeader("content-length"u8, out told) && Utf8Parser.TryParse(told, out long some, out int used) && used == told.Length ? some : null; // not 0, when it is not told
@@ -57,7 +57,7 @@ internal sealed class RequestLog
             new("{OriginalFormat}", "Request starting {Protocol} {Method} {Scheme}://{Host}{PathBase}{Path}{QueryString} - {ContentType} {ContentLength}"));
     }
 
-    public Line Ends(Exchange exchange, Exception? error, TimeSpan elapsed)
+    public Line Ends(ExchangeCore exchange, Exception? error, TimeSpan elapsed)
     {
         int status = exchange.Status;
         if (error is ClientGoneException && (!exchange.HasStarted || status == 500)) // a 500 that nobody gets

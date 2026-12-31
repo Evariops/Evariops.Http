@@ -37,7 +37,7 @@ internal sealed class RouteTree
     /// <param name="at">The slash of the next segment, or the end.</param>
     /// <param name="count">The parameters that were taken before.</param>
     /// <param name="others">When there is none, the methods that the path has here, a bit for each.</param>
-    public Route? Find(Exchange exchange, ReadOnlySpan<byte> path, int at, int count, ref uint others)
+    public Route? Find(ExchangeCore exchange, ReadOnlySpan<byte> path, int at, int count, ref uint others)
     {
         for (RouteTree node = this; ;)
         {

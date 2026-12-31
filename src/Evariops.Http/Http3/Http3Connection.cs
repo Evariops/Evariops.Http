@@ -288,7 +288,7 @@ internal sealed class Http3Connection
                 _watch.Observer.Failed(error, stream, stream.Client);
             }
 
-            stream.ForgetClient();
+            stream.EndTurn();
         }
         else
         {
@@ -306,14 +306,18 @@ internal sealed class Http3Connection
         finally
         {
             if (stream.IsWatched)
+            {
                 _watch.Observer.End(stream, error);
+                stream.EndTurn(); // for who was told
+            }
+
             lock (_hold)
             {
                 _streams.Remove(id);
                 stream.Release();
                 Interlocked.Add(ref _costs, -cost);
                 Counts();
-                if (_spare.Count < MostSpare)
+                if (!stream.IsLost && _spare.Count < MostSpare)
                     _spare.Push(stream);
             }
         }

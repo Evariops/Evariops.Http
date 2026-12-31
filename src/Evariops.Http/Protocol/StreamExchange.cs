@@ -6,7 +6,7 @@ namespace Evariops.Http.Protocol;
 /// A request that is a stream among others, as HTTP/2 and HTTP/3 have them: what is a head of one, how its pieces make those of HTTP/1.1, and the
 /// WebSocket that it may become. How its bytes come and go is of each version.
 /// </summary>
-internal abstract class StreamExchange : Exchange, IFieldSink
+internal abstract class StreamExchange : ExchangeCore, IFieldSink
 {
     [Flags]
     private enum Seen : byte
@@ -39,6 +39,11 @@ internal abstract class StreamExchange : Exchange, IFieldSink
     public ref bool RemoteEnded => ref _turn.HasRemoteEnded;
 
     public bool TooLarge => _turn.IsTooLarge;
+
+    /// <summary>
+    /// Whether somebody still waited here for something of a request whose handler was done: a read or a write that it has given up. That one goes on with what it finds here, so this serves no other request, ever.
+    /// </summary>
+    public bool IsLost { get; protected set; }
 
     /// <summary>The head is larger than is read: what it asks is not known.</summary>
     protected void GiveHeadUp() => _turn.IsTooLarge = true;
@@ -240,7 +245,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
     /// <summary>Whoever waits for more of the body goes on, and sees that it is told to stop.</summary>
     private protected abstract void WakeReader();
 
-    public override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
+    internal override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
     {
         context ??= WebSocketAcceptContext.Default;
         if (!_turn.AsksForSocket || HasStarted)

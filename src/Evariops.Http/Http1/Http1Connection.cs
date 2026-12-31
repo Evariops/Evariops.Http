@@ -24,7 +24,7 @@ namespace Evariops.Http.Http1;
 /// <param name="router">What serves its requests.</param>
 /// <param name="watch">The watch of the connection.</param>
 /// <param name="mayBeHttp2">Whether the client may speak HTTP/2 from its first byte on: it is served so then.</param>
-internal sealed class Http1Connection(PipeReader input, PipeWriter output, Router router, ConnectionWatch watch, bool mayBeHttp2 = false) : Exchange
+internal sealed class Http1Connection(PipeReader input, PipeWriter output, Router router, ConnectionWatch watch, bool mayBeHttp2 = false) : ExchangeCore
 {
     private const int MostUnflushed = 32 * 1024;
     private const int MostDrained = 256 * 1024; // of a body that its handler did not read
@@ -46,6 +46,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private long _copied;        // of a large response, since what was written last left
     private bool _isCounted;     // it has its share already
     private bool _unflushed;
+    private bool _isReading;     // the rest of a body is waited for
 
     /// <summary>What is of one request and of its response, beside what each version has of them: made anew as the next one begins (<see cref="BeginRequest"/>), as that is.</summary>
     private struct Turn
@@ -151,7 +152,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         }
                     }
 
-                    ForgetClient();
+                    EndTurn();
+                    if (_isReading)
+                        _turn.KeepsAlive = false; // its handler gave up waiting for the body: the connection is that of a read that nobody can take back, and serves no other request
                     if (_turn.Stage == Stage.Upgraded)
                         return;
                     if (_turn.Stage == Stage.Whole && !_turn.IsChunked && _turn.BodyLeft == _turn.Held)
@@ -191,7 +194,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         finally
         {
             _turn.Link?.Dispose(); // if its handler did not
-            ForgetClient();
+            EndTurn();
             _share.TryHold(0);
             watch.Waits(ConnectionWatch.For.Nothing);
             if (_turn.Stage != Stage.Upgraded)
@@ -258,14 +261,19 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private protected override CancellationToken Leaving => watch.ClientLeft;
 
-    public override Version Version => _turn.IsOld ? HttpVersion.Version10 : HttpVersion.Version11;
+    internal override Version Version => _turn.IsOld ? HttpVersion.Version10 : HttpVersion.Version11;
 
     private bool BodyIsLeft => _turn.IsChunked ? !_turn.Chunks.IsOver : _turn.BodyLeft > 0;
 
     private void ReturnHead()
     {
         if (IsWatched)
+        {
             watch.Observer.End(this, _turn.Failure);
+            if (_turn.Stage != Stage.Upgraded) // whoever serves a WebSocket goes on
+                EndTurn(); // for who was told
+        }
+
         Head?.Return();
         Head = null!;
         if (!_isCounted) // otherwise its response is still here: once that has left
@@ -728,7 +736,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                     watch.BodyBegins();
                 _turn.HasWaitedForBody = true;
                 watch.Waits(ConnectionWatch.For.Body);
+                _isReading = true;
                 read = await reading.ConfigureAwait(false);
+                _isReading = false;
                 watch.Waits(ConnectionWatch.For.Nothing); // from here on, the handler takes the time it likes
             }
         }
@@ -769,7 +779,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         fields.Advance(length);
     }
 
-    public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    internal override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
         Check(contentType, !body.IsEmpty, _turn.Stage != Stage.Nothing);
         if (Verb != Verb.Head && !MayCopy(body.Length))
@@ -1050,7 +1060,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     // ---- WebSockets -----------------------------------------------------------------------------------------
 
-    public override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
+    internal override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
     {
         context ??= WebSocketAcceptContext.Default;
         if (Verb != Verb.Get || _turn.IsOld || _turn.IsChunked || _turn.Length > 0 || _turn.Stage != Stage.Nothing

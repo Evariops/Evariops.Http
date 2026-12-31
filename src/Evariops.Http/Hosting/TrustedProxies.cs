@@ -30,7 +30,7 @@ internal sealed class TrustedProxies(IReadOnlyList<IPNetwork> networks)
     /// <param name="exchange">The request.</param>
     /// <param name="peer">Where it came from.</param>
     /// <param name="count">How many of ours it went through, this one included.</param>
-    public IPEndPoint ClientOf(Exchange exchange, IPEndPoint peer, out int count)
+    public IPEndPoint ClientOf(ExchangeCore exchange, IPEndPoint peer, out int count)
     {
         IPEndPoint known = peer;
         count = 1;
@@ -61,7 +61,7 @@ internal sealed class TrustedProxies(IReadOnlyList<IPNetwork> networks)
     /// Whether the client of the request came over TLS, by what the first of our proxies saw. Each adds what it saw itself, or puts it in the place of what it was told: of many, that proxy's is as far from the end as there
     /// are of ours. Null when none says it.
     /// </summary>
-    public bool? IsHttps(Exchange exchange, IPEndPoint peer)
+    public bool? IsHttps(ExchangeCore exchange, IPEndPoint peer)
     {
         ClientOf(exchange, peer, out int count);
         ReadOnlySpan<byte> scheme = default;

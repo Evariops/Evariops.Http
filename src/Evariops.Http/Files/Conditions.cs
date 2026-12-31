@@ -34,7 +34,7 @@ internal static class Conditions
     /// <param name="length">The length of the file.</param>
     /// <param name="from">Where what is sent of it begins.</param>
     /// <param name="count">How much is sent of it.</param>
-    public static Answer Judge(Exchange exchange, in Validators file, long length, out long from, out long count)
+    public static Answer Judge(ExchangeCore exchange, in Validators file, long length, out long from, out long count)
     {
         (from, count) = (0, length);
         if (exchange.Verb is not (Verb.Get or Verb.Head))

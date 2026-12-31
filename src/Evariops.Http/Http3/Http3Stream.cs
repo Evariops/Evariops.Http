@@ -36,6 +36,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         public int Room;                        // that the next read is given
         public bool HasClientEnded;             // what is left is in _in
         public bool HasTrailers, HasTold;
+        public bool IsReading;                  // more of it is waited for
         public Patience Reads;
         public int Silent;                      // seconds
         public TaskCompletionSource? Told;       // whoever reads is to look again
@@ -86,7 +87,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
     private protected override CancellationToken Leaving => _turn.Quic.ClientLeft;
 
-    public override Version Version => HttpVersion.Version30;
+    internal override Version Version => HttpVersion.Version30;
 
     /// <summary>Once a second, by the connection's timer: a client that is waited for too long loses this request, and no other.</summary>
     public void Look()
@@ -248,6 +249,23 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         _turn.Left = 0;
     }
 
+    /// <summary>Whoever goes on once the handler is done is told so, and has nothing more to do with the connection.</summary>
+    private void ThrowIfOver(int number)
+    {
+        if (number != Number)
+            throw Aborted();
+    }
+
+    internal override void EndTurn()
+    {
+        base.EndTurn();
+        lock (_hold)
+        {
+            IsLost |= _turn.IsReading || _turn.Pending is { IsCompleted: false } || _writable.IsAwaited;
+            _writable.Set(Aborted());
+        }
+    }
+
     /// <summary>Takes what came since. False: the client has ended its side, or a WebSocket is told to stop.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> PullAsync()
@@ -256,19 +274,23 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
             return false;
         if (_turn.HasStarted)
             Leave(); // the client may wait for the head of the response, to go on
-        int count;
+        int count, number = Number;
         Memory<byte> room = _in.GetMemory(_turn.Room);
         if (IsSocket)
         {
             Task<int> reading = _turn.Pending ??= _turn.Quic.ReadAsync(room).AsTask();
             if (!reading.IsCompleted && await Task.WhenAny(reading, Told.Task).ConfigureAwait(false) != reading)
                 return false; // the read goes on, and what it reads into is its own until the end
-            _turn.Pending = null;
             count = await reading.ConfigureAwait(false);
+            ThrowIfOver(number);
+            _turn.Pending = null;
         }
         else
         {
+            _turn.IsReading = true;
             count = await _turn.Quic.ReadAsync(room).ConfigureAwait(false);
+            ThrowIfOver(number);
+            _turn.IsReading = false;
         }
 
         if (count == room.Length && _turn.Room < MostRoom)
@@ -339,6 +361,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         if (_turn.IsAborted)
             throw Aborted();
         TellToSend();
+        int number = Number;
         _turn.Silent = 0;
         _turn.Reads.Waits(what);
         try
@@ -347,6 +370,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         }
         catch (Exception e) when (IsOfClient(e))
         {
+            ThrowIfOver(number);
             Fail(e, Http3Error.RequestCancelled);
             throw Aborted();
         }
@@ -474,7 +498,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         Keep(bytes.Length);
     }
 
-    public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    internal override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
         lock (_hold)
         {
@@ -499,7 +523,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         Leave();
     }
 
-    public override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
+    internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
     {
         if (body.Length <= MostWithHead || Verb == Verb.Head)
         {
@@ -648,6 +672,12 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     /// </summary>
     private async ValueTask DrainAsync()
     {
+        if (_turn.IsReading)
+        {
+            _turn.Quic.AbortRead((long)Http3Error.None); // its handler gave up waiting for the body, and nobody else can read it meanwhile
+            return;
+        }
+
         _turn.Reads.Waits(For.Rest);
         try
         {

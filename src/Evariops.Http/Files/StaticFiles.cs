@@ -33,7 +33,7 @@ public static class StaticFiles
         directory = FileNames.Whole(directory);
         byte[] root = Encoding.UTF8.GetBytes(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar);
         cache ??= new FileCache();
-        return exchange => Serve(exchange, root, cache, words);
+        return exchange => Serve(exchange.Core, root, cache, words);
     }
 
     /// <summary>What a response says of a file, beside what is known of the file itself.</summary>
@@ -66,7 +66,7 @@ public static class StaticFiles
     private static readonly FileCache s_none = new(capacity: 0);
 
     /// <summary>Sends the one file that a handler names (<see cref="Exchange.SendFileAsync"/>), of which nothing is kept.</summary>
-    internal static ValueTask SendAsync(Exchange exchange, string path, string? contentType, string? downloadName, string? cacheControl)
+    internal static ValueTask SendAsync(ExchangeCore exchange, string path, string? contentType, string? downloadName, string? cacheControl)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         var words = new Words(cacheControl, downloadName);
@@ -78,7 +78,7 @@ public static class StaticFiles
         return sent;
     }
 
-    private static ValueTask Serve(Exchange exchange, byte[] root, FileCache cache, Words words)
+    private static ValueTask Serve(ExchangeCore exchange, byte[] root, FileCache cache, Words words)
     {
         Span<byte> path = stackalloc byte[root.Length + FileNames.Most + Brotli.Length];
         root.CopyTo(path);
@@ -96,7 +96,7 @@ public static class StaticFiles
     private static ReadOnlySpan<byte> Brotli => ".br"u8;
 
     /// <summary>Sends a file, or its variant. Its path has room behind it for what the name of the variant has more. A thread that may not wait for the disk has a ring do it.</summary>
-    private static ValueTask Respond(Exchange exchange, FileCache cache, Words words, Span<byte> path, bool takesBrotli, bool mayWait)
+    private static ValueTask Respond(ExchangeCore exchange, FileCache cache, Words words, Span<byte> path, bool takesBrotli, bool mayWait)
     {
         ReadOnlySpan<byte> name = path[..^Brotli.Length];
         if (takesBrotli)
@@ -113,7 +113,7 @@ public static class StaticFiles
 
     /// <summary>False when there is no such file.</summary>
     [SkipLocalsInit]
-    private static bool TryRespond(Exchange exchange, FileCache cache, Words words, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, bool isVariant, bool mayWait, out ValueTask sent)
+    private static bool TryRespond(ExchangeCore exchange, FileCache cache, Words words, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, bool isVariant, bool mayWait, out ValueTask sent)
     {
         sent = default;
         OpenFile file = default;
@@ -169,7 +169,7 @@ public static class StaticFiles
     }
 
     /// <summary>What a client keeps beside a file: which version it is, and for how long it may do without asking.</summary>
-    private static void Describe(Exchange exchange, in Validators version, Words words)
+    private static void Describe(ExchangeCore exchange, in Validators version, Words words)
     {
         if (words.Keeping.Length > 0)
             exchange.AddKnown("cache-control"u8, words.Keeping);
@@ -180,7 +180,7 @@ public static class StaticFiles
     }
 
     /// <summary>A response that has nothing of the file: the client has it, or asked for what there is not.</summary>
-    private static void RespondWithout(Exchange exchange, Conditions.Answer answer, in Validators version, Words words, long length)
+    private static void RespondWithout(ExchangeCore exchange, Conditions.Answer answer, in Validators version, Words words, long length)
     {
         switch (answer)
         {
@@ -200,7 +200,7 @@ public static class StaticFiles
 
     /// <summary>Which part of the file is sent, and of how much: <c>bytes 0-499/1234</c>. When there is none, how much there is: <c>bytes */1234</c>.</summary>
     [SkipLocalsInit]
-    private static void AddContentRange(Exchange exchange, long from, long count, long length)
+    private static void AddContentRange(ExchangeCore exchange, long from, long count, long length)
     {
         Span<byte> text = stackalloc byte[80];
         int written;
@@ -230,7 +230,7 @@ public static class StaticFiles
     /// </summary>
     [SupportedOSPlatform("linux")]
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private static async ValueTask Fetch(Exchange exchange, FileCache cache, Words words, byte[] path, bool isVariant)
+    private static async ValueTask Fetch(ExchangeCore exchange, FileCache cache, Words words, byte[] path, bool isVariant)
     {
         if (!HeldBytes.TryTake(Piece))
         {
@@ -262,7 +262,7 @@ public static class StaticFiles
     }
 
     /// <summary>One that is not kept, or a part of it.</summary>
-    private static ValueTask Read(Exchange exchange, ReadOnlySpan<byte> type, OpenFile file, long from, long count, bool isCounted)
+    private static ValueTask Read(ExchangeCore exchange, ReadOnlySpan<byte> type, OpenFile file, long from, long count, bool isCounted)
     {
         try
         {
@@ -291,7 +291,7 @@ public static class StaticFiles
     /// waited for: a connection that is asked for many files counts what it holds of the first before it is asked for the next.
     /// </summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private static async ValueTask Send(Exchange exchange, OpenFile file, long from, long end, bool isCounted)
+    private static async ValueTask Send(ExchangeCore exchange, OpenFile file, long from, long end, bool isCounted)
     {
         byte[]? piece = null;
         try

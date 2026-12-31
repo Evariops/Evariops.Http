@@ -23,25 +23,25 @@ internal static class JsonBodies
 
     // ---- Written ----------------------------------------------------------------------------------------------
 
-    public static void Respond<T>(Exchange exchange, T? value) where T : ISimdJsonSerializable<T>
+    public static void Respond<T>(ExchangeCore exchange, T? value) where T : ISimdJsonSerializable<T>
     {
         SimdJsonSerializer serializer = Take();
         Respond(exchange, serializer, serializer.Serialize(value));
     }
 
-    public static void Respond(Exchange exchange, in ProblemDetails problem)
+    public static void Respond(ExchangeCore exchange, in ProblemDetails problem)
     {
         SimdJsonSerializer serializer = Take();
         Respond(exchange, serializer, serializer.Serialize(problem), ProblemDetails.ContentType);
     }
 
-    public static void Respond<T>(Exchange exchange, ReadOnlySpan<T> values) where T : ISimdJsonSerializable<T>
+    public static void Respond<T>(ExchangeCore exchange, ReadOnlySpan<T> values) where T : ISimdJsonSerializable<T>
     {
         SimdJsonSerializer serializer = Take();
         Respond(exchange, serializer, serializer.Serialize(values));
     }
 
-    public static void Respond<T>(Exchange exchange, IEnumerable<T>? values) where T : ISimdJsonSerializable<T>
+    public static void Respond<T>(ExchangeCore exchange, IEnumerable<T>? values) where T : ISimdJsonSerializable<T>
     {
         SimdJsonSerializer serializer = Take();
         Respond(exchange, serializer, serializer.Serialize(values));
@@ -55,9 +55,9 @@ internal static class JsonBodies
         return serializer;
     }
 
-    private static void Respond(Exchange exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json) => Respond(exchange, serializer, json, ContentType);
+    private static void Respond(ExchangeCore exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json) => Respond(exchange, serializer, json, ContentType);
 
-    private static void Respond(Exchange exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json, ReadOnlySpan<byte> contentType)
+    private static void Respond(ExchangeCore exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json, ReadOnlySpan<byte> contentType)
     {
         ResponseCompression.RespondUnlessTold(exchange, contentType, json);
         if (json.Length <= MostKept)
@@ -69,13 +69,13 @@ internal static class JsonBodies
     /// <summary>Reads a value of a body, or says what is wrong with it.</summary>
     private delegate SimdJsonException? Reader<T>(ReadOnlySpan<byte> json, out T? value);
 
-    public static ValueTask<T?> ReadAsync<T>(Exchange exchange, int most) where T : ISimdJsonSerializable<T> => ReadAsync<T>(exchange, most, static (json, out value) =>
+    public static ValueTask<T?> ReadAsync<T>(ExchangeCore exchange, int most) where T : ISimdJsonSerializable<T> => ReadAsync<T>(exchange, most, static (json, out value) =>
     {
         SimdJsonSerializer.TryDeserialize(json, out value, out SimdJsonException? wrong);
         return wrong;
     });
 
-    public static ValueTask<T?[]?> ReadArrayAsync<T>(Exchange exchange, int most) where T : ISimdJsonSerializable<T> => ReadAsync<T?[]>(exchange, most, static (json, out values) =>
+    public static ValueTask<T?[]?> ReadArrayAsync<T>(ExchangeCore exchange, int most) where T : ISimdJsonSerializable<T> => ReadAsync<T?[]>(exchange, most, static (json, out values) =>
     {
         SimdJsonParser parser = t_parser ?? new SimdJsonParser();
         t_parser = null;
@@ -85,7 +85,7 @@ internal static class JsonBodies
         return wrong;
     });
 
-    private static ValueTask<T?> ReadAsync<T>(Exchange exchange, int most, Reader<T> reader)
+    private static ValueTask<T?> ReadAsync<T>(ExchangeCore exchange, int most, Reader<T> reader)
     {
         bool isJson = false;
         if (exchange.TryGetHeader("content-type"u8, out ReadOnlySpan<byte> type) && !(isJson = IsJson(type)))

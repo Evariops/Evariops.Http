@@ -26,7 +26,7 @@ internal static class ResponseCompression
     private static ZlibCompressor? t_gzip;
 
     /// <summary>A response that the server makes itself, as JSON: what the client takes is looked at once there is something to gain, and unless somebody has said that it is not to be.</summary>
-    public static void RespondUnlessTold(Exchange exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    public static void RespondUnlessTold(ExchangeCore exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
         if (body.Length < Least || !exchange.MayBeCompressed)
             exchange.Respond(contentType, body);
@@ -34,7 +34,7 @@ internal static class ResponseCompression
             Respond(exchange, contentType, body);
     }
 
-    public static void Respond(Exchange exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    public static void Respond(ExchangeCore exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
         Coding coding = body.Length >= Least && exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) ? Choose(accepted) : Coding.None;
         if (coding == Coding.None)

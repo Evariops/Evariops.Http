@@ -9,21 +9,24 @@ namespace Evariops.Http;
 /// What the client gets, the same to a handler whatever the version of HTTP: its status and its fields, and its body when it is written piece by piece. One that is there whole goes by the <see cref="Exchange"/>
 /// itself: <see cref="Exchange.Text(string)"/>, <see cref="Exchange.Json{T}(T)"/>, <see cref="Exchange.Respond(int)"/>. It is the handler's for as long as that one.
 /// </summary>
-public sealed class HttpResponse
+public readonly struct HttpResponse
 {
     private readonly Exchange _exchange;
 
     internal HttpResponse(Exchange exchange) => _exchange = exchange;
 
+    /// <inheritdoc cref="Exchange.Renumber"/>
+    internal static void Renumber(in HttpResponse response, int number) => Exchange.Renumber(in response._exchange, number);
+
     /// <summary>The status of the response, 200 unless it is told another.</summary>
     public int Status
     {
-        get => _exchange.Status;
-        set => _exchange.Status = value;
+        get => _exchange.Core.Status;
+        set => _exchange.Core.Status = value;
     }
 
     /// <summary>Whether a response was given or started. Its status and its fields have left then, or are about to.</summary>
-    public bool HasStarted => _exchange.HasStarted;
+    public bool HasStarted => _exchange.Core.HasStarted;
 
     /// <summary>
     /// Whether <see cref="Exchange.Json{T}(T)"/> and <see cref="Exchange.Html(string)"/>, and what a handler returns as JSON or as a page, are compressed when the client takes them so: as
@@ -32,8 +35,8 @@ public sealed class HttpResponse
     /// </summary>
     public bool MayBeCompressed
     {
-        get => _exchange.MayBeCompressed;
-        set => _exchange.MayBeCompressed = value;
+        get => _exchange.Core.MayBeCompressed;
+        set => _exchange.Core.MayBeCompressed = value;
     }
 
     /// <summary>One more field.</summary>
@@ -91,7 +94,7 @@ public sealed class HttpResponse
     {
         if (HasStarted)
             throw new InvalidOperationException("The response has started, and its fields have left with it.");
-        _exchange.AddKnown(name, value);
+        _exchange.Core.AddKnown(name, value);
     }
 
     private const int OnStack = 256;
@@ -133,7 +136,7 @@ public sealed class HttpResponse
         Check(name, value);
         if (!HasStarted)
             throw new InvalidOperationException("The response has not started: this may go before its body.");
-        _exchange.WriteTrailer(name, value);
+        _exchange.Core.WriteTrailer(name, value);
     }
 
     private static void Check(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
@@ -143,10 +146,10 @@ public sealed class HttpResponse
     }
 
     /// <summary>Starts a response whose body is written piece by piece. A <paramref name="length"/> of -1: it is not known.</summary>
-    public void Start(ReadOnlySpan<byte> contentType, long length) => _exchange.Start(contentType, length);
+    public void Start(ReadOnlySpan<byte> contentType, long length) => _exchange.Core.Start(contentType, length);
 
     /// <summary>A piece of the body. Over once the connection has room for the next.</summary>
-    public ValueTask WriteAsync(ReadOnlySequence<byte> piece) => _exchange.WriteAsync(piece);
+    public ValueTask WriteAsync(ReadOnlySequence<byte> piece) => _exchange.Core.WriteAsync(piece);
 
     /// <summary>A piece of the body, a text. Over once the connection has room for the next.</summary>
     /// <param name="text">The text, that is sent in UTF-8. One that is there in UTF-8 already goes faster.</param>
@@ -170,7 +173,7 @@ public sealed class HttpResponse
     {
         try
         {
-            return _exchange.WriteAsync(new ReadOnlySequence<byte>(rented, 0, length)); // what is waited for is room: the piece itself is copied already
+            return _exchange.Core.WriteAsync(new ReadOnlySequence<byte>(rented, 0, length)); // what is waited for is room: the piece itself is copied already
         }
         finally
         {
@@ -182,5 +185,5 @@ public sealed class HttpResponse
     /// Has what was written leave now, the head of the response included. Without it, small pieces over HTTP/1.1 leave together, when there are enough of
     /// them, or when the handler reads the body or ends.
     /// </summary>
-    public ValueTask FlushAsync() => _exchange.FlushAsync();
+    public ValueTask FlushAsync() => _exchange.Core.FlushAsync();
 }
