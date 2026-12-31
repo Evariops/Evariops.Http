@@ -114,8 +114,8 @@ public sealed class IsolationTests
         await (await quic.AskAsync(Http3Client.Get("/looks"))).AnswerAsync();
     }
 
-    /// <summary>What a connection has whatever its requests are: that the response before has still to leave, and the number of the request that it serves, with what is made of that for its handler.</summary>
-    private static readonly string[] s_ofConnections = ["Http1Connection._unflushed", "ExchangeCore.<Number>k__BackingField", "ExchangeCore._request._exchange._number", "ExchangeCore._response._exchange._number"];
+    /// <summary>What a connection has whatever its requests are: that the response before has still to leave, and who has it leave, and the number of the request that it serves, with what is made of that for its handler.</summary>
+    private static readonly string[] s_ofConnections = ["Http1Connection._unflushed", "Http1Connection._isShared", "Http1Connection._servedBy", "Http1Connection._gate", "ExchangeCore.<Number>k__BackingField", "ExchangeCore._request._exchange._number", "ExchangeCore._response._exchange._number"];
 
     [Theory]
     [InlineData(1)]

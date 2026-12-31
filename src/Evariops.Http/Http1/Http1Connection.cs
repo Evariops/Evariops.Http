@@ -47,6 +47,12 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private bool _isCounted;     // it has its share already
     private bool _unflushed;
     private bool _isReading;     // the rest of a body is waited for
+    // What was answered before a handler that waits leaves meanwhile. That handler may go on elsewhere at that very moment, and begin its response
+    private Lock? _gate;
+    private bool _isShared;                    // there is something of that kind: whoever writes makes sure that nobody else does
+    private int _servedBy;                     // the thread that called the handler, and that has it leave: there, one comes after the other
+    private ValueTask<FlushResult>? _beside;   // it has not left yet
+
     private Head? _spareHead;    // for the next of the requests that came together: a connection that waits holds none
 
     /// <summary>What is of one request and of its response, beside what each version has of them: made anew as the next one begins (<see cref="BeginRequest"/>), as that is.</summary>
@@ -127,16 +133,14 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                     if (!TryTakeHead())
                         break;
                     watch.Waits(ConnectionWatch.For.Nothing); // what the handler waits for, it says
+                    if (_isShared = _unflushed || _beside is not null)
+                        (_gate, _servedBy) = (_gate ?? new Lock(), Environment.CurrentManagedThreadId);
                     ValueTask served = Serve();
                     if (!served.IsCompletedSuccessfully)
                     {
-                        // A handler that waits: what was answered before it leaves meanwhile. Awaited here, where the connection has its state
-                        // already, rather than in a method of its own, which would allocate one for each request that waits
-                        if (!served.IsCompleted && _unflushed && _turn.Stage == Stage.Nothing)
-                        {
-                            await Flush().ConfigureAwait(false);
-                        }
-
+                        // Awaited here, where the connection has its state already, rather than in a method of its own, which would allocate one for each request that waits
+                        if (_isShared && !served.IsCompleted)
+                            FlushBeside();
                         try
                         {
                             await served.ConfigureAwait(false);
@@ -745,7 +749,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         if (_turn.AwaitsContinue && _turn.Stage == Stage.Nothing)
         {
             _turn.AwaitsContinue = false;
-            Write("HTTP/1.1 100 Continue\r\n\r\n"u8);
+            WriteContinue();
         }
 
         if (_unflushed && !await Flush().ConfigureAwait(false))
@@ -789,6 +793,20 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
     }
 
+    private void WriteContinue()
+    {
+        if (!IsApart)
+        {
+            Write(Continue);
+            return;
+        }
+
+        lock (_gate!)
+            Write(Continue);
+    }
+
+    private static ReadOnlySpan<byte> Continue => "HTTP/1.1 100 Continue\r\n\r\n"u8;
+
     // ---- The response ---------------------------------------------------------------------------------------
 
     private protected override void WriteField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(_fields ??= new PooledBuffer(), name, value);
@@ -812,7 +830,22 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         fields.Advance(length);
     }
 
+    /// <summary>Whether what was answered before may be leaving right now, by another thread than this one: until the handler has begun its response.</summary>
+    private bool IsApart => _isShared && Environment.CurrentManagedThreadId != _servedBy;
+
     internal override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    {
+        if (!IsApart)
+        {
+            RespondNow(contentType, body);
+            return;
+        }
+
+        lock (_gate!)
+            RespondNow(contentType, body);
+    }
+
+    private void RespondNow(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
         Check(contentType, !body.IsEmpty, _turn.Stage != Stage.Nothing);
         if (Verb != Verb.Head && !MayCopy(body.Length))
@@ -946,6 +979,18 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     internal override void Start(ReadOnlySpan<byte> contentType, long length)
     {
+        if (!IsApart)
+        {
+            StartNow(contentType, length);
+            return;
+        }
+
+        lock (_gate!)
+            StartNow(contentType, length);
+    }
+
+    private void StartNow(ReadOnlySpan<byte> contentType, long length)
+    {
         Check(contentType, hasBody: false, _turn.Stage != Stage.Nothing);
         if (HasNoBody)
             length = 0;
@@ -1030,6 +1075,48 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     /// <summary>False once the client is gone.</summary>
     private ValueTask<bool> Flush()
     {
+        if (!_isShared)
+            return FlushNow();
+        ValueTask<FlushResult> beside;
+        lock (_gate!)
+        {
+            if (_beside is null || TookBeside())
+                return FlushNow();
+            beside = _beside.Value;
+            _beside = null;
+        }
+
+        return FlushBehind(beside);
+    }
+
+    /// <summary>What was answered before a handler that waits is not to wait for it.</summary>
+    private void FlushBeside()
+    {
+        lock (_gate!)
+        {
+            if (!_unflushed || _beside is not null || _turn.Stage != Stage.Nothing)
+                return; // it goes with the response, that has begun
+            _unflushed = false;
+            _beside = output.FlushAsync();
+            TookBeside();
+        }
+    }
+
+    /// <summary>Whether what left so is over. If not, whoever is the next to have something leave waits for it.</summary>
+    private bool TookBeside()
+    {
+        if (!_beside!.Value.IsCompletedSuccessfully)
+            return false;
+        _ = _beside.Value.Result; // that the client is gone, the next one is told too
+        _beside = null;
+        return true;
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> FlushBehind(ValueTask<FlushResult> beside) => await FlushSlowly(beside, 0).ConfigureAwait(false) && await Flush().ConfigureAwait(false);
+
+    private ValueTask<bool> FlushNow()
+    {
         _unflushed = false;
         long copied = _copied;
         _copied = 0;
@@ -1097,6 +1184,14 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         && TryGetHeader("connection"u8, out ReadOnlySpan<byte> connection) && Grammar.Has(connection, "upgrade"u8);
 
     private protected override WebSocketLink Open(WebSocketAcceptContext context)
+    {
+        if (!IsApart)
+            return OpenNow(context);
+        lock (_gate!)
+            return OpenNow(context);
+    }
+
+    private WebSocketLink OpenNow(WebSocketAcceptContext context)
     {
         if (!IsWebSocket)
             throw RequestException.OfWebSocket(_turn.IsOld ? 400 : 426, RequestException.NoWebSocket);
