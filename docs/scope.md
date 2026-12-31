@@ -318,9 +318,9 @@ exchange of keys are refused, as any that has none: those of Meta, Alibaba and L
 | `src/Evariops.Http` | the server, one folder for each namespace |
 | `src/Evariops.Http.Quic` | HTTP/3 over UDP: QUIC |
 | `src/Evariops.Http.AwsLc` | the cryptography of AWS-LC, for a server that is told so |
-| `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. HTTP/3 is asked by the QUIC of OpenSSL. |
+| `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. HTTP/3 is asked by the QUIC of OpenSSL. Once a connection is over, none of its secrets is found in the memory of the process |
 | `tests/Evariops.Http.AwsLc.Tests` | the binding of AWS-LC: known vectors, beside .NET; keys in every form that they come in; secrets and signatures that never come twice; many connections at once, and one that ends while it is used; what is asked wrongly, and whether it stays in the memory that it is given, gives back what it takes and leaves no key there; a library that is missing, is none or is of another version |
-| `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000, 9001 and 9002, case by case and section by section, over connections in memory |
+| `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000, 9001 and 9002, case by case and section by section, over connections in memory; and what no client would notice: that no nonce comes twice under a key, that what is to be chance is, and that no key is used for longer than it is sure |
 | `tests/Directory.Build.props` | what they have in common; with `-p:Aot=true`, `dotnet test` has them made native and runs that, on .NET 11. Only what looks into assemblies and the fields of types is left out, and the generator, which is the compiler's |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |

@@ -41,7 +41,7 @@ internal sealed class QuicClient : IDisposable
     private readonly long[] _cryptoTaken = new long[3];
     private readonly long[] _cryptoSaid = new long[3];
 
-    public QuicClient(TestIdentity identity, QuicLimits? limits = null, byte[]? parameters = null, byte[]? name = null, IPath? at = null, bool marks = false)
+    public QuicClient(TestIdentity identity, QuicLimits? limits = null, byte[]? parameters = null, byte[]? name = null, IPath? at = null, bool marks = false, TlsCryptography? cryptography = null)
     {
         _marks = marks;
         At = at;
@@ -52,7 +52,7 @@ internal sealed class QuicClient : IDisposable
         PacketHeader.WriteLong(first, PacketKind.Initial, s_firstDestination, Name, 4);
         (first[^1], first[7 + 8 + Name.Length + 1], first[7 + 8 + Name.Length + 2]) = (0, 0x40, 0x20);
         Assert.True(PacketHeader.TryRead(first, 8, out PacketHeader header));
-        Link = new QuicLink(new TlsOffer([identity.Server], ["h3"u8.ToArray()], UnderTest.Cryptography), header, s_server, new byte[16], limits ?? Limits, default, Now, () => Wakes++, at, marks);
+        Link = new QuicLink(new TlsOffer([identity.Server], ["h3"u8.ToArray()], cryptography ?? UnderTest.Cryptography), header, s_server, new byte[16], limits ?? Limits, default, Now, () => Wakes++, at, marks);
     }
 
     public TlsClient Tls { get; }

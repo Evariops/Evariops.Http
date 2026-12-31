@@ -859,55 +859,60 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     {
         lock (Hold)
         {
-            Look(now);
             to = _paths.Here.Name;
             mark = Mark.None;
-            _sendAt = long.MaxValue;
-            if (_state == State.Drained || _isGone)
-                return 0;
-            datagram = datagram[..LeastDatagram];
-            if (_state == State.Open && _isAgreed && _paths.Next(now) is { } path && WriteOfPath(datagram, path, now) is > 0 and int written)
+            try
             {
-                to = path.Name;
-                return written;
+                return WriteNext(datagram[..LeastDatagram], now, ref to, ref mark);
             }
-
-            if (!MayAnswer)
-                return 0;
-            if (_state == State.Closing)
-                return WriteEnd(datagram, now);
-            _marks = _recovery.Marks.IsOn;
-            mark = _marks ? Mark.Capable : Mark.None;
-            int length = 0;
-            bool isPadded = false, isFree = _recovery.Congestion.MaySend(now);
-            for (int at = Initial; at <= Application && datagram.Length - length >= LeastPacket; at++)
+            catch (QuicException e) // its keys are worn, whatever it had to say, and nothing can be said by others
             {
-                if (!HasToSend(at, isFree, now))
-                    continue;
-                try
-                {
-                    length += WritePacket(at, datagram[length..], IsLast(at, isFree, now), isFree, ref isPadded, now);
-                }
-                catch (QuicException e) // its keys are worn, and nothing can be said by others
-                {
+                if (_state == State.Open)
                     End((long)e.Error, isApplication: false, e.Message);
-                    _state = State.Drained;
-                    return 0;
-                }
+                _state = State.Drained;
+                return 0;
             }
-
-            _paths.Here.Sent += length;
-            _recovery.EndDatagram();
-            if (length == 0)
-            {
-                bool isHeld = HasNews(Initial) || HasNews(Handshake) || HasNews(Application);
-                _recovery.Congestion.IsHeld = isHeld;
-                if (isHeld)
-                    _sendAt = _recovery.Congestion.MaySendAt(now);
-            }
-
-            return length;
         }
+    }
+
+    private int WriteNext(Span<byte> datagram, long now, ref IPath? to, ref Mark mark)
+    {
+        Look(now);
+        to = _paths.Here.Name;
+        _sendAt = long.MaxValue;
+        if (_state == State.Drained || _isGone)
+            return 0;
+        if (_state == State.Open && _isAgreed && _paths.Next(now) is { } path && WriteOfPath(datagram, path, now) is > 0 and int written)
+        {
+            to = path.Name;
+            return written;
+        }
+
+        if (!MayAnswer)
+            return 0;
+        if (_state == State.Closing)
+            return WriteEnd(datagram, now);
+        _marks = _recovery.Marks.IsOn;
+        mark = _marks ? Mark.Capable : Mark.None;
+        int length = 0;
+        bool isPadded = false, isFree = _recovery.Congestion.MaySend(now);
+        for (int at = Initial; at <= Application && datagram.Length - length >= LeastPacket; at++)
+        {
+            if (HasToSend(at, isFree, now))
+                length += WritePacket(at, datagram[length..], IsLast(at, isFree, now), isFree, ref isPadded, now);
+        }
+
+        _paths.Here.Sent += length;
+        _recovery.EndDatagram();
+        if (length == 0)
+        {
+            bool isHeld = HasNews(Initial) || HasNews(Handshake) || HasNews(Application);
+            _recovery.Congestion.IsHeld = isHeld;
+            if (isHeld)
+                _sendAt = _recovery.Congestion.MaySendAt(now);
+        }
+
+        return length;
     }
 
     private bool IsLast(int at, bool isFree, long now)

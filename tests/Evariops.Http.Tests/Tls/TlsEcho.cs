@@ -30,12 +30,15 @@ internal sealed class TlsEcho : WireInMemory
     /// <summary>The protocol that they agreed on.</summary>
     public string Protocol { get; private set; } = "";
 
+    /// <summary>What the server reads and writes, once they agree.</summary>
+    public TlsPipe? Pipe { get; private set; }
+
     private async Task ServeAsync(TlsOffer offer, long mostRecords)
     {
         TlsPipe? tls = await TlsPipe.AcceptAsync(this, offer, mostRecords);
         if (tls is null)
             return;
-        (IsAgreed, Protocol) = (true, Encoding.ASCII.GetString(tls.Protocol));
+        (IsAgreed, Protocol, Pipe) = (true, Encoding.ASCII.GetString(tls.Protocol), tls);
         ReadResult read;
         do
         {

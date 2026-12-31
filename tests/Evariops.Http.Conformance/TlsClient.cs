@@ -114,6 +114,9 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
             return (new AesGcm(Expand("key", 32), 16), [.. nonce.Zip(number, static (a, b) => (byte)(a ^ b))]);
         }
 
+        /// <summary>As many records have come as that.</summary>
+        public void Skip(long count) => _count = count;
+
         public void Update() => (_secret, _count) = (Expand("traffic upd", 48), 0);
 
         public byte[] Seal(byte[] inner, int version)
@@ -228,6 +231,9 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
 
     /// <summary>Goes on with the next key, whether it says so or not.</summary>
     public void Update() => _ours!.Update();
+
+    /// <summary>The server has made as many records with its key as that, for a test that has not the time to have them made.</summary>
+    public void Skip(long count) => _theirs!.Skip(count);
 
     /// <summary>What a client says to go on with another key.</summary>
     public byte[] SayUpdate(bool asksServer)

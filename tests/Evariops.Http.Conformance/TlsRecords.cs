@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
 using static Evariops.Http.Conformance.TlsWire;
@@ -286,6 +287,26 @@ public abstract class TlsRecords : IDisposable
         foreach (string text in (string[])["a", "b", "c", "d", "e"])
             await SayAsync(server, Say(text));
         Assert.Equal("ab+cd+e", Heard);
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ours")]
+    private static extern ref RecordKeys KeysOf(TlsPipe pipe);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "<Count>k__BackingField")]
+    private static extern ref long CountOf(RecordKeys keys);
+
+    /// <summary>5.5: 2^24.5 records as long as can be, by AES-GCM, and the last of them is what says that another key comes.</summary>
+    [Fact]
+    public async Task A_key_makes_no_more_than_it_is_sure_for()
+    {
+        const int Most = 23_726_566;
+        TlsEcho server = await ServeAsync();
+        await SayAsync(server, Say("a"));
+        CountOf(KeysOf(server.Pipe!)) = Most - 1;
+        _client.Skip(Most - 1);
+        await SayAsync(server, Say("b"));
+        await SayAsync(server, Say("c"));
+        Assert.Equal("a+bc", Heard);
     }
 
     // ---- The handshake ------------------------------------------------------------------------------------------------

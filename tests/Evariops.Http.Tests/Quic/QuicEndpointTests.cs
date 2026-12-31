@@ -362,6 +362,8 @@ public abstract class QuicEndpointTests : IAsyncDisposable
         byte[] retry = (await AnswerAsync(Hello(100)))!;
         Assert.Equal(0xF0, retry[0] & 0xF0);
         Assert.Equal([0, 0, 0, 1, 4, 9, 9, 9, 9, 8], retry[1..11]);
+        byte[] other = (await AnswerAsync(Hello(100)))!;
+        Assert.NotEqual(retry[11..19], other[11..19]); // the name that it is to begin again with: chance (RFC 9001, 5.8), or it would have the same keys each time
         for (int i = 0; i < 1000; i++)
             await _stranger.SendToAsync(Hello((byte)i, token: new byte[i % 60]), _endpoint!.Address, Cancelled);
         Assert.Equal(Backlog, _endpoint!.Known);
