@@ -201,6 +201,21 @@ A body may have as many bytes as `MaxRequestBodySize` says (see below), unless `
 without a question, and not this. To be read, it takes about ten times its length in memory, for that long and on that thread. Past 1 MB, that much is counted in
 `MaxTotalBufferSize` meanwhile, and a request for which there is no room gets a 503.
 
+## Compression
+
+What the server writes itself, JSON and pages of HTML, is compressed as each client asks (`accept-encoding`): by Brotli or gzip, whichever it would rather have, and not at all for who takes neither. A response of less than 256
+bytes is left as it is, and nobody looks at what the client takes. Bytes of your own go by `exchange.RespondCompressed(type, bytes)` for the same, and by `Respond` as they are.
+
+Behind a proxy that compresses, or to spare the processor, `HttpServerOptions.CompressesResponses = false` turns it off for the server.
+
+**A response that has a secret beside something that a stranger may choose is better not compressed**, over TLS too: whoever sees how long it is, and has a browser ask it again and again with other guesses, finds the secret
+bit by bit (that is BREACH, CVE-2013-3587). A page with a token in it that shows what was searched for is one. Cookies are `Lax` here unless you open them, which leaves most of such requests without a session;
+where that is not enough, the handler says so before it responds:
+
+```csharp
+exchange.Response.MayBeCompressed = false;
+```
+
 ## WebSockets
 
 A route of GET takes them, over each version of HTTP:

@@ -1,13 +1,22 @@
 using System.Buffers;
+using System.Buffers.Text;
+using System.Text;
 using ManagedCompressions.Brotli;
 using ManagedCompressions.Zlib;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Compression;
 
-/// <summary>A response compressed for who accepts it, whole and in one go: it is all there when it is compressed.</summary>
+/// <summary>A response compressed as its client asks, whole and in one go: it is all there when it is compressed.</summary>
 internal static class ResponseCompression
 {
+    internal enum Coding
+    {
+        None,
+        Gzip,
+        Brotli,
+    }
+
     private const int Least = 256; // below, the headers weigh more than what is gained
 
     [ThreadStatic]
@@ -16,23 +25,69 @@ internal static class ResponseCompression
     [ThreadStatic]
     private static ZlibCompressor? t_gzip;
 
-    public static void Respond(Exchange exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body, ReadOnlySpan<byte> accepted)
+    /// <summary>A response that the server makes itself, as JSON: what the client takes is looked at once there is something to gain, and unless somebody has said that it is not to be.</summary>
+    public static void RespondUnlessTold(Exchange exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
-        bool isBrotli = !accepted.IsEmpty && Grammar.Accepts(accepted, "br"u8);
-        if (accepted.IsEmpty || body.Length < Least || (!isBrotli && !Grammar.Accepts(accepted, "gzip"u8)))
+        if (body.Length < Least || !exchange.MayBeCompressed)
+            exchange.Respond(contentType, body);
+        else
+            Respond(exchange, contentType, body);
+    }
+
+    public static void Respond(Exchange exchange, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    {
+        Coding coding = body.Length >= Least && exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) ? Choose(accepted) : Coding.None;
+        if (coding == Coding.None)
         {
             exchange.Respond(contentType, body);
             return;
         }
 
-        byte[] into = ArrayPool<byte>.Shared.Rent(isBrotli ? BrotliCompressor.GetMaxCompressedLength(body.Length) : ZlibCompressor.GetMaxCompressedLength(body.Length, ZlibFormat.Gzip));
-        bool isDone = isBrotli
+        byte[] into = ArrayPool<byte>.Shared.Rent(coding == Coding.Brotli ? BrotliCompressor.GetMaxCompressedLength(body.Length) : ZlibCompressor.GetMaxCompressedLength(body.Length, ZlibFormat.Gzip));
+        bool isDone = coding == Coding.Brotli
             ? (t_brotli ??= new BrotliCompressor(quality: 1)).TryCompress(body, into, out int length)
             : (t_gzip ??= new ZlibCompressor(1, ZlibFormat.Gzip)).TryCompress(body, into, out length);
+        isDone &= length < body.Length;
         exchange.AddKnown("vary"u8, "accept-encoding"u8);
         if (isDone)
-            exchange.AddKnown("content-encoding"u8, isBrotli ? "br"u8 : "gzip"u8);
+            exchange.AddKnown("content-encoding"u8, coding == Coding.Brotli ? "br"u8 : "gzip"u8);
         exchange.Respond(contentType, isDone ? into.AsSpan(0, length) : body);
         ArrayPool<byte>.Shared.Return(into);
     }
+
+    /// <summary>
+    /// The coding that a client would rather have, of those that there are (RFC 9110, 12.5.3): the one of the greatest weight, and Brotli of two that are the same to it, for it makes less of the same. A star is for those that
+    /// are not named. None, when it would rather have the response as it is.
+    /// </summary>
+    internal static Coding Choose(ReadOnlySpan<byte> accepted)
+    {
+        double brotli = -1, gzip = -1, asItIs = -1, others = 0; // -1: not named
+        while (!accepted.IsEmpty)
+        {
+            int comma = accepted.IndexOf((byte)',');
+            ReadOnlySpan<byte> one = Grammar.Trim(comma < 0 ? accepted : accepted[..comma]);
+            accepted = comma < 0 ? default : accepted[(comma + 1)..];
+            int parameter = one.IndexOf((byte)';');
+            ReadOnlySpan<byte> name = parameter < 0 ? one : Grammar.Trim(one[..parameter]);
+            double weight = parameter < 0 ? 1 : WeightOf(Grammar.Trim(one[(parameter + 1)..]));
+            if (Ascii.EqualsIgnoreCase(name, "br"u8))
+                brotli = weight;
+            else if (Ascii.EqualsIgnoreCase(name, "gzip"u8))
+                gzip = weight;
+            else if (Ascii.EqualsIgnoreCase(name, "identity"u8))
+                asItIs = weight;
+            else if (name.SequenceEqual("*"u8))
+                others = weight;
+        }
+
+        if (brotli < 0)
+            brotli = others;
+        if (gzip < 0)
+            gzip = others;
+        double best = Math.Max(brotli, gzip);
+        return best <= 0 || asItIs > best ? Coding.None : brotli == best ? Coding.Brotli : Coding.Gzip;
+    }
+
+    private static double WeightOf(ReadOnlySpan<byte> parameter) =>
+        parameter.Length > 2 && (parameter[0] | 0x20) == 'q' && parameter[1] == '=' && Utf8Parser.TryParse(parameter[2..], out double weight, out int used) && used == parameter.Length - 2 && double.IsFinite(weight) ? weight : 1;
 }

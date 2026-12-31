@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Evariops.Formats.SimdJson;
 using Evariops.Http.Buffers;
+using Evariops.Http.Compression;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Json;
@@ -58,7 +59,7 @@ internal static class JsonBodies
 
     private static void Respond(Exchange exchange, SimdJsonSerializer serializer, ReadOnlySpan<byte> json, ReadOnlySpan<byte> contentType)
     {
-        exchange.Respond(contentType, json);
+        ResponseCompression.RespondUnlessTold(exchange, contentType, json);
         if (json.Length <= MostKept)
             t_serializer = serializer;
     }

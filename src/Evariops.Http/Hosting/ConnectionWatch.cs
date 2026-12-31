@@ -75,6 +75,9 @@ public abstract class ConnectionWatch
     /// <summary>What its client may ask: the defaults, unless the host says otherwise before the connection is served.</summary>
     public HttpServerLimits Limits { get; protected internal set; } = HttpServerLimits.Default;
 
+    /// <summary>Whether what the server writes itself is compressed for who takes it so (<see cref="HttpServerOptions.CompressesResponses"/>).</summary>
+    internal bool CompressesResponses { get; set; } = true;
+
     /// <summary>The connection, when a ring serves its requests: one that waits for a disk keeps every other of that ring waiting. Null when a thread of the pool does, which may.</summary>
     internal virtual IRingConnection? ServingRing => null;
 

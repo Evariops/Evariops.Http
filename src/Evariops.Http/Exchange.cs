@@ -224,6 +224,15 @@ public abstract class Exchange
     /// <inheritdoc cref="HttpResponse.Status"/>
     internal int Status { get; set; } = 200;
 
+    private bool? _mayBeCompressed;
+
+    /// <inheritdoc cref="HttpResponse.MayBeCompressed"/>
+    internal bool MayBeCompressed
+    {
+        get => _mayBeCompressed ?? Watch.CompressesResponses;
+        set => _mayBeCompressed = value;
+    }
+
     /// <summary>One more field, of a part of the server that has made sure of it already (<see cref="HttpResponse.AddHeader(ReadOnlySpan{byte}, ReadOnlySpan{byte})"/>).</summary>
     internal void AddKnown(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(name, value);
 
@@ -360,12 +369,8 @@ public abstract class Exchange
     /// <summary>The same, from memory that nobody changes any more: it may be read after this returns.</summary>
     public virtual void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body) => Respond(contentType, body.Span);
 
-    /// <summary>The whole response, compressed for a client that accepts it.</summary>
-    public void RespondCompressed(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
-    {
-        TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted);
-        ResponseCompression.Respond(this, contentType, body, accepted);
-    }
+    /// <summary>The whole response, compressed by Brotli or gzip for a client that takes it so, whichever it would rather have. <see cref="Json{T}(T)"/> and <see cref="Html(string)"/> do so by themselves.</summary>
+    public void RespondCompressed(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body) => ResponseCompression.Respond(this, contentType, body);
 
     /// <summary>A response without a body.</summary>
     public void Respond(int status)
@@ -383,13 +388,13 @@ public abstract class Exchange
     public void Text(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        Respond("text/plain; charset=utf-8"u8, text);
+        RespondText(text, isHtml: false);
     }
 
     /// <summary>The whole response, a page of HTML.</summary>
     /// <param name="utf8">The page, in UTF-8.</param>
     /// <remarks>What a client has had a say in is to be encoded before it is put there, by <see cref="WebUtility.HtmlEncode(string)"/>: it could be a script, which the browsers of others would run.</remarks>
-    public void Html(ReadOnlySpan<byte> utf8) => Respond("text/html; charset=utf-8"u8, utf8);
+    public void Html(ReadOnlySpan<byte> utf8) => ResponseCompression.RespondUnlessTold(this, "text/html; charset=utf-8"u8, utf8);
 
     /// <summary>The whole response, a page of HTML.</summary>
     /// <param name="html">The page. One that is there in UTF-8 already goes faster.</param>
@@ -397,16 +402,20 @@ public abstract class Exchange
     public void Html(string html)
     {
         ArgumentNullException.ThrowIfNull(html);
-        Respond("text/html; charset=utf-8"u8, html);
+        RespondText(html, isHtml: true);
     }
 
     [SkipLocalsInit]
-    private void Respond(ReadOnlySpan<byte> contentType, string text)
+    private void RespondText(string text, bool isHtml)
     {
         const int OnStack = 512, MostPerChar = 3;
         byte[]? rented = null;
         Span<byte> into = text.Length <= OnStack / MostPerChar ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
-        Respond(contentType, into[..Encoding.UTF8.GetBytes(text, into)]);
+        into = into[..Encoding.UTF8.GetBytes(text, into)];
+        if (isHtml)
+            Html(into);
+        else
+            Text(into);
         if (rented is not null)
             ArrayPool<byte>.Shared.Return(rented);
     }
@@ -424,7 +433,7 @@ public abstract class Exchange
     public ValueTask SendFileAsync(string path, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") =>
         StaticFiles.SendAsync(this, path, contentType, downloadName, cacheControl);
 
-    /// <summary>The whole response, a value in JSON.</summary>
+    /// <summary>The whole response, a value in JSON, compressed for a client that takes it so (<see cref="HttpResponse.MayBeCompressed"/>).</summary>
     /// <typeparam name="T">What it is: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>
     /// <param name="value">The value, or null, which is <c>null</c> in JSON too.</param>
     public void Json<T>(T? value) where T : ISimdJsonSerializable<T> => JsonBodies.Respond(this, value);
@@ -471,6 +480,7 @@ public abstract class Exchange
     {
         Status = 200;
         RestAt = 0;
+        _mayBeCompressed = null;
         Route = null;
         UnknownVerb = null;
         _mostBody = OfServer;

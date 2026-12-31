@@ -94,6 +94,8 @@ Evariops.Http.HttpResponse.AddTrailer(System.ReadOnlySpan<byte> name, System.Rea
 Evariops.Http.HttpResponse.DeleteCookie(string! name, Evariops.Http.CookieOptions? options = null) -> void
 Evariops.Http.HttpResponse.FlushAsync() -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpResponse.HasStarted.get -> bool
+Evariops.Http.HttpResponse.MayBeCompressed.get -> bool
+Evariops.Http.HttpResponse.MayBeCompressed.set -> void
 Evariops.Http.HttpResponse.Start(System.ReadOnlySpan<byte> contentType, long length) -> void
 Evariops.Http.HttpResponse.Status.get -> int
 Evariops.Http.HttpResponse.Status.set -> void
@@ -138,6 +140,8 @@ Evariops.Http.HttpServerLimits.MaxTotalBufferSize.init -> void
 Evariops.Http.HttpServerOptions
 Evariops.Http.HttpServerOptions.Backlog.get -> int
 Evariops.Http.HttpServerOptions.Backlog.init -> void
+Evariops.Http.HttpServerOptions.CompressesResponses.get -> bool
+Evariops.Http.HttpServerOptions.CompressesResponses.init -> void
 Evariops.Http.HttpServerOptions.Cryptography.get -> Evariops.Http.Tls.TlsCryptography!
 Evariops.Http.HttpServerOptions.Cryptography.init -> void
 Evariops.Http.HttpServerOptions.HandlersMayBlock.get -> bool

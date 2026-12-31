@@ -25,6 +25,16 @@ public sealed class HttpResponse
     /// <summary>Whether a response was given or started. Its status and its fields have left then, or are about to.</summary>
     public bool HasStarted => _exchange.HasStarted;
 
+    /// <summary>
+    /// Whether <see cref="Exchange.Json{T}(T)"/> and <see cref="Exchange.Html(string)"/>, and what a handler returns as JSON or as a page, are compressed when the client takes them so: as
+    /// <see cref="HttpServerOptions.CompressesResponses"/> says, unless the handler says otherwise before it responds. One whose response has a secret beside something that somebody else may choose is to say no: over TLS
+    /// too, its length would tell of that secret, guess after guess (BREACH).
+    /// </summary>
+    public bool MayBeCompressed
+    {
+        get => _exchange.MayBeCompressed;
+        set => _exchange.MayBeCompressed = value;
+    }
 
     /// <summary>One more field.</summary>
     /// <param name="name">Its name, in lower case. Not one of those that frame the response, which are the server's: <c>content-length</c>, <c>transfer-encoding</c>, <c>connection</c>...</param>

@@ -399,6 +399,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
 
             connection.Observer = endpoint.Observer;
             connection.Limits = _options.Limits;
+            connection.CompressesResponses = _options.CompressesResponses;
             connection.Announces = endpoint.Announces;
             endpoint.Observer.Opened();
             _connections[connection] = endpoint;
