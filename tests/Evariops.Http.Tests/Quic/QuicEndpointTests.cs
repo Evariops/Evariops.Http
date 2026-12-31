@@ -7,7 +7,7 @@ using Evariops.Http.Hosting;
 using Evariops.Http.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 using static Evariops.Http.Tests.Http3.Http3Client;
 
 namespace Evariops.Http.Tests.Quic;
@@ -116,23 +116,22 @@ internal sealed class RingRelay : IRingDatagramReceiver, IAsyncDisposable
     private async Task CarryAsync()
     {
         var from = new SocketAddress(AddressFamily.InterNetwork);
+        var datagram = new byte[65_535];
         while (true)
         {
             RingDatagramPort port = await _port.Task;
-            RingDatagrams room = port.Rent();
             int length;
             try
             {
-                length = await _socket.ReceiveFromAsync(room.Memory, SocketFlags.None, from);
+                length = await _socket.ReceiveFromAsync(datagram, SocketFlags.None, from);
             }
             catch (Exception e) when (e is SocketException or ObjectDisposedException)
             {
-                room.Dispose();
                 return;
             }
 
             _client = from;
-            port.Send(room, length, 65_000, _server, Says);
+            port.Send(datagram.AsSpan(0, length), 65_000, _server, Says);
         }
     }
 

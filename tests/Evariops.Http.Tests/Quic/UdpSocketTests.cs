@@ -1,9 +1,8 @@
-using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using Evariops.Http.Quic;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Tests.Quic;
 
@@ -28,11 +27,7 @@ public sealed class UdpSocketTests
         new Random(1).NextBytes(sent);
         foreach (int length in (int[])[1, 1200, 1201, 6000, 6500, sent.Length])
         {
-            IMemoryOwner<byte> room = socket.Rent();
-            sent.AsSpan(0, length).CopyTo(room.Memory.Span);
-            await socket.SendAsync(room, length, to);
-            Assert.Same(room, socket.Rent()); // it is there again
-            room.Dispose();
+            socket.Send(sent.AsSpan(0, length), to);
             var came = new byte[2000];
             for (int at = 0; at < length; at += 1200)
             {
@@ -91,15 +86,11 @@ public sealed class UdpSocketTests
                 clients[i].Bind(new IPEndPoint(IPAddress.Loopback, 0));
             }
 
-            await Task.WhenAll(clients.Select((client, number) => Task.Run(async () =>
+            await Task.WhenAll(clients.Select((client, number) => Task.Run(() =>
             {
                 var to = new UdpPeer(new RingDatagramPath(((IPEndPoint)client.LocalEndPoint!).Serialize()));
                 for (int i = 0; i < Each; i++)
-                {
-                    IMemoryOwner<byte> room = port.Rent();
-                    room.Memory.Span[0] = (byte)number;
-                    await port.SendAsync(room, 1, to);
-                }
+                    port.Send([(byte)number], to);
             }, TestContext.Current.CancellationToken))).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
             byte[] got = new byte[2];

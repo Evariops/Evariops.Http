@@ -11,7 +11,7 @@ using Evariops.Http.Hosting;
 using Evariops.Http.Http2;
 using Evariops.Http.Protocol;
 using Evariops.Http.WebSockets;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Http1;
 

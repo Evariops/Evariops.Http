@@ -7,7 +7,7 @@ using Evariops.Http.Json;
 using Evariops.Http.Protocol;
 using Evariops.Http.Routing;
 using Evariops.Http.WebSockets;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http;
 

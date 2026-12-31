@@ -1,6 +1,5 @@
-using System.Buffers;
 using System.Runtime.Versioning;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
 
@@ -10,15 +9,10 @@ internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
 {
     private sealed class Port(RingDatagramPort port) : UdpPort
     {
-        public override IMemoryOwner<byte> Rent() => port.Rent();
-
         public override bool CanMark => true;
 
-        public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to, Mark mark = Mark.None)
-        {
-            port.Send((RingDatagrams)room, length, QuicLink.LeastDatagram, to.Path, (RingDatagramMark)mark);
-            return default;
-        }
+        public override void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None) =>
+            port.Send(datagrams, QuicLink.LeastDatagram, to.Path, (RingDatagramMark)mark);
     }
 
     public void Receive(RingDatagramPort port, Span<byte> datagrams, int size, RingDatagramMark mark, in RingDatagramPath from)

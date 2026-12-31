@@ -1,6 +1,6 @@
 using System.IO.Pipelines;
 using System.Net;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Hosting;
 

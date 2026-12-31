@@ -1,7 +1,7 @@
 using System.IO.Pipelines;
 using System.Net;
 using System.Runtime.CompilerServices;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Hosting;
 
@@ -19,16 +19,32 @@ internal sealed class RingConnection(IRingConnection connection, bool handlersMa
 
     internal override IRingConnection? ServingRing => handlersMayBlock ? null : connection;
 
-    public override Task EndAsync()
+    public override async Task EndAsync()
     {
         Enter(Phase.Ending);
-        if (ClientStillSends)
+        await using (connection.ConfigureAwait(false))
         {
-            connection.EndSending(); // what still comes is dropped by the ring, until the client ends its side
-            Enter(Phase.HasEnded);
+            if (ClientStillSends)
+            {
+                connection.EndSending();
+                Enter(Phase.HasEnded);
+                await DropRestAsync().ConfigureAwait(false);
+            }
         }
+    }
 
-        return connection.DisposeAsync().AsTask();
+    /// <summary>What still comes is nobody's, until the client ends its side: closed on it, the connection would be reset, and the client might not have read its last response.</summary>
+    private async ValueTask DropRestAsync()
+    {
+        try
+        {
+            while (await connection.Input.ReadAsync().ConfigureAwait(false) is { IsCompleted: false } read)
+                connection.Input.AdvanceTo(read.Buffer.End);
+        }
+        catch (Exception e) when (HttpEngine.IsEnd(e))
+        {
+            // It was cut, by one side or the other
+        }
     }
 
     protected override ValueTask DropAsync() => connection.DisposeAsync();

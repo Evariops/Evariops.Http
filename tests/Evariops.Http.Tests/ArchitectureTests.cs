@@ -14,7 +14,7 @@ public sealed class ArchitectureTests
     [Fact]
     public void The_server_needs_nothing_but_dotNET_its_rings_its_JSON_and_its_codecs() =>
         Assert.All(s_engine.GetReferencedAssemblies(), static a =>
-            Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.IO.Rings" or "Evariops.IO.Rings.Transport" or "Evariops.Formats.SimdJson" or "Microsoft.Extensions.Logging.Abstractions" or "ManagedCompressions.Brotli" or "ManagedCompressions.Zlib" or "Microsoft.Win32.Primitives", a.Name));
+            Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.IO.Rings" or "Evariops.IO.Rings.Network" or "Evariops.Formats.SimdJson" or "Microsoft.Extensions.Logging.Abstractions" or "ManagedCompressions.Brotli" or "ManagedCompressions.Zlib" or "Microsoft.Win32.Primitives", a.Name));
 
     /// <summary>None but the systems' own: that of Linux, and those of Windows. .NET calls another itself on Linux: OpenSSL, for its cryptography.</summary>
     [Fact]
@@ -36,7 +36,7 @@ public sealed class ArchitectureTests
     public void QUIC_needs_the_server_and_not_the_other_way_round()
     {
         Assembly quic = typeof(Evariops.Http.Quic.PacketKeys).Assembly;
-        Assert.All(quic.GetReferencedAssemblies(), static a => Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.Http" or "Evariops.IO.Rings.Transport", a.Name));
+        Assert.All(quic.GetReferencedAssemblies(), static a => Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.Http" or "Evariops.IO.Rings.Network", a.Name));
         Assert.DoesNotContain(s_engine.GetReferencedAssemblies(), a => a.Name == quic.GetName().Name);
         Assert.Empty(NativeLibrariesOf(quic));
     }

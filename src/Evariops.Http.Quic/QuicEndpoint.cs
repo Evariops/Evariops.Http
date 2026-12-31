@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -10,7 +9,7 @@ using System.Threading.Channels;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
 using Evariops.Http.Tls;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
 
@@ -126,8 +125,8 @@ internal sealed class QuicEndpoint : ServerListener
             return connection;
         if (_isUnbound)
         {
-            IMemoryOwner<byte> refusal = port.Rent();
-            _ = port.SendAsync(refusal, OtherPackets.WriteRefusal(refusal.Memory.Span, _offer.Cryptography, header), new UdpPeer(from));
+            Span<byte> refusal = stackalloc byte[QuicLink.LeastDatagram];
+            port.Send(refusal[..OtherPackets.WriteRefusal(refusal, _offer.Cryptography, header)], new UdpPeer(from));
             return null;
         }
 
@@ -164,14 +163,13 @@ internal sealed class QuicEndpoint : ServerListener
         Span<byte> name = stackalloc byte[EndpointSecrets.NameLength], token = stackalloc byte[EndpointSecrets.TokenLength(header.Destination)];
         RandomNumberGenerator.Fill(name);
         _secrets.WriteToken(token, header.Destination, from.Remote, now);
-        IMemoryOwner<byte> retry = port.Rent();
-        _ = port.SendAsync(retry, OtherPackets.WriteRetry(retry.Memory.Span, header, name, token), new UdpPeer(from));
+        Span<byte> retry = stackalloc byte[QuicLink.LeastDatagram];
+        port.Send(retry[..OtherPackets.WriteRetry(retry, header, name, token)], new UdpPeer(from));
     }
 
     private void AnswerStranger(UdpPort port, in PacketHeader header, int length, in RingDatagramPath from)
     {
-        IMemoryOwner<byte> room = port.Rent();
-        Span<byte> answer = room.Memory.Span[..QuicLink.LeastDatagram];
+        Span<byte> answer = stackalloc byte[QuicLink.LeastDatagram];
         int answered = 0;
         if (header.Kind == PacketKind.OtherVersion && length >= QuicLink.LeastDatagram)
         {
@@ -185,9 +183,7 @@ internal sealed class QuicEndpoint : ServerListener
         }
 
         if (answered > 0)
-            _ = port.SendAsync(room, answered, new UdpPeer(from));
-        else
-            room.Dispose();
+            port.Send(answer[..answered], new UdpPeer(from));
     }
 
     // ---- The connections ------------------------------------------------------------------------------------------------

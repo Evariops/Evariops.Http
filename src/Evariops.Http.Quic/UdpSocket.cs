@@ -1,9 +1,7 @@
-using System.Buffers;
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
 
@@ -36,14 +34,11 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 {
     private const int MostBytes = 65_535; // of the largest datagram that there is
     private const int MostTouched = 32;   // connections that something came for, before any answers
-    private const int MostKept = 64;      // rooms that wait to be written to, once a rush is over
-
     private const int MostWait = 20;      // milliseconds, for the kernel to have room for what leaves
 
     private const int BufferSize = 4 * 1024 * 1024; // of the kernel, which gives no more than it is told to (net.core.rmem_max)
 
     private readonly Socket _socket;
-    private readonly ConcurrentQueue<Room> _rooms = new();
     private volatile bool _sendsTogether, _isClosed;
 
     private UdpSocket(Socket socket) => _socket = socket;
@@ -173,25 +168,7 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 
     // ---- What leaves --------------------------------------------------------------------------------------------------
 
-    private sealed class Room(UdpSocket socket) : IMemoryOwner<byte>
-    {
-        public Memory<byte> Memory { get; } = GC.AllocateUninitializedArray<byte>(MostTogether * QuicLink.LeastDatagram, pinned: true);
-
-        public void Dispose()
-        {
-            if (socket._rooms.Count < MostKept)
-                socket._rooms.Enqueue(this);
-        }
-    }
-
-    public override IMemoryOwner<byte> Rent() => _rooms.TryDequeue(out Room? room) ? room : new Room(this);
-
-    public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to, Mark mark = Mark.None)
-    {
-        Send(room.Memory.Span[..length], to.Address);
-        room.Dispose();
-        return default;
-    }
+    public override void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None) => Send(datagrams, to.Address);
 
     /// <summary>
     /// By the call that does not come back before the kernel has the datagrams, which it nearly always takes at once: it waits for <see cref="MostWait"/> at the most, and they are lost then. Those of

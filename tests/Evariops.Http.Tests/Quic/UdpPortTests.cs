@@ -1,59 +1,38 @@
-using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using Evariops.Http.Hosting;
 using Evariops.Http.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 using static Evariops.Http.Tests.Http3.Http3Client;
 
 namespace Evariops.Http.Tests.Quic;
 
-/// <summary>What an endpoint does of a port, whatever carries it: when it answers, on which thread, and that it gives back the room it takes.</summary>
+/// <summary>What an endpoint does of a port, whatever carries it: when it answers, and on which thread.</summary>
 public sealed class UdpPortTests : IAsyncDisposable
 {
     /// <summary>A port whose datagrams a test hands over itself.</summary>
     private sealed class Port : UdpPort
     {
-        private sealed class Room(Port port) : IMemoryOwner<byte>
-        {
-            private int _isBack;
-
-            public Memory<byte> Memory { get; } = new byte[MostTogether * QuicLink.LeastDatagram];
-
-            public void Dispose()
-            {
-                Assert.Equal(0, Interlocked.Exchange(ref _isBack, 1)); // twice would be somebody else's
-                Interlocked.Decrement(ref port.Lent);
-            }
-        }
-
         private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 4 * 1024 * 1024, SendBufferSize = 4 * 1024 * 1024 };
         private int _answering; // the thread that does
         private int _here;      // calls, since it began to
 
-        public int Lent, Sent, SentHere, MostHere;
+        public int Sent, SentHere, MostHere;
 
         public Port() => _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
 
         public IPEndPoint Address => (IPEndPoint)_socket.LocalEndPoint!;
 
-        public override IMemoryOwner<byte> Rent()
+        public override void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None)
         {
-            Interlocked.Increment(ref Lent);
-            return new Room(this);
-        }
-
-        public override ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to, Mark mark = Mark.None)
-        {
+            Assert.InRange(datagrams.Length, 1, MostTogether * QuicLink.LeastDatagram);
             Interlocked.Increment(ref Sent);
             if (Volatile.Read(ref _answering) == Environment.CurrentManagedThreadId)
                 (SentHere, MostHere) = (SentHere + 1, Math.Max(MostHere, ++_here));
-            for (int at = 0; at < length; at += QuicLink.LeastDatagram)
-                _socket.SendTo(room.Memory.Span[at..Math.Min(length, at + QuicLink.LeastDatagram)], SocketFlags.None, to.Address);
-            room.Dispose();
-            return default;
+            for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(datagrams.Length, QuicLink.LeastDatagram)..])
+                _socket.SendTo(datagrams[..Math.Min(datagrams.Length, QuicLink.LeastDatagram)], SocketFlags.None, to.Address);
         }
 
         /// <summary>Hands over what comes, all that waits before anything is answered, until it is stopped.</summary>
@@ -133,9 +112,6 @@ public sealed class UdpPortTests : IAsyncDisposable
         await carrying;
         Assert.InRange(_port.SentHere, 1, _port.Sent - 1);
         Assert.InRange(_port.MostHere, 1, 2); // and never more, however much the handler has to say meanwhile
-        for (int i = 0; i < 1000 && Volatile.Read(ref _port.Lent) != 0; i++)
-            await Task.Delay(1, TestContext.Current.CancellationToken);
-        Assert.Equal(0, _port.Lent);
     }
 
     /// <summary>A client whose port is another is where it was, for all that is known; and one that has another address is not.</summary>
@@ -154,9 +130,9 @@ public sealed class UdpPortTests : IAsyncDisposable
         Assert.Equal(new IPEndPoint(IPAddress.Parse(one), onePort).Serialize(), Peer(one, onePort).Address);
     }
 
-    /// <summary>What is said to those who have no connection takes room as well, and what is not said gives it back.</summary>
+    /// <summary>Those who have no connection are answered by one datagram, or by none.</summary>
     [Fact]
-    public void Strangers_keep_no_room()
+    public void Strangers_have_one_answer_or_none()
     {
         var from = new RingDatagramPath(new IPEndPoint(IPAddress.Loopback, 9).Serialize());
         int sent = 0;
@@ -173,7 +149,7 @@ public sealed class UdpPortTests : IAsyncDisposable
             _endpoint.Take(_port, datagram, from);
             QuicEndpoint.Answer(_port);
             sent += isAnswered ? 1 : 0;
-            Assert.Equal((sent, 0), (_port.Sent, _port.Lent));
+            Assert.Equal(sent, _port.Sent);
         }
     }
 }

@@ -12,7 +12,7 @@
   <!-- .NET itself, io_uring, JSON, and the codecs of the responses: nothing else, and ArchitectureTests holds it to that -->
   <ItemGroup>
     <!-- From its sources until it is published (Directory.Build.props) -->
-    <ProjectReference Include="$(RingsSource)/src/Evariops.IO.Rings.Transport/Evariops.IO.Rings.Transport.csproj" />
+    <ProjectReference Include="$(RingsSource)/src/Evariops.IO.Rings.Network/Evariops.IO.Rings.Network.csproj" />
     <!-- With its generator, for the types of the application -->
     <PackageReference Include="Evariops.Formats.SimdJson" PrivateAssets="none" />
     <!-- .NET 11 has it itself, and its generator too -->
@@ -40,8 +40,8 @@
     </ItemGroup>
   </Target>
 
-  <Target Name="FindRings" BeforeTargets="CollectPackageReferences;ResolveProjectReferences" Condition="!Exists('$(RingsSource)/src/Evariops.IO.Rings.Transport')">
-    <Error Text="Evariops.IO.Rings.Transport is not in $(RingsSource). Until it is published, clone Evariops.IO beside this repository, or say where it is: -p:RingsSource=..., or in Directory.Build.local.props." />
+  <Target Name="FindRings" BeforeTargets="CollectPackageReferences;ResolveProjectReferences" Condition="!Exists('$(RingsSource)/src/Evariops.IO.Rings.Network')">
+    <Error Text="Evariops.IO.Rings.Network is not in $(RingsSource). Until it is published, clone Evariops.IO beside this repository, or say where it is: -p:RingsSource=..., or in Directory.Build.local.props." />
   </Target>
 
   <ItemGroup>

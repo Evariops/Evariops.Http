@@ -45,7 +45,7 @@ server slower than it was is not taken.
 | Metrics and traces, by what .NET has for them and the names of OpenTelemetry | there |
 | A log of what the server does, of what fails and of the clients that it refuses, by the `ILogger` of .NET, and on the standard error when it is given none | there. What clients bring about has a line a minute for each reason, whoever tries. For .NET 10, it takes a package that .NET 11 has in it |
 | A log of requests, by the lines of ASP.NET Core and within the same scopes (`LogsRequests`) | there, for who asks for it. It has no address of the client, as that one has none. Whoever wants another form is told of each request (`Served`) |
-| Connections on io_uring, by Evariops.IO.Rings.Transport | there, and used wherever the system has it |
+| Connections on io_uring, by Evariops.IO.Rings.Network | there, and used wherever the system has it |
 | Connections on .NET's sockets, where io_uring is refused, as in a container by default | there, taken without being asked |
 
 ## What it leaves out
@@ -66,7 +66,7 @@ server slower than it was is not taken.
 
 ## What a release waits for
 
-- **Evariops.IO.Rings and Evariops.IO.Rings.Transport on nuget.org.** Until then they are built from a clone of Evariops.IO beside this repository, or
+- **Evariops.IO.Rings and Evariops.IO.Rings.Network on nuget.org.** Until then they are built from a clone of Evariops.IO beside this repository, or
   from where `RingsSource` says (`Directory.Build.props`), and neither a package nor a CI of this repository alone is possible.
 
 The packages go together: `Evariops.Http.Quic` and `Evariops.Http.AwsLc` see the internals of `Evariops.Http`, and each takes that of its own version and no other (`src/SameVersion.targets`).

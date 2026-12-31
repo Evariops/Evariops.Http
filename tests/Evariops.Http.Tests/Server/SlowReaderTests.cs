@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using Evariops.Http.Hosting;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Tests.Server;
 

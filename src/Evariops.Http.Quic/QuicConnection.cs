@@ -1,10 +1,10 @@
-using System.Buffers;
 using System.Net;
 using System.Security.Cryptography;
+using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
 using Evariops.Http.Tls;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
 
@@ -34,7 +34,6 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     // Who answers, and whether there is more to do since
     private int _isBusy, _isWanted;
     private int _sendsHere; // calls, by the thread that receives since it began to answer
-    private (IMemoryOwner<byte> Room, int Length, UdpPeer To, Mark Mark)? _apart; // a datagram that goes elsewhere than those before it, or says something else to routers
     private long _ringsAt = long.MaxValue;
     private volatile bool _hasRung;
     private bool _hasFailed, _hasTold;
@@ -143,7 +142,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         if (!TryBegin())
             return;
         _sendsHere = 0;
-        _ = AnswerAsync(isReceiving: true);
+        AnswerNow(isReceiving: true);
     }
 
     private bool TryBegin()
@@ -152,7 +151,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         return Interlocked.Exchange(ref _isBusy, 1) == 0;
     }
 
-    void IThreadPoolWorkItem.Execute() => _ = AnswerAsync(isReceiving: false);
+    void IThreadPoolWorkItem.Execute() => AnswerNow(isReceiving: false);
 
     private void Ring()
     {
@@ -160,7 +159,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         Schedule();
     }
 
-    private async Task AnswerAsync(bool isReceiving)
+    private void AnswerNow(bool isReceiving)
     {
         while (true)
         {
@@ -169,7 +168,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             {
                 if (!_isOpen)
                     TakeWaiting();
-                if (!await TrySendAsync(isReceiving).ConfigureAwait(false))
+                if (!TrySend(isReceiving))
                 {
                     ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false); // which goes on in the place of this
                     return;
@@ -194,58 +193,39 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         }
     }
 
+    /// <summary>Where the datagrams of a connection are written before they leave. Each thread that sends has one, for no longer than that.</summary>
+    private static readonly Spare<byte[]> s_rooms = new(static () => GC.AllocateUninitializedArray<byte>(Most), most: 2);
+
     /// <summary>Sends all that there is. False: there is more, and the thread that receives has others to look after.</summary>
-    private async ValueTask<bool> TrySendAsync(bool isReceiving)
+    private bool TrySend(bool isReceiving)
     {
-        while (true)
+        byte[] room = s_rooms.Take();
+        bool isAll;
+        do
         {
-            IMemoryOwner<byte> room = port.Rent();
-            int length;
-            UdpPeer to;
-            Mark mark;
-            bool isAll;
-            try
-            {
-                isAll = Write(room.Memory.Span, out length, out to, out mark);
-            }
-            catch
-            {
-                room.Dispose();
-                throw;
-            }
-
-            if (length > 0)
-                await port.SendAsync(room, length, to, mark).ConfigureAwait(false);
-            else
-                room.Dispose();
-            if (_apart is { } one)
-            {
-                _apart = null;
-                await port.SendAsync(one.Room, one.Length, one.To, one.Mark).ConfigureAwait(false);
-            }
-
-            if (isAll)
-                return true;
-            if (isReceiving && (++_sendsHere >= MostSendsHere || length == Most))
-                return false;
+            isAll = SendNext(room, out int length);
+            if (isReceiving && !isAll && (++_sendsHere >= MostSendsHere || length == Most))
+                break;
         }
+        while (!isAll);
+
+        s_rooms.Give(room);
+        return isAll;
     }
 
-    /// <summary>Writes the next datagrams, as many as may leave together, for they go to the same place and say the same. Gives whether there is nothing behind them.</summary>
-    private bool Write(Span<byte> datagrams, out int length, out UdpPeer to, out Mark mark)
+    /// <summary>Sends the next datagrams, as many as may leave together, for they go to the same place and say the same. Gives whether there is nothing behind them.</summary>
+    private bool SendNext(Span<byte> room, out int length)
     {
         length = 0;
-        (to, mark) = (_client, Mark.None);
+        (UdpPeer to, Mark mark) = (_client, Mark.None);
         int last;
         do
         {
-            Span<byte> datagram = datagrams.Slice(length, QuicLink.LeastDatagram);
-            last = _link.Write(datagram, QuicEndpoint.Now, out IPath? there, out Mark says);
+            last = _link.Write(room.Slice(length, QuicLink.LeastDatagram), QuicEndpoint.Now, out IPath? there, out Mark says);
             if (length > 0 && last > 0 && (there != to || says != mark))
             {
-                IMemoryOwner<byte> room = port.Rent();
-                datagram[..last].CopyTo(room.Memory.Span);
-                _apart = (room, last, (UdpPeer)there!, says);
+                port.Send(room[..length], to, mark);
+                port.Send(room.Slice(length, last), (UdpPeer)there!, says); // it goes elsewhere than those before it, or says something else to routers
                 return false;
             }
 
@@ -254,6 +234,8 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             length += last;
         }
         while (last == QuicLink.LeastDatagram && length < Most);
+        if (length > 0)
+            port.Send(room[..length], to, mark);
         return last == 0;
     }
 

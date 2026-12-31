@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Tests;
 

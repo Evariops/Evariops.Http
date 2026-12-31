@@ -1,7 +1,6 @@
-using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
 
@@ -20,18 +19,14 @@ internal abstract class UdpPort
     /// <summary>Whether it tells what routers say of what comes, and says to them what it is told to.</summary>
     public virtual bool CanMark => false;
 
-    /// <summary>Room for <see cref="MostTogether"/> datagrams.</summary>
-    public abstract IMemoryOwner<byte> Rent();
-
     /// <summary>
     /// Sends datagrams that lie one behind the other, all of <see cref="QuicLink.LeastDatagram"/> bytes but the last, which may have less. One that does not leave is lost, as
     /// it may be on its way.
     /// </summary>
-    /// <param name="room">Where they are, of <see cref="Rent"/>. It is not the caller's any more.</param>
-    /// <param name="length">All their bytes.</param>
+    /// <param name="datagrams">Their bytes, at most <see cref="MostTogether"/> datagrams. They are the caller's again as soon as this returns.</param>
     /// <param name="to">Whom they are for.</param>
     /// <param name="mark">What each says to routers, if this can (<see cref="CanMark"/>).</param>
-    public abstract ValueTask SendAsync(IMemoryOwner<byte> room, int length, UdpPeer to, Mark mark = Mark.None);
+    public abstract void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None);
 }
 
 /// <inheritdoc/>

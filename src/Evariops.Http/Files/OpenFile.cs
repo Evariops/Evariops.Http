@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 using Microsoft.Win32.SafeHandles;
 
 namespace Evariops.Http.Files;

@@ -6,7 +6,7 @@ using System.Text;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Tls;
-using Evariops.IO.Rings.Transport;
+using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http;
 
@@ -378,6 +378,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             MaxReadBufferSize = SocketListener.MostUnread,
             MaxUnsentSize = SocketListener.MostUnsent,
             ResumeOnThreadPool = _options.HandlersMayBlock,
+            CloseTimeout = null, // its connections are looked at as they end too (ServerConnection.Tick)
             Failed = Tell,
         });
 
