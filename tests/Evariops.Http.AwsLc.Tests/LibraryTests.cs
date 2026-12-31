@@ -20,7 +20,9 @@ public sealed class LibraryTests
     {
         _ = UnderTest.AwsLc;
         Assert.SkipUnless(RuntimeFeature.IsDynamicCodeSupported, "A native program does not know what it calls by its name.");
-        string[] names = [.. typeof(Native).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Select(static m => m.GetCustomAttribute<DllImportAttribute>()?.EntryPoint).OfType<string>().Distinct()];
+        const BindingFlags All = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        IEnumerable<MethodInfo> methods = [.. typeof(Native).GetMethods(All), .. typeof(Native).GetNestedType("Unclean", BindingFlags.NonPublic)!.GetMethods(All)];
+        string[] names = [.. methods.Select(static m => m.GetCustomAttribute<DllImportAttribute>()?.EntryPoint).OfType<string>().Distinct()];
         Assert.InRange(names.Length, 35, 60);
         nint library = NativeLibrary.Load(Native.Library, typeof(Native).Assembly, null);
         Assert.All(names, name => Assert.True(NativeLibrary.TryGetExport(library, name, out _), name));
