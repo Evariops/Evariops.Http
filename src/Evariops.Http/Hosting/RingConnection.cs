@@ -1,12 +1,13 @@
 using System.IO.Pipelines;
 using System.Net;
 using System.Runtime.CompilerServices;
+using Evariops.Http.Buffers;
 using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Hosting;
 
 /// <summary>A connection on io_uring: its requests are served by the ring that received them, which sends their responses, or by the thread pool when handlers may block.</summary>
-internal sealed class RingConnection(IRingConnection connection, bool handlersMayBlock, CancellationToken stopping) : ByteConnection(connection.Input, stopping)
+internal sealed class RingConnection(IRingConnection connection, bool handlersMayBlock, CancellationToken stopping) : ByteConnection(connection.Input, stopping), ITakesPieces
 {
     protected override IDuplexPipe Transport => connection;
 
@@ -23,6 +24,14 @@ internal sealed class RingConnection(IRingConnection connection, bool handlersMa
     internal override IRingConnection? ServingRing => handlersMayBlock ? null : connection;
 
     internal override IRingConnection? OnRing => connection;
+
+    internal override ITakesPieces? PiecesTo(PipeWriter output) => ReferenceEquals(output, connection.Output) ? this : base.PiecesTo(output);
+
+    int ITakesPieces.Worth => 128 * 1024; // the ring's own: below, it copies them
+
+    int ITakesPieces.AtOnce => int.MaxValue;
+
+    ValueTask<FlushResult> ITakesPieces.SendAsync(ReadOnlySpan<ReadOnlyMemory<byte>> pieces) => connection.WriteLentAsync(pieces);
 
     public override async Task EndAsync()
     {

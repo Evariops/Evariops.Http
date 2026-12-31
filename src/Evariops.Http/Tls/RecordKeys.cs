@@ -73,11 +73,17 @@ internal sealed class RecordKeys : IDisposable
     /// <summary>Makes a record of <paramref name="text"/>, in as many bytes as it has and <see cref="Overhead"/>.</summary>
     public void Seal(byte type, ReadOnlySpan<byte> text, Span<byte> record)
     {
-        Span<byte> nonce = stackalloc byte[Nonce], header = record[..Header], inner = record.Slice(Header, text.Length + 1);
+        text.CopyTo(record[Header..]);
+        Seal(type, record);
+    }
+
+    /// <summary>The same for a text that is there already, behind <see cref="Header"/> bytes, with room behind it for the rest.</summary>
+    public void Seal(byte type, Span<byte> record)
+    {
+        Span<byte> nonce = stackalloc byte[Nonce], header = record[..Header], inner = record[Header..^Tag];
         header[0] = RecordType.Application; // whatever it holds
         BinaryPrimitives.WriteUInt16BigEndian(header[1..], 0x0303);
         BinaryPrimitives.WriteUInt16BigEndian(header[3..], (ushort)(inner.Length + Tag));
-        text.CopyTo(inner);
         inner[^1] = type;
         WriteNonce(nonce);
         _cipher.Seal(nonce, inner, inner, record.Slice(Header + inner.Length, Tag), header);

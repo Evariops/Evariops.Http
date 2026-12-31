@@ -462,17 +462,56 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         {
             for (int length; !text.IsEmpty && !_isBroken && !_isOver; text = text[length..])
             {
-                if (_owesUpdate || _ours!.Count >= _mostRecords)
-                {
-                    _owesUpdate = false;
-                    Send(RecordType.Handshake, [HandshakeType.KeyUpdate, 0, 0, 1, 0]);
-                    _ours!.Update();
-                }
-
+                KeepKey();
                 length = Math.Min(text.Length, MostSent);
                 Send(RecordType.Application, text[..length]);
             }
         }
+    }
+
+    /// <summary>The same for a text that lies in pieces: a record takes as many of them as it has room for.</summary>
+    private void Encrypt(ReadOnlySpan<ReadOnlyMemory<byte>> pieces)
+    {
+        long left = 0;
+        foreach (ReadOnlyMemory<byte> one in pieces)
+            left += one.Length;
+        ReadOnlySpan<byte> piece = default;
+        lock (_hold)
+        {
+            for (int next = 0; left > 0 && !_isBroken && !_isOver;)
+            {
+                KeepKey();
+                int length = (int)Math.Min(left, MostSent);
+                Span<byte> record = _transport.Output.GetSpan(length + RecordKeys.Overhead)[..(length + RecordKeys.Overhead)];
+                for (Span<byte> room = record.Slice(RecordKeys.Header, length); !room.IsEmpty;)
+                {
+                    if (piece.IsEmpty)
+                    {
+                        piece = pieces[next++].Span;
+                        continue;
+                    }
+
+                    int count = Math.Min(piece.Length, room.Length);
+                    piece[..count].CopyTo(room);
+                    piece = piece[count..];
+                    room = room[count..];
+                }
+
+                _ours!.Seal(RecordType.Application, record);
+                _transport.Output.Advance(record.Length);
+                left -= length;
+            }
+        }
+    }
+
+    /// <summary>Goes on with the next key, if the client has asked for it or this one is worn.</summary>
+    private void KeepKey()
+    {
+        if (!_owesUpdate && _ours!.Count < _mostRecords)
+            return;
+        _owesUpdate = false;
+        Send(RecordType.Handshake, [HandshakeType.KeyUpdate, 0, 0, 1, 0]);
+        _ours!.Update();
     }
 
     // ---- What reads -------------------------------------------------------------------------------------------
@@ -557,7 +596,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 
     // ---- What writes --------------------------------------------------------------------------------------------
 
-    private sealed class Writer(TlsPipe pipe) : PipeWriter, IWritesWhole
+    private sealed class Writer(TlsPipe pipe) : PipeWriter, IWritesWhole, ITakesPieces
     {
         private readonly PooledBuffer _text = new();
 
@@ -583,6 +622,20 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
             }
 
             pipe.Encrypt(bytes);
+        }
+
+        int ITakesPieces.Worth => 0;
+
+        int ITakesPieces.AtOnce => MostSent;
+
+        /// <summary>They are read before this returns: what leaves is made of them.</summary>
+        ValueTask<FlushResult> ITakesPieces.SendAsync(ReadOnlySpan<ReadOnlyMemory<byte>> pieces)
+        {
+            if (_text.Length > 0)
+                pipe.Encrypt(_text.Written);
+            _text.Release();
+            pipe.Encrypt(pieces);
+            return FlushAsync();
         }
 
         public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)

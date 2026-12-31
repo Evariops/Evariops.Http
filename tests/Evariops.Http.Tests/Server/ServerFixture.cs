@@ -54,6 +54,11 @@ public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = fals
                 exchange.Response.Send("application/octet-stream"u8, Large);
                 return default;
             })
+            .Map(Verb.Get, "/static", static exchange =>
+            {
+                exchange.Response.SendStatic("application/octet-stream"u8, Large);
+                return default;
+            })
             .Map(Verb.Get, "/compressed", static exchange =>
             {
                 exchange.Response.SendCompressed("text/html"u8, Page);

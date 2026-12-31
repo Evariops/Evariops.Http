@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Net;
+using Evariops.Http.Buffers;
 using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Hosting;
@@ -86,6 +87,9 @@ public abstract class ConnectionWatch
 
     /// <summary>The connection, when it is on a ring, whoever serves its requests: it sends memory from where it is, and receives where it is told to. Null when it is not.</summary>
     internal virtual IRingConnection? OnRing => null;
+
+    /// <summary>What sends from where they are the bytes that go to <paramref name="output"/>, or null: they are to be written there.</summary>
+    internal virtual ITakesPieces? PiecesTo(PipeWriter output) => output as ITakesPieces;
 
     /// <summary>When its client is one of these: it says whom each request is of.</summary>
     internal TrustedProxies? Proxies { get; set; }

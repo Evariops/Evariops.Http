@@ -1,5 +1,7 @@
 using System.Text;
 using Evariops.Http.Buffers;
+using Evariops.Http.Tests;
+using Evariops.Http.Tests.Http2;
 
 namespace Evariops.Http.Resilience;
 
@@ -113,6 +115,27 @@ public sealed class HeldShares : IDisposable
         _ = connection.SendWholeAsync(new byte[500_000]); // and so is this: nobody reads it
         await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.StartsWith("HTTP/1.1 503 ", Encoding.Latin1.GetString(connection.TakeAnswer()));
+    }
+
+    /// <summary>
+    /// A response that its client gives up while some of it leaves has its memory until that has left, and counts as long: a client that asks and gives up again and again would have the server hold more than it counts.
+    /// </summary>
+    [Fact]
+    public async Task A_response_that_is_given_up_counts_until_it_has_left()
+    {
+        const int Large = 1_000_000;
+        var taker = new SlowTaker();
+        var connection = new EngineConnection(new Router().MapGet("/", static x => x.Response.Send("text/plain"u8, new byte[Large])), isHttp2: true, output: taker);
+        await connection.SendAsync(FrameClient.Preface);
+        taker.TakeAll();
+        await connection.SendAsync(FrameClient.Get(1, "/"));
+        Assert.InRange(Counted, Large, 2 * Large);
+        await connection.SendAsync(FrameClient.Frame(FrameClient.RstStream, 0, 1, [0, 0, 0, 8]));
+        Assert.InRange(Counted, Large, 2 * Large);
+        taker.TakeAll();
+        Assert.Equal(0, Counted);
+        await connection.LeaveAsync();
+        await connection.Served;
     }
 
     /// <summary>A large JSON takes ten times its length while it is read, or is not read: a few of them would take all the memory. A small one asks nobody.</summary>

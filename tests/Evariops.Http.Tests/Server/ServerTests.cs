@@ -125,6 +125,31 @@ public abstract class ServerTests
         Assert.Equal("hello", await response.Content.ReadAsStringAsync(Cancelled));
     }
 
+    /// <summary>What is copied and what stays where it is leave together, whole or given up on the way, and each client has its own.</summary>
+    [Theory]
+    [InlineData(Endpoint.Http1)]
+    [InlineData(Endpoint.Http2)]
+    [InlineData(Endpoint.Http1OverTls)]
+    [InlineData(Endpoint.Http2OverTls)]
+    [InlineData(Endpoint.Http1OverStrictTls)]
+    [InlineData(Endpoint.Http2OverStrictTls)]
+    public async Task Every_version_gives_many_bodies_at_once(Endpoint endpoint)
+    {
+        (string scheme, int port, Version version, SocketsHttpHandler handler) = To(endpoint);
+        using var client = new HttpClient(handler);
+        await Task.WhenAll(Enumerable.Range(0, 24).Select(async i =>
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{scheme}://127.0.0.1:{port}{(i % 3 == 0 ? "/large" : i % 3 == 1 ? "/static" : "/hello")}") { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
+            using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, Cancelled);
+            if (i % 3 == 2)
+                return;
+            await using Stream body = await response.Content.ReadAsStreamAsync(Cancelled);
+            byte[] got = new byte[i < 12 ? ServerFixture.Large.Length : 100_000 + i]; // half of them have enough before the end
+            await body.ReadExactlyAsync(got, Cancelled);
+            Assert.True(ServerFixture.Large.AsSpan(0, got.Length).SequenceEqual(got));
+        }));
+    }
+
     /// <summary>Many frames of HTTP/2, and records of TLS.</summary>
     [Theory]
     [InlineData(Endpoint.Http1)]

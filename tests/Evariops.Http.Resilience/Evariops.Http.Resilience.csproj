@@ -5,7 +5,7 @@
     <ProjectReference Include="../../src/Evariops.Http.AwsLc/Evariops.Http.AwsLc.csproj" />
     <Using Include="Evariops.Http.Tests" />
     <!-- Connections in memory, the frames of HTTP/2, and the streams of HTTP/3 -->
-    <Compile Include="../Evariops.Http.Tests/WireInMemory.cs;../Evariops.Http.Tests/EngineConnection.cs;../Evariops.Http.Tests/Http2/FrameClient.cs;../Evariops.Http.Tests/Http3/QuicInMemory.cs;../Evariops.Http.Tests/Tls/TestIdentity.cs;../Evariops.Http.Tests/Here.cs;../Evariops.Http.Tests/Tls/OpenSsl.cs;../Evariops.Http.Tests/Tls/OpenSslClient.cs;../Evariops.Http.Tests/Tls/OpenSslStream.cs;../Evariops.Http.Tests/Tls/UnderTest.cs;../Evariops.Http.Tests/Logbook.cs" Link="Shared/%(Filename)%(Extension)" />
+    <Compile Include="../Evariops.Http.Tests/WireInMemory.cs;../Evariops.Http.Tests/EngineConnection.cs;../Evariops.Http.Tests/Http2/FrameClient.cs;../Evariops.Http.Tests/Http2/SlowTaker.cs;../Evariops.Http.Tests/Http3/QuicInMemory.cs;../Evariops.Http.Tests/Tls/TestIdentity.cs;../Evariops.Http.Tests/Here.cs;../Evariops.Http.Tests/Tls/OpenSsl.cs;../Evariops.Http.Tests/Tls/OpenSslClient.cs;../Evariops.Http.Tests/Tls/OpenSslStream.cs;../Evariops.Http.Tests/Tls/UnderTest.cs;../Evariops.Http.Tests/Logbook.cs" Link="Shared/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

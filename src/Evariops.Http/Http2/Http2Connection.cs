@@ -21,7 +21,7 @@ internal sealed class Http2Connection
     private const int StreamWindow = 768 * 1024, ConnectionWindow = 1024 * 1024;
     private const int MostBlock = 64 * 1024;            // of the headers of a request, in all its frames, unless they may be larger than half of that
     private const int MostUnsent = 256 * 1024;          // of a client that does not read: nothing more is taken from it
-    private const int PerTurn = 64 * 1024;              // of the bodies that wait, between two flushes
+    private const int LeastTurn = 64 * 1024;            // of the bodies that wait, between two flushes
     private const int MostHeld = 1024 * 1024;           // of responses that the client does not take: its next requests wait until it does
     private const int MostNoise = 10_000, NoiseOfReset = 10; // what a client makes this work for without asking for anything...
     private const int NoiseOfLargeHead = 100;                // ... which a head is that is too large, and has to be read all the same
@@ -61,7 +61,9 @@ internal sealed class Http2Connection
     private HeldShare _share;                             // of both, and of what the transport does not take
     private readonly HpackDecoder _decoder = new();
     private readonly HpackEncoder _encoder = new();
-    private readonly PooledBuffer _out = new();
+    private Outbox _out = new(), _sent = new();           // what is written, and what leaves meanwhile
+    private readonly ITakesPieces? _taker;                // of the bodies, from where they are
+    private readonly int _perTurn, _mostData;             // of the bodies that wait, between two flushes, and in a frame
     private readonly Stack<Http2Stream> _spare = new();
 
     private readonly Lock _hold = new();
@@ -90,6 +92,9 @@ internal sealed class Http2Connection
         _output = output;
         _router = router;
         _watch = watch;
+        _taker = watch.PiecesTo(output);
+        _perTurn = Math.Max(LeastTurn, _taker?.Worth ?? 0);
+        _mostData = Math.Min(MostFrame, (_taker?.AtOnce ?? int.MaxValue) - FrameHeader);
         watch.WaitsFor = WaitsFor;
     }
 
@@ -282,7 +287,7 @@ internal sealed class Http2Connection
         while (_parked.TryDequeue(out Http2Stream? stream))
             Recycle(stream);
         _block?.Release();
-        _out.Release();
+        _out.GiveUp(_isFlushing ? _sent : null);
         _share.TryHold(0);
         _isShareOver = true; // handlers that go on hold nothing more
         _holder = 0;
@@ -702,7 +707,7 @@ internal sealed class Http2Connection
 
         if (served.IsCompletedSuccessfully && Complete(stream, error))
         {
-            if (_out.Length >= PerTurn)
+            if (_out.Length >= _perTurn)
                 Flush();
             return;
         }
@@ -1020,26 +1025,46 @@ internal sealed class Http2Connection
         WriteFrame(Continuation, EndHeaders, id, block);
     }
 
+    /// <summary>A piece of a body, that is copied.</summary>
     public void WriteData(Http2Stream stream, ReadOnlySpan<byte> data, bool isLast)
     {
         WriteFrame(Data, isLast ? EndStream : 0, stream.Id, data);
-        _moved += data.Length;
-        _sendWindow -= data.Length;
-        stream.SendWindow -= data.Length;
+        Moved(stream, data.Length);
     }
 
-    /// <summary>The last of a body, and what goes behind it.</summary>
-    public void WriteEnd(Http2Stream stream, ReadOnlySpan<byte> data)
+    /// <summary>A piece of a body, that stays where it is until it has left. A small one is copied: gives whether it was not.</summary>
+    public bool ShowData(Http2Stream stream, ReadOnlyMemory<byte> data, bool isHeld, bool isLast)
+    {
+        if (data.Length < Outbox.WorthShowing)
+        {
+            WriteData(stream, data.Span, isLast);
+            return false;
+        }
+
+        WriteHeader(_out.GetSpan(FrameHeader), data.Length, Data, isLast ? EndStream : 0, stream.Id);
+        _out.Advance(FrameHeader);
+        _out.Show(data, isHeld);
+        Moved(stream, data.Length);
+        return true;
+    }
+
+    private void Moved(Http2Stream stream, int length)
+    {
+        _moved += length;
+        _sendWindow -= length;
+        stream.SendWindow -= length;
+    }
+
+    /// <summary>What goes behind a body, or its end alone.</summary>
+    public void WriteEnd(Http2Stream stream)
     {
         ReadOnlySpan<byte> trailers = stream.Trailers;
         if (trailers.IsEmpty)
         {
-            WriteData(stream, data, isLast: true);
+            WriteData(stream, default, isLast: true);
             return;
         }
 
-        if (!data.IsEmpty)
-            WriteData(stream, data, isLast: false);
         if (trailers.Length > MostFrame)
             WriteLongHeaders(stream.Id, trailers, isLast: true);
         else
@@ -1067,8 +1092,15 @@ internal sealed class Http2Connection
             Fill();
             if (_parked.Count > 0 && _held <= MostHeld)
                 ServeParked();
-            if (_out.Length == 0 || _isFlushing)
+            if (_isFlushing)
                 return;
+            if (_out.Length == 0)
+            {
+                if (_out.IsHolding)
+                    HoldsNoMore(_out.HasLeft()); // of streams that are over: what was shown of them left before
+                return;
+            }
+
             Flush();
         }
     }
@@ -1076,19 +1108,14 @@ internal sealed class Http2Connection
     /// <summary>A frame of each stream that has something to send, one after the other.</summary>
     private void Fill()
     {
-        while (_sending.Count > 0 && _sendWindow > 0 && _out.Length < PerTurn)
+        while (_sending.Count > 0 && _sendWindow > 0 && _out.Length < _perTurn)
         {
             Http2Stream stream = _sending.Dequeue();
             stream.IsQueued = false;
-            int most = (int)Math.Min(Math.Min(_clientFrame, _sendWindow), stream.SendWindow);
+            int most = (int)Math.Min(Math.Min(Math.Min(_clientFrame, _mostData), _sendWindow), stream.SendWindow);
             if (stream.IsAborted || most <= 0)
                 continue; // a larger window puts it back
-            ReadOnlySpan<byte> next = stream.Next(most, out bool isLast);
-            if (isLast)
-                WriteEnd(stream, next);
-            else
-                WriteData(stream, next, isLast: false);
-            stream.Sent(next.Length);
+            bool isLast = stream.SendNext(most);
             if (isLast)
             {
                 if (IsDone(stream))
@@ -1105,27 +1132,26 @@ internal sealed class Http2Connection
     {
         if (_isFlushing || _out.Length == 0 || _isClosed)
             return;
-        if (_output is IWritesWhole whole)
-            whole.WriteWhole(_out.Written);
-        else
-            _output.Write(_out.Written);
-        int length = _out.Length;
-        _out.Release();
-        ValueTask<FlushResult> flushing = _output.FlushAsync();
+        (_out, _sent) = (_sent, _out);
+        ValueTask<FlushResult> flushing = _sent.SendAsync(_output, _taker);
         if (!flushing.IsCompletedSuccessfully)
         {
             _isFlushing = true;
             _flushes++;
-            _leaving = length + HeldShare.OfKernel;
+            _leaving = _sent.Held + HeldShare.OfKernel;
             if (!Counts(0))
                 _watch.Cut(CutReasons.NoMemory);
             _ = Follow(flushing);
         }
-        else if (flushing.Result.IsCompleted)
+        else
         {
-            _isOver = true; // the client is gone
+            _isOver |= flushing.Result.IsCompleted; // the client is gone
+            HoldsNoMore(_sent.HasLeft());
         }
     }
+
+    /// <summary>For a stream: what has it to do with its memory, once that has left.</summary>
+    public Outbox Leaving => _out;
 
     private async Task Follow(ValueTask<FlushResult> flushing)
     {
@@ -1146,6 +1172,7 @@ internal sealed class Http2Connection
 
         bool taken = Enter();
         _isFlushing = false;
+        HoldsNoMore(_sent.HasLeft());
         _leaving = 0;
         Counts(0);
         _isOver |= isGone;

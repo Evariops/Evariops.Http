@@ -33,7 +33,6 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         // The response
         public bool HasStarted, HasEnded;
         public long ToWrite;
-        public ReadOnlyMemory<byte> Lent; // written and not sent yet, from memory that stays as it is. Before the rest
     }
 
     private Turn _turn;
@@ -41,7 +40,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     // Memory that serves again, and is empty between two requests
     private PooledBuffer _receiving = new(), _reading = new();
     private PooledBuffer? _fields, _trailers;
-    private readonly PooledBuffer _rest = new(); // written, and not sent yet
+    private readonly Unsent _rest = new();
     private readonly Signal _readable = new(), _writable = new();
 
     public int Id => _turn.Id;
@@ -115,7 +114,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         _turn.Before = _turn.BodyReceived;
     }
 
-    public long Waiting => _turn.Lent.Length + _rest.Length;
+    public long Waiting => _rest.Length;
 
     public void Begin(int id, long sendWindow, int receiveWindow, bool isEnded)
     {
@@ -136,7 +135,6 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         GiveUpRest();
         _fields?.Release();
         _trailers?.Release();
-        _turn.Lent = default;
     }
 
     // ---- The body of the request ----------------------------------------------------------------------------
@@ -271,7 +269,6 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     {
         _turn.IsAborted = true;
         TellLeft();
-        _turn.Lent = default;
         GiveUpRest();
         _readable.Set(Aborted());
         _writable.Set(Aborted());
@@ -360,11 +357,11 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
             _turn.HasEnded = true;
             if (connection.MayWriteWhole(this, body.Length))
             {
-                connection.WriteData(this, body.Span, isLast: true);
+                connection.ShowData(this, body, isHeld: false, isLast: true);
                 return;
             }
 
-            _turn.Lent = body;
+            _rest.Show(body);
             connection.Queue(this);
         }
         finally
@@ -412,7 +409,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
             _rest.Write(piece);
             connection.Queue(this);
-            return _rest.Length < MostWaiting ? default : Wait(_writable);
+            return _rest.Held < MostWaiting ? default : Wait(_writable);
         }
         finally
         {
@@ -439,43 +436,31 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         {
             _turn.HasEnded = true;
             if (Waiting == 0)
-                connection.WriteEnd(this, default);
+                connection.WriteEnd(this);
         }
     }
 
     /// <summary>What waits in <see cref="_rest"/> is counted by the connection, with that of all its streams.</summary>
-    private void GiveUpRest()
-    {
-        connection.HoldsNoMore(_rest.Length);
-        _rest.Release();
-    }
+    private void GiveUpRest() => connection.HoldsNoMore(_rest.GiveUp(connection.Leaving));
 
-    /// <summary>What is to leave next, <paramref name="most"/> bytes of it at most.</summary>
-    public ReadOnlySpan<byte> Next(int most, out bool isLast)
+    /// <summary>Has the next of what waits leave, <paramref name="most"/> bytes at most. Gives whether that is the end of the response. There is something.</summary>
+    public bool SendNext(int most)
     {
-        ReadOnlySpan<byte> next = _turn.Lent.IsEmpty ? _rest.Written : _turn.Lent.Span;
-        next = next[..Math.Min(most, next.Length)];
-        isLast = _turn.HasEnded && next.Length == Waiting;
-        return next;
-    }
-
-    public void Sent(int count)
-    {
-        if (_turn.Lent.IsEmpty)
-        {
-            _rest.Consume(count);
-            connection.HoldsNoMore(count);
-        }
-        else
-        {
-            _turn.Lent = _turn.Lent[count..];
-        }
+        ReadOnlyMemory<byte> next = _rest.Next(most, out bool isHeld);
+        bool isLast = _turn.HasEnded && next.Length == Waiting, isEnd = isLast && Trailers.IsEmpty;
+        bool isShown = connection.ShowData(this, next, isHeld, isEnd);
+        _rest.Sent(next.Length, isShown, connection.Leaving);
+        if (isHeld)
+            connection.HoldsNoMore(next.Length);
+        if (isLast && !isEnd)
+            connection.WriteEnd(this);
+        return isLast;
     }
 
     /// <summary>The writer that waited for room goes on.</summary>
     public void TellRoom()
     {
-        if (_writable.IsAwaited && _rest.Length < MostWaiting / 2)
+        if (_writable.IsAwaited && _rest.Held < MostWaiting / 2)
             _writable.Set();
     }
 }
