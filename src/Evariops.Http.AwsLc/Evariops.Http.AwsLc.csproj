@@ -20,6 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Evariops.Http.AwsLc.Tests" />
     <InternalsVisibleTo Include="Evariops.Http.Tests" />
   </ItemGroup>
 

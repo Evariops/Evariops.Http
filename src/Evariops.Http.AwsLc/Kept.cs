@@ -83,25 +83,35 @@ internal sealed unsafe class AeadCipher : TlsCipher
 
 internal sealed unsafe class AesBlock : TlsBlock
 {
-    private const int ScheduleLength = 4 * 4 * (14 + 1) + 4; // struct aes_key_st
+    // struct aes_key_st, of aes.h: the keys of its rounds, and how many these are
+    private const int Rounds = 4 * 4 * (14 + 1);
+    internal const int ScheduleLength = Rounds + sizeof(uint);
 
-    private readonly byte[] _schedule = new byte[ScheduleLength];
+    private byte[]? _schedule = new byte[ScheduleLength]; // null once it is over
 
     public AesBlock(ReadOnlySpan<byte> key)
     {
+        if (key.Length is not (16 or 32))
+            throw new ArgumentOutOfRangeException(nameof(key));
         fixed (byte* k = key, s = _schedule)
             Errors.Check(Native.AES_set_encrypt_key(k, (uint)key.Length * 8, s) == 0); // this one says 0 when it is done
     }
 
     public override void Encrypt(ReadOnlySpan<byte> from, byte[] into)
     {
+        byte[] schedule = _schedule ?? throw new ObjectDisposedException(nameof(AesBlock));
         ArgumentOutOfRangeException.ThrowIfNotEqual(from.Length, Length);
         ArgumentOutOfRangeException.ThrowIfLessThan(into.Length, Length);
-        fixed (byte* f = from, i = into, s = _schedule)
+        fixed (byte* f = &MemoryMarshal.GetReference(from), i = &MemoryMarshal.GetArrayDataReference(into), s = &MemoryMarshal.GetArrayDataReference(schedule)) // none is empty: that was looked at
             Native.AES_encrypt(f, i, s);
     }
 
-    public override void Dispose() => CryptographicOperations.ZeroMemory(_schedule);
+    /// <summary>The number of rounds stays, for who might be at it still: the library counts down from it, and from 0 would go through all of the memory, and end the process.</summary>
+    public override void Dispose()
+    {
+        if (Interlocked.Exchange(ref _schedule, null) is { } schedule)
+            CryptographicOperations.ZeroMemory(schedule.AsSpan(0, Rounds));
+    }
 }
 
 internal sealed unsafe class DigestHash : TlsHash
@@ -182,6 +192,7 @@ internal sealed unsafe class KeySigner : TlsSigner
 
     public override int Sign(ReadOnlySpan<byte> content, Span<byte> into)
     {
+        ArgumentOutOfRangeException.ThrowIfZero(into.Length); // nowhere to write means to the library that its length alone is asked for, and it signs nothing
         nuint length = (nuint)into.Length;
         using DigestHandle context = Native.EVP_MD_CTX_new();
         fixed (byte* c = content, i = into)

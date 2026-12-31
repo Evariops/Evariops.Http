@@ -47,6 +47,14 @@
     <None Include="$(AwsLcDirectory)LICENSE" Pack="true" PackagePath="/AWS-LC-LICENSE" Visible="false" />
   </ItemGroup>
 
+  <!-- Which the code asks of the library that it finds -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>AwsLcVersion</_Parameter1>
+      <_Parameter2>$(AwsLcVersion)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
   <!-- Beside a program of this repository, that of its system -->
   <ItemGroup>
     <AwsLcHere Include="$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/$(AwsLcLibrary)" Condition="Exists('$(AwsLcDirectory)$(NETCoreSdkPortableRuntimeIdentifier)/$(AwsLcLibrary)')" />

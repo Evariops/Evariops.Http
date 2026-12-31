@@ -58,7 +58,9 @@ apk add git cmake ninja clang22 build-base linux-headers go perl              # 
 
 On Windows, it takes the same tools, NASM on x64, and Visual Studio 2026 with its C++ and its Clang. Run it in a developer prompt of the processor that it is for, x64 or arm64. No library was made there yet.
 
-Its tests are skipped where the library was not made. `EVARIOPS_CRYPTOGRAPHY=aws-lc` has all tests of the repository run by it.
+Its tests, `tests/Evariops.Http.AwsLc.Tests`, are skipped where the library was not made. `EVARIOPS_CRYPTOGRAPHY=aws-lc` has all tests of the repository run by it, and fail without it.
+
+A library of another version than that of `AwsLc.targets` is not taken: the sizes and the numbers that this calls it with are of that version.
 
 AWS-LC has [its own license](https://github.com/aws/aws-lc/blob/main/LICENSE), which comes with the package.
 

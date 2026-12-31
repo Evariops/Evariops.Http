@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -12,6 +13,9 @@ namespace Evariops.Http.Tls;
 /// <remarks>The system does not renew it, as it does its OpenSSL: a flaw of AWS-LC is mended by another version of this library.</remarks>
 public sealed unsafe class AwsLcCryptography : TlsCryptography
 {
+    /// <summary>The version that this was written for (AwsLc.targets), as the library says it. The sizes and the numbers of <see cref="Native"/> are its own: another might write past what it is given.</summary>
+    private static readonly string s_wanted = "AWS-LC " + typeof(Native).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(static a => a.Key == "AwsLcVersion").Value;
+
     private static readonly Lazy<string?> s_version = new(static () =>
     {
         // By its name alone, as the calls find it: beside the program, or where its package has it for this system
@@ -27,10 +31,10 @@ public sealed unsafe class AwsLcCryptography : TlsCryptography
     /// <summary>The one there is. A server that has it does not start where <see cref="IsSupported"/> is false.</summary>
     public static AwsLcCryptography Instance { get; } = new();
 
-    /// <summary>Whether AWS-LC is there for this system: Linux on x64 and on arm64, with glibc or with musl.</summary>
-    public static bool IsSupported => s_version.Value is not null;
+    /// <summary>Whether AWS-LC is there for this system, in the very version that this library was written for: Linux, with glibc or with musl, and Windows, on x64 and on arm64.</summary>
+    public static bool IsSupported => s_version.Value == s_wanted;
 
-    /// <summary>The version of AWS-LC, as it says it itself, or null when it is not there.</summary>
+    /// <summary>The version of AWS-LC that is there, as it says it itself, or null when there is none.</summary>
     public static string? Version => s_version.Value;
 
     /// <inheritdoc/>
@@ -39,7 +43,8 @@ public sealed unsafe class AwsLcCryptography : TlsCryptography
 
     internal override string Lacks => IsSupported
         ? "The strict profile has certificates of ML-DSA, which .NET reads with OpenSSL 3.5, or with an up-to-date Windows 11 or Server 2025."
-        : $"AWS-LC is not there for this system ({RuntimeInformation.RuntimeIdentifier}).";
+        : Version is null ? $"AWS-LC is not there for this system ({RuntimeInformation.RuntimeIdentifier})."
+        : $"The library that is there is {Version}, and this is for {s_wanted} alone.";
 
     internal override TlsCipher NewCipher(ReadOnlySpan<byte> key) => new AeadCipher(key);
 

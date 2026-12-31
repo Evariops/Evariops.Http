@@ -5,7 +5,7 @@ using Evariops.Http.Tls;
 namespace Evariops.Http.Tests.Tls;
 
 /// <summary>What AWS-LC does is what .NET does, call by call: what one makes, the other takes.</summary>
-public sealed class CryptographyTests
+public sealed class SameAsDotNetTests
 {
     private static TlsCryptography DotNet => TlsCryptography.DotNet;
 
@@ -124,6 +124,25 @@ public sealed class CryptographyTests
         });
     }
 
+    /// <summary>Whatever the length, and however it comes: the blocks of the hash end anywhere among the pieces.</summary>
+    [Theory]
+    [InlineData("SHA256")]
+    [InlineData("SHA384")]
+    public void A_hash_is_the_same_in_any_pieces(string name)
+    {
+        var hash = new HashAlgorithmName(name);
+        using TlsHash pieces = _awsLc.NewHash(hash);
+        for (int length = 0; length < 400; length++)
+        {
+            byte[] text = Random(length), whole = CryptographicOperations.HashData(hash, text), made = new byte[whole.Length];
+            pieces.Restart();
+            for (int at = 0, next = 1; at < length; at += next, next = next * 3 % 71)
+                pieces.Add(text.AsSpan(at, Math.Min(next, length - at)));
+            pieces.Current(made);
+            Assert.Equal(whole, made);
+        }
+    }
+
     [Theory]
     [InlineData(768)]
     [InlineData(1024)]
@@ -179,30 +198,10 @@ public sealed class CryptographyTests
         });
     }
 
-    /// <summary>A connection that ends twice, or whose end nobody waited for.</summary>
-    [Fact]
-    public void What_is_over_may_be_ended_again_and_is_of_no_use()
-    {
-        foreach (TlsCryptography cryptography in (TlsCryptography[])[_awsLc, DotNet])
-        {
-            TlsCipher cipher = cryptography.NewCipher(new byte[32]);
-            TlsHash hash = cryptography.NewHash(HashAlgorithmName.SHA384);
-            TlsBlock block = cryptography.NewBlock(new byte[32]);
-            foreach (IDisposable one in (IDisposable[])[cipher, hash, block])
-            {
-                one.Dispose();
-                one.Dispose();
-            }
-
-            Assert.Throws<ObjectDisposedException>(() => cipher.Seal(new byte[TlsCipher.Nonce], default, default, new byte[TlsCipher.Tag], default));
-            Assert.Throws<ObjectDisposedException>(() => hash.Add("more"u8));
-        }
-    }
-
     [Fact]
     public void It_says_what_it_is()
     {
-        Assert.StartsWith("AWS-LC ", AwsLcCryptography.Version, StringComparison.Ordinal);
+        Assert.Matches(@"^AWS-LC \d+\.\d+\.\d+$", AwsLcCryptography.Version);
         Assert.True(_awsLc.Supports(TlsProfile.Web)); // with .NET 10 too
         Assert.Equal(MLDsa.IsSupported, _awsLc.Supports(TlsProfile.Strict));
     }

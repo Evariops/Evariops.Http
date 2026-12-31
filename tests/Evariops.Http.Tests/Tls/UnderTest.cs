@@ -8,19 +8,22 @@ namespace Evariops.Http.Tests.Tls;
 /// </summary>
 internal static class UnderTest
 {
-    public static TlsCryptography Cryptography { get; } = Environment.GetEnvironmentVariable("EVARIOPS_CRYPTOGRAPHY") switch
+    private static readonly string? s_told = Environment.GetEnvironmentVariable("EVARIOPS_CRYPTOGRAPHY");
+
+    public static TlsCryptography Cryptography { get; } = s_told switch
     {
         null or "" or "dotnet" => TlsCryptography.DotNet,
         "aws-lc" => AwsLcCryptography.IsSupported ? AwsLcCryptography.Instance : throw new PlatformNotSupportedException("AWS-LC is not there: src/Evariops.Http.AwsLc/AwsLc.targets says how to make it."),
         string other => throw new NotSupportedException($"There is no cryptography named {other}."),
     };
 
-    /// <summary>AWS-LC, for a test that is of it, or that is skipped where it was not made.</summary>
+    /// <summary>AWS-LC, for a test that is of it, or that is skipped where it was not made. Who asks for it (<c>EVARIOPS_CRYPTOGRAPHY=aws-lc</c>) sees that fail.</summary>
     public static TlsCryptography AwsLc
     {
         get
         {
-            Assert.SkipUnless(AwsLcCryptography.IsSupported, "AWS-LC was not made here.");
+            Assert.SkipUnless(AwsLcCryptography.IsSupported || s_told == "aws-lc", AwsLcCryptography.Instance.Lacks);
+            Assert.True(AwsLcCryptography.IsSupported, AwsLcCryptography.Instance.Lacks);
             return AwsLcCryptography.Instance;
         }
     }

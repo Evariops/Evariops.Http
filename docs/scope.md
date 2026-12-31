@@ -10,7 +10,7 @@ server slower than it was is not taken.
 - **No dependency is the goal.** What is managed is .NET itself and libraries of Evariops already. What is native goes one after the other (see
   below), and a test holds the list: it may only shrink. That is of the server. What comes in a library beside it, that nobody has to take, is another matter: AWS-LC is one.
 - **Everything is .NET.** The tests, conformance suites, load tools and scripts of this repository are C#. None of them needs a container, another
-  language or another repository.
+  language or another repository. The vectors of Wycheproof are data, fetched the first time by the tests of AWS-LC, at the checksum that Go's database of checksums has for them.
 - **Only what an application or a host needs is public**, and each change to it is declared (`PublicAPI.Unshipped.txt`).
 - **What is hot allocates nothing per request**, and works on UTF-8 bytes.
 - **It is for the systems of today**: Linux with the latest kernel that has long-term support (6.18, in December 2026), and the latest Windows (11 24H2 and Server 2025, or later). An older one may do, and nothing is done for it.
@@ -302,7 +302,7 @@ io_uring and on .NET's sockets. What they found wrong is mended, and has a test 
 | TLS 1.3 | BoGo, that of BoringSSL, over TCP and over QUIC. It was given the algorithms of a profile in the place of its own | 1,321 tests are for a server of TLS 1.3, and four fifths of them want what this one has not: clients with a certificate, ECH, other algorithms, 0-RTT. Of the others, 175 of 249 with web and 195 of 277 with strict, that for CNSA 2.0 among them. Those left were looked at one by one: they want an older version, another algorithm, an extension that is not known here, another alert, or what BoringSSL wants and RFC 9846 does not |
 | | tlsfuzzer: the 32 scripts of its TLS 1.3 that apply to web, and 31 to strict | 2,161 cases with web and 1,768 with strict. The others want an algorithm or a version that is not here, or a message longer than there is room for, but for 34: 17 want a second hello to be compared with the first extension by extension, 11 want a session for a client that does not say how it would go on with one (4.7.1), 3 want a second `change_cipher_spec` to be refused, which is to be dropped (5), and 3 miss the alert that they want, which comes while they still send |
 | | TLS-Anvil, with web: its client does not speak strict | 114 of 121. Two want AES-128-GCM and P-256, two want a `KeyUpdate` to be answered at once and not before the next data (4.7.3), and in three its client fails, or sends an empty list of groups |
-| | Wycheproof: keys of ML-KEM-768, ML-KEM-1024 and X25519, right, wrong and odd | 1,375 of 1,375 |
+| | Wycheproof: AES-GCM, HKDF, HMAC, X25519 and ML-KEM, right, wrong and odd, by .NET and by AWS-LC | all 2,085. They are among the tests here (`Evariops.Http.AwsLc.Tests`) |
 | | testssl.sh, with both profiles | TLS 1.3 alone, one key exchange, and none of the known attacks |
 
 Two things are not covered. The suites for caches and proxies (cache-tests, Co-Advisor, VTest) have nothing to ask of an origin server. And the clients of QUIC that offer no post-quantum
@@ -316,6 +316,7 @@ exchange of keys are refused, as any that has none: those of Meta, Alibaba and L
 | `src/Evariops.Http.Quic` | HTTP/3 over UDP: QUIC |
 | `src/Evariops.Http.AwsLc` | the cryptography of AWS-LC, for a server that is told so |
 | `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. HTTP/3 is asked by the QUIC of OpenSSL |
+| `tests/Evariops.Http.AwsLc.Tests` | the binding of AWS-LC: known vectors, beside .NET; what is asked wrongly, and whether it stays in the memory that it is given and gives back what it takes |
 | `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000, 9001 and 9002, case by case and section by section, over connections in memory |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |
