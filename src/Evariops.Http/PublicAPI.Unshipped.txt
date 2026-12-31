@@ -2,6 +2,8 @@
 Evariops.Http.Exchange
 Evariops.Http.Exchange.Client.get -> System.Net.IPEndPoint?
 Evariops.Http.Exchange.ClientLeft.get -> System.Threading.CancellationToken
+Evariops.Http.Exchange.Html(System.ReadOnlySpan<byte> utf8) -> void
+Evariops.Http.Exchange.Html(string! html) -> void
 Evariops.Http.Exchange.IsHttps.get -> bool
 Evariops.Http.Exchange.Json<T>(System.Collections.Generic.IEnumerable<T>? values) -> void
 Evariops.Http.Exchange.Json<T>(System.ReadOnlySpan<T> values) -> void
@@ -13,6 +15,7 @@ Evariops.Http.Exchange.Respond(int status) -> void
 Evariops.Http.Exchange.RespondCompressed(System.ReadOnlySpan<byte> contentType, System.ReadOnlySpan<byte> body) -> void
 Evariops.Http.Exchange.RespondNumber(long value) -> void
 Evariops.Http.Exchange.Response.get -> Evariops.Http.HttpResponse!
+Evariops.Http.Exchange.SendFileAsync(string! path, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") -> System.Threading.Tasks.ValueTask
 Evariops.Http.Exchange.Text(System.ReadOnlySpan<byte> utf8) -> void
 Evariops.Http.Exchange.Text(string! text) -> void
 Evariops.Http.Files.FileCache
@@ -142,7 +145,7 @@ Evariops.Http.Reply.Detail.get -> string?
 Evariops.Http.Reply.Equals(Evariops.Http.Reply other) -> bool
 Evariops.Http.Reply.Location.get -> string?
 Evariops.Http.Reply.Reply() -> void
-Evariops.Http.Reply.Send(Evariops.Http.Exchange! exchange) -> void
+Evariops.Http.Reply.SendAsync(Evariops.Http.Exchange! exchange) -> System.Threading.Tasks.ValueTask
 Evariops.Http.Reply.Status.get -> int
 Evariops.Http.Reply<T>
 Evariops.Http.Reply<T>.Detail.get -> string?
@@ -150,7 +153,7 @@ Evariops.Http.Reply<T>.Equals(Evariops.Http.Reply<T> other) -> bool
 Evariops.Http.Reply<T>.Location.get -> string?
 Evariops.Http.Reply<T>.Reply() -> void
 Evariops.Http.Reply<T>.Status.get -> int
-Evariops.Http.Reply<T>.TryBegin(Evariops.Http.Exchange! exchange, out T value) -> bool
+Evariops.Http.Reply<T>.TryBegin(Evariops.Http.Exchange! exchange, out T value, out System.Threading.Tasks.ValueTask sent) -> bool
 Evariops.Http.Reply<T>.Value.get -> T?
 Evariops.Http.RequestException
 Evariops.Http.RequestException.RequestException(int status, string! reason) -> void
@@ -207,6 +210,8 @@ static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPi
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
 static Evariops.Http.Reply.Created(string! location) -> Evariops.Http.Reply
 static Evariops.Http.Reply.Created<T>(string! location, T value) -> Evariops.Http.Reply<T>
+static Evariops.Http.Reply.File(string! path, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") -> Evariops.Http.Reply
+static Evariops.Http.Reply.Html(string! html, int status = 200) -> Evariops.Http.Reply
 static Evariops.Http.Reply.NoContent() -> Evariops.Http.Reply
 static Evariops.Http.Reply.NotFound() -> Evariops.Http.Reply
 static Evariops.Http.Reply.Of(int status) -> Evariops.Http.Reply

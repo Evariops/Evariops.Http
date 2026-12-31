@@ -81,7 +81,6 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             if (!method.Parameters.Any(static p => IsOurs(p.Type, "Exchange")))
                 TellUnused();
             string? answer = Answer(method, $"serves({string.Join(", ", arguments)})", out bool isAsync);
-            isAsync |= _body.Length > 0;
             if (_problems.Any(static p => p.Rule.DefaultSeverity == DiagnosticSeverity.Error) || answer is null || model.GetInterceptableLocation(syntax, cancel) is not { } place)
                 return Done(null);
 
@@ -411,25 +410,27 @@ internal sealed record RouteCall(string? Code, EquatableArray<Problem> Problems)
             return type is { NullableAnnotation: NullableAnnotation.None };
         }
 
-        /// <summary>What sends the result of a call. Null when nothing can.</summary>
+        /// <summary>What sends the result of a call, within a method that waits or not: it waits if its handler does, or for a body. Null when nothing can.</summary>
         private string? Answer(IMethodSymbol method, string called, out bool isAsync)
         {
             ITypeSymbol type = method.ReturnType;
             isAsync = type.Name is "Task" or "ValueTask" && IsOf(type, type.Name, "System", "Threading", "Tasks");
             if (isAsync)
                 called = $"await {called}.ConfigureAwait(false)";
-            if (type.SpecialType == SpecialType.System_Void || (isAsync && type is INamedTypeSymbol { TypeArguments.Length: 0 }))
+            bool isTask = isAsync;
+            isAsync |= _body.Length > 0;
+            if (type.SpecialType == SpecialType.System_Void || (isTask && type is INamedTypeSymbol { TypeArguments.Length: 0 }))
                 return called + ";"; // the server does the rest
-            if (isAsync)
+            if (isTask)
                 type = ((INamedTypeSymbol)type).TypeArguments[0];
             string mayBeNull = MayBeNull(method, type) ? "true" : "false", begin = "";
             if (IsReply(type))
             {
-                if (isAsync)
+                if (isTask)
                     called = $"({called})";
                 if (ValueOf(type) is not { } its)
-                    return $"{called}.Send(exchange);";
-                begin = $"if ({called}.TryBegin(exchange, out var value)) ";
+                    return isAsync ? $"await {called}.SendAsync(exchange).ConfigureAwait(false);" : $"return {called}.SendAsync(exchange);";
+                begin = $"if (!{called}.TryBegin(exchange, out var value, out var sent)) {(isAsync ? "{ await sent.ConfigureAwait(false); return; }" : "return sent;")}\n                ";
                 called = "value";
                 type = its;
             }

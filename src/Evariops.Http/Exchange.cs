@@ -6,6 +6,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using Evariops.Formats.SimdJson;
 using Evariops.Http.Compression;
+using Evariops.Http.Files;
 using Evariops.Http.Json;
 using Evariops.Http.Protocol;
 using Evariops.Http.Routing;
@@ -379,17 +380,49 @@ public abstract class Exchange
 
     /// <summary>The whole response, a text.</summary>
     /// <param name="text">The text. One that is there in UTF-8 already goes faster.</param>
-    [SkipLocalsInit]
     public void Text(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+        Respond("text/plain; charset=utf-8"u8, text);
+    }
+
+    /// <summary>The whole response, a page of HTML.</summary>
+    /// <param name="utf8">The page, in UTF-8.</param>
+    /// <remarks>What a client has had a say in is to be encoded before it is put there, by <see cref="WebUtility.HtmlEncode(string)"/>: it could be a script, which the browsers of others would run.</remarks>
+    public void Html(ReadOnlySpan<byte> utf8) => Respond("text/html; charset=utf-8"u8, utf8);
+
+    /// <summary>The whole response, a page of HTML.</summary>
+    /// <param name="html">The page. One that is there in UTF-8 already goes faster.</param>
+    /// <inheritdoc cref="Html(ReadOnlySpan{byte})" path="/remarks"/>
+    public void Html(string html)
+    {
+        ArgumentNullException.ThrowIfNull(html);
+        Respond("text/html; charset=utf-8"u8, html);
+    }
+
+    [SkipLocalsInit]
+    private void Respond(ReadOnlySpan<byte> contentType, string text)
+    {
         const int OnStack = 512, MostPerChar = 3;
         byte[]? rented = null;
         Span<byte> into = text.Length <= OnStack / MostPerChar ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
-        Text(into[..Encoding.UTF8.GetBytes(text, into)]);
+        Respond(contentType, into[..Encoding.UTF8.GetBytes(text, into)]);
         if (rented is not null)
             ArrayPool<byte>.Shared.Return(rented);
     }
+
+    /// <summary>
+    /// The whole response, a file. A client that has this version of it already gets a 304 and no file, and one that has the beginning of it may ask for the rest, as with <see cref="Routes.MapFiles"/>: it goes as it is on
+    /// the disk, piece by piece, and nothing of it is kept in memory. When there is no such file, the client gets a 404.
+    /// </summary>
+    /// <param name="path">Its path. If a client has a say in it, look at it first: it could name any file that the server may read. <see cref="Routes.MapFiles"/> does, for those of a directory.</param>
+    /// <param name="contentType">What it is, <c>application/pdf</c>. By default, what the end of its name says.</param>
+    /// <param name="downloadName">The name by which a browser is to save it, rather than show it. It may have any letter.</param>
+    /// <param name="cacheControl">How long a client may go on with it, as <c>cache-control</c> says it. By default it asks each time whether the file has changed. With null nothing is said.</param>
+    /// <exception cref="ArgumentException">There is no path, or one of the others is no value of a field.</exception>
+    /// <exception cref="UnauthorizedAccessException">The server may not read it.</exception>
+    public ValueTask SendFileAsync(string path, string? contentType = null, string? downloadName = null, string? cacheControl = "no-cache") =>
+        StaticFiles.SendAsync(this, path, contentType, downloadName, cacheControl);
 
     /// <summary>The whole response, a value in JSON.</summary>
     /// <typeparam name="T">What it is: a type that is marked <see cref="SimdJsonSerializableAttribute"/>.</typeparam>

@@ -194,7 +194,7 @@ public sealed class RouteGeneratorTests
         CSharpCompilation app = Compile($"""app.MapGet("/", {handler});""");
         Assert.DoesNotContain(app.GetDiagnostics(Cancelled), static d => d.Severity >= DiagnosticSeverity.Warning);
         CSharpGeneratorDriver.Create([new RouteGenerator().AsSourceGenerator()], parseOptions: s_options).RunGeneratorsAndUpdateCompilation(app, out Compilation built, out _, Cancelled);
-        string sent = Assert.Single(built.SyntaxTrees.Last().ToString().Split('\n'), static l => l.Contains(" Sending.Text(exchange, ", StringComparison.Ordinal) && l.Contains("serves(", StringComparison.Ordinal));
+        string sent = Assert.Single(built.SyntaxTrees.Last().ToString().Split('\n'), static l => l.Contains("Sending.Text(exchange, ", StringComparison.Ordinal));
         Assert.EndsWith($", {(mayBeNull ? "true" : "false")});", sent.TrimEnd());
     }
 

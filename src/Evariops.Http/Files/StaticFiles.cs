@@ -29,16 +29,56 @@ public static class StaticFiles
     /// <exception cref="ArgumentException"><paramref name="cacheControl"/> is no value of a field.</exception>
     public static Handler Of(string directory, FileCache? cache = null, string? cacheControl = "no-cache")
     {
-        byte[] keeping = Encoding.UTF8.GetBytes(cacheControl ?? "");
-        if (!Grammar.IsWholeValue(keeping))
-            throw new ArgumentException("This is no value of a field.", nameof(cacheControl));
+        var words = new Words(cacheControl);
         directory = FileNames.Whole(directory);
         byte[] root = Encoding.UTF8.GetBytes(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar);
         cache ??= new FileCache();
-        return exchange => Serve(exchange, root, cache, keeping);
+        return exchange => Serve(exchange, root, cache, words);
     }
 
-    private static ValueTask Serve(Exchange exchange, byte[] root, FileCache cache, byte[] keeping)
+    /// <summary>What a response says of a file, beside what is known of the file itself.</summary>
+    private sealed class Words
+    {
+        /// <summary>For how long a client may keep it. Nothing, when that is not said.</summary>
+        public byte[] Keeping { get; }
+
+        /// <summary>That a browser is to save it, and by what name (RFC 6266). Nothing, for one that it may show.</summary>
+        public byte[] Disposition { get; }
+
+        public Words(string? cacheControl, string? downloadName = null)
+        {
+            Keeping = Encoding.UTF8.GetBytes(cacheControl ?? "");
+            if (!Grammar.IsWholeValue(Keeping))
+                throw new ArgumentException("This is no value of a field.", nameof(cacheControl));
+            Disposition = downloadName is null ? [] : Encoding.ASCII.GetBytes(DispositionOf(downloadName));
+        }
+
+        /// <summary>A name that ASCII has not, or that quotes would cut, is told twice: escaped, for who knows of that, which all browsers do, and with something in the place of what the others would not read.</summary>
+        private static string DispositionOf(string name)
+        {
+            static bool IsPlain(char c) => c is >= ' ' and <= '~' and not ('"' or '\\' or '%');
+
+            string plain = string.Concat(name.Select(static c => IsPlain(c) ? c : '_'));
+            return plain == name ? $"attachment; filename=\"{name}\"" : $"attachment; filename=\"{plain}\"; filename*=UTF-8''{Uri.EscapeDataString(name)}";
+        }
+    }
+
+    private static readonly FileCache s_none = new(capacity: 0);
+
+    /// <summary>Sends the one file that a handler names (<see cref="Exchange.SendFileAsync"/>), of which nothing is kept.</summary>
+    internal static ValueTask SendAsync(Exchange exchange, string path, string? contentType, string? downloadName, string? cacheControl)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        var words = new Words(cacheControl, downloadName);
+        byte[] name = FileNames.KeyOf(path);
+        ReadOnlySpan<byte> type = contentType is null ? FileTypes.Of(name) : Encoding.UTF8.GetBytes(contentType);
+        exchange.CheckNotStarted();
+        if (!TryRespond(exchange, s_none, words, name, type, isVariant: false, mayWait: true, out ValueTask sent))
+            exchange.Respond(404);
+        return sent;
+    }
+
+    private static ValueTask Serve(Exchange exchange, byte[] root, FileCache cache, Words words)
     {
         Span<byte> path = stackalloc byte[root.Length + FileNames.Most + Brotli.Length];
         root.CopyTo(path);
@@ -50,30 +90,30 @@ public static class StaticFiles
 
         exchange.AddKnown("vary"u8, "accept-encoding"u8);
         bool takesBrotli = exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) && Grammar.Accepts(accepted, "br"u8);
-        return Respond(exchange, cache, keeping, path[..(root.Length + length + Brotli.Length)], takesBrotli, mayWait: exchange.Watch.ServingRing is null);
+        return Respond(exchange, cache, words, path[..(root.Length + length + Brotli.Length)], takesBrotli, mayWait: exchange.Watch.ServingRing is null);
     }
 
     private static ReadOnlySpan<byte> Brotli => ".br"u8;
 
     /// <summary>Sends a file, or its variant. Its path has room behind it for what the name of the variant has more. A thread that may not wait for the disk has a ring do it.</summary>
-    private static ValueTask Respond(Exchange exchange, FileCache cache, byte[] keeping, Span<byte> path, bool takesBrotli, bool mayWait)
+    private static ValueTask Respond(Exchange exchange, FileCache cache, Words words, Span<byte> path, bool takesBrotli, bool mayWait)
     {
         ReadOnlySpan<byte> name = path[..^Brotli.Length];
         if (takesBrotli)
         {
             Brotli.CopyTo(path[name.Length..]);
-            if (TryRespond(exchange, cache, keeping, path, FileTypes.Of(name), isVariant: true, mayWait, out ValueTask compressed))
+            if (TryRespond(exchange, cache, words, path, FileTypes.Of(name), isVariant: true, mayWait, out ValueTask compressed))
                 return compressed;
         }
 
-        if (!TryRespond(exchange, cache, keeping, name, FileTypes.Of(name), isVariant: false, mayWait, out ValueTask sent))
+        if (!TryRespond(exchange, cache, words, name, FileTypes.Of(name), isVariant: false, mayWait, out ValueTask sent))
             exchange.Respond(404);
         return sent;
     }
 
     /// <summary>False when there is no such file.</summary>
     [SkipLocalsInit]
-    private static bool TryRespond(Exchange exchange, FileCache cache, byte[] keeping, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, bool isVariant, bool mayWait, out ValueTask sent)
+    private static bool TryRespond(Exchange exchange, FileCache cache, Words words, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, bool isVariant, bool mayWait, out ValueTask sent)
     {
         sent = default;
         OpenFile file = default;
@@ -83,7 +123,7 @@ public static class StaticFiles
             case FileCache.Found.File when !(file = Open(path, isVariant)).IsOpen:
                 return false;
             case FileCache.Found.OnDisk when OperatingSystem.IsLinux(): // nobody else is told so
-                sent = Fetch(exchange, cache, keeping, [.. path, .. isVariant ? default : Brotli], isVariant);
+                sent = Fetch(exchange, cache, words, [.. path, .. isVariant ? default : Brotli], isVariant);
                 return true;
         }
 
@@ -92,11 +132,12 @@ public static class StaticFiles
             FileIdentity.TryRead(file.Handle, out identity); // of the one that is open: its name may be that of another by now
         Validators version = kept is not null ? kept.Validators : Validators.Of(identity, stackalloc byte[Validators.Most]);
         long length = kept?.Contents.Length ?? file.Length;
-        Conditions.Answer answer = Conditions.Judge(exchange, version, length, out long from, out long count);
+        (long from, long count) = (0, length);
+        Conditions.Answer answer = exchange.Status == 200 ? Conditions.Judge(exchange, version, length, out from, out count) : Conditions.Answer.Whole; // the page of an error is sent whole (RFC 9110, 13.2.1)
         if (answer is not (Conditions.Answer.Whole or Conditions.Answer.Part))
         {
             file.Dispose();
-            RespondWithout(exchange, answer, version, keeping, length);
+            RespondWithout(exchange, answer, version, words, length);
             return true;
         }
 
@@ -110,7 +151,9 @@ public static class StaticFiles
 
         if (isVariant)
             exchange.AddKnown("content-encoding"u8, "br"u8);
-        Describe(exchange, version, keeping);
+        Describe(exchange, version, words);
+        if (words.Disposition.Length > 0)
+            exchange.AddKnown("content-disposition"u8, words.Disposition);
         exchange.AddKnown("accept-ranges"u8, "bytes"u8);
         if (answer == Conditions.Answer.Part)
         {
@@ -126,10 +169,10 @@ public static class StaticFiles
     }
 
     /// <summary>What a client keeps beside a file: which version it is, and for how long it may do without asking.</summary>
-    private static void Describe(Exchange exchange, in Validators version, byte[] keeping)
+    private static void Describe(Exchange exchange, in Validators version, Words words)
     {
-        if (keeping.Length > 0)
-            exchange.AddKnown("cache-control"u8, keeping);
+        if (words.Keeping.Length > 0)
+            exchange.AddKnown("cache-control"u8, words.Keeping);
         if (!version.Tag.IsEmpty)
             exchange.AddKnown("etag"u8, version.Tag);
         if (!version.Date.IsEmpty)
@@ -137,12 +180,12 @@ public static class StaticFiles
     }
 
     /// <summary>A response that has nothing of the file: the client has it, or asked for what there is not.</summary>
-    private static void RespondWithout(Exchange exchange, Conditions.Answer answer, in Validators version, byte[] keeping, long length)
+    private static void RespondWithout(Exchange exchange, Conditions.Answer answer, in Validators version, Words words, long length)
     {
         switch (answer)
         {
             case Conditions.Answer.NotModified:
-                Describe(exchange, version, keeping);
+                Describe(exchange, version, words);
                 exchange.Respond(304);
                 break;
             case Conditions.Answer.NoSuchPart:
@@ -187,7 +230,7 @@ public static class StaticFiles
     /// </summary>
     [SupportedOSPlatform("linux")]
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private static async ValueTask Fetch(Exchange exchange, FileCache cache, byte[] keeping, byte[] path, bool isVariant)
+    private static async ValueTask Fetch(Exchange exchange, FileCache cache, Words words, byte[] path, bool isVariant)
     {
         if (!HeldBytes.TryTake(Piece))
         {
@@ -215,7 +258,7 @@ public static class StaticFiles
             HeldBytes.Give(Piece);
         }
 
-        await Respond(exchange, cache, keeping, path, takesBrotli: isVariant, mayWait: true).ConfigureAwait(false);
+        await Respond(exchange, cache, words, path, takesBrotli: isVariant, mayWait: true).ConfigureAwait(false);
     }
 
     /// <summary>One that is not kept, or a part of it.</summary>

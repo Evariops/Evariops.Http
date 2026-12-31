@@ -88,7 +88,7 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 
 | It returns | |
 |:--|:--|
-| a `string`, a `ReadOnlySpan<byte>` | a text |
+| a `string`, a `ReadOnlySpan<byte>` | a text, that is no HTML (see below) |
 | a type of JSON, many of them, a whole number, a `bool` | that, in JSON |
 | a `byte[]`, a `ReadOnlyMemory<byte>` | bytes |
 | null | a 404, when its code says that it may: its type is `User?`, or a value that it returns may be null. If it says that it never is, that is a mistake: a 500, that is logged |
@@ -110,8 +110,22 @@ app.MapPut("/users/{id}", Reply<User> (int id, User user) =>
     id == user.Id ? Save(user) : Reply.Problem(422, "The id is not that of the path."));
 ```
 
-There are `Ok`, `Created`, `NoContent`, `NotFound`, `Redirect` and `Problem`, and `Of` for any other status. A handler that returns a value or a `Reply`, as the last one, says so before its parameters: `Reply<User>`.
+There are `Ok`, `Created`, `NoContent`, `NotFound`, `Redirect`, `Problem`, `Html` and `File`, and `Of` for any other status. A handler that returns a value or a `Reply`, as the last one, says so before its parameters: `Reply<User>`.
 C# does not make a reply of an interface by itself: an `IEnumerable<User>` goes by `Reply.Ok(users)`. For other header fields, take the `Exchange` too. A test may call the handler alone, and look at what it returns.
+
+### Pages and files
+
+```csharp
+app.MapGet("/", () => Reply.Html("<h1>Hello</h1>"));
+app.MapGet("/invoices/{id}", (int id) => Reply.File($"/srv/invoices/{id}.pdf", downloadName: $"Facture n° {id}.pdf"));
+```
+
+A text that a handler returns is plain: `Reply.Html` says that it is a page. What a client has had a say in is to be encoded before you put it there (`WebUtility.HtmlEncode`), or it could be a script.
+
+`Reply.File` sends one file, as `MapFiles` does those of a directory: with its type by its name, a `304` to who has it already, and the part that is asked for. It is a 404 when there is none. With a `downloadName`, a browser
+saves it by that name instead of showing it. Nothing of it is kept in memory; for the files of a site, `MapFiles` keeps the small ones. The path is yours: if a client has a say in it, look at it first.
+
+With the `Exchange`, that is `exchange.Html(...)` and `await exchange.SendFileAsync(...)`, which go with any status: `exchange.Response.Status = 404` before the page of an error.
 
 ### What is wrong
 
