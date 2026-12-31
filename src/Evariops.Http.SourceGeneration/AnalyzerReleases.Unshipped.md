@@ -10,3 +10,5 @@ EVHTTP003 | Evariops.Http  | Error    | Nobody waits for a handler
 EVHTTP004 | Evariops.Http  | Warning  | The result of a handler is lost
 EVHTTP005 | Evariops.Http  | Error    | What a handler takes is not known
 EVHTTP006 | Evariops.Http  | Warning  | A handler does not take a parameter of its path
+EVHTTP007 | Evariops.Http  | Error    | What is of a request is kept beyond its handler
+EVHTTP008 | Evariops.Http  | Error    | Nobody waits for a call that has a request

@@ -59,10 +59,6 @@ app.MapGet("/hello", exchange =>
 `exchange.Request` is what the client asks, and `exchange.Response` what it gets: the status, the fields, and a body that is written piece by piece. A body that is there whole goes by the exchange itself: `Text`,
 `Json`, `Problem`, `Respond`. Nothing of a request is read before it is asked for: of a field, the server makes sure that it is one and remembers where it is, and no more.
 
-**An exchange is of one request, and of no other.** The server uses its memory again for the next one, which may be somebody else's, but what a handler was given does not follow: once the handler is done, a task that nobody
-waited for, or a list that has kept an exchange, gets an `ObjectDisposedException` from it. It never sees what the next client says, and has no say in what that one gets. Take what you need before the handler ends: a text, a
-value of JSON, an array.
-
 Names and values are bytes or texts, as you have them: `AddHeader("x-frame-options"u8, "DENY"u8)`, `AddHeader("x-request-id", id)`. The first is written as it is, and goes faster. A body that you make as you go is
 written the same way:
 
@@ -130,6 +126,27 @@ app.MapGet("/files/{name}", (ReadOnlySpan<byte> name) => ...);              // t
 
 The code that does this is generated as the application is built, and nothing is looked up as it runs: it is what one would write, and it goes through trimming and native compilation. What it cannot do is an error of
 the build (`EVHTTP001` and those that follow), and so is `exchange => SaveAsync(exchange)`, that nobody would wait for.
+
+### An exchange is of one request
+
+The server uses its memory again for the next request, which may be somebody else's. So what a handler is given is its own, and stays with it: the exchange may be in a variable, and be given to other methods that you await.
+What would have it outlast the handler, or be had by a thread that nobody waits for, does not compile:
+
+```csharp
+_last = exchange;                                  // EVHTTP007: a field has it for longer
+_ = Task.Run(() => exchange.Text("late"));         // EVHTTP007: a lambda that has it may be called later
+_ = SaveAsync(exchange);                           // EVHTTP008: nobody waits for this
+await Task.WhenAll(A(exchange), B(exchange));      // EVHTTP008: both would have it at once
+```
+
+Take what you need out of it first, which is yours to keep: a text, a value of JSON, `Body.ToArray()`. The same goes for `exchange.Request`, `exchange.Response` and a `WebSocketLink`.
+
+```csharp
+string agent = Encoding.ASCII.GetString(value);
+_ = Task.Run(() => Count(agent));
+```
+
+Behind that, an exchange knows which request it is of. Should code that the compiler has not seen use one whose request is over, it gets an `ObjectDisposedException`, and never the next client's request.
 
 ### Headers and cookies
 

@@ -41,7 +41,8 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
     public bool TooLarge => _turn.IsTooLarge;
 
     /// <summary>
-    /// Whether somebody still waited here for something of a request whose handler was done: a read or a write that it has given up. That one goes on with what it finds here, so this serves no other request, ever.
+    /// Whether this serves no other request, ever: somebody still waited here for something of one whose handler was done, a read or a write that it has given up, and goes on with what it finds here; or it was a WebSocket,
+    /// that an application may have kept. There are few of either, and another stream is soon made.
     /// </summary>
     public bool IsLost { get; protected set; }
 
@@ -269,6 +270,7 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
         Status = 200;
         Start(default, -1);
         FlushAsync(); // the client waits for it before anything else: this waits for nobody
+        IsLost = true;
         return _turn.Link = new WebSocketLink(_turn.Socket, _turn.Socket.Output, default, watch: null, stream: this, window, context);
     }
 }

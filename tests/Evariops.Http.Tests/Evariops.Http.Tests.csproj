@@ -8,6 +8,8 @@
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- These handlers do what no application may, to see that it does no harm: they keep their exchange, and have lambdas throw with it -->
+    <NoWarn>$(NoWarn);EVHTTP007;EVHTTP008</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
