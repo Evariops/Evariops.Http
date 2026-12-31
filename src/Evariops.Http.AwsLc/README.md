@@ -6,18 +6,18 @@ The cryptography of [AWS-LC](https://github.com/aws/aws-lc) for the TLS of [Evar
 using Evariops.Http.Tls;
 
 await using var app = new HttpServer(new HttpServerOptions { Cryptography = AwsLcCryptography.Instance });
-app.Listen("https://*", certificate);
+app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, certificate);
 app.UseHttp3(); // it is for QUIC as well
 ```
 
-Clients see no difference: the profiles are the same, and so are the certificates and their files. What changes is what a connection costs. On a core of a Ryzen 9 7950X, with
+Clients see no difference: the key exchanges are the same, and so are the certificates and their files. What changes is what a connection costs. On a core of a Ryzen 9 7950X, with
 .NET 11 and OpenSSL 3.5.9:
 
 | A core is busy for | .NET | AWS-LC |
 |:--|--:|--:|
-| a new connection and a small response, web | 352 µs | 168 µs |
+| a new connection and a small response, by X25519MLKEM768 and P-384 | 352 µs | 168 µs |
 | the same, by a session of before | 204 µs | 107 µs |
-| the same, strict | 921 µs | 194 µs |
+| the same, by MLKEM1024 and ML-DSA-87 | 921 µs | 194 µs |
 | a small response, over a kept connection | 6.8 µs | 5.9 µs |
 | 64 KiB, over a kept connection | 23.3 µs | 20.8 µs |
 
@@ -33,8 +33,8 @@ rest that you deploy. `AwsLcCryptography.Version` tells which one runs. It is of
 - Linux on x64 or arm64, with glibc 2.38 or later (Ubuntu 24.04, Debian 13, RHEL 10, Azure Linux 3), or with musl; or Windows 11 24H2 or Server 2025, on x64 or arm64, where nothing else has to be installed.
   `AwsLcCryptography.IsSupported` tells whether the library is there for a system; a server that is given it where it is not does not
   start, and says so.
-- For `TlsProfile.Web` and `TlsProfile.Compatible`, .NET 10 is enough, with any OpenSSL that .NET takes. .NET still reads the certificates by it, and makes the random numbers of the server.
-- For `TlsProfile.Strict`, OpenSSL 3.5 on Linux, or an up-to-date Windows: .NET reads certificates of ML-DSA with these alone.
+- .NET 10 is enough for all of the key exchanges, with any OpenSSL that .NET takes. .NET still reads the certificates by it, and makes the random numbers of the server.
+- For a certificate of ML-DSA, OpenSSL 3.5 on Linux, or an up-to-date Windows: .NET reads those with these alone.
 
 ## Making the library
 

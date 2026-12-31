@@ -143,7 +143,7 @@ internal sealed class PacketKeys : IDisposable
     }
 
     /// <summary>Those of the Handshake, from the secrets of TLS.</summary>
-    public static PacketKeys OfHandshake(TlsCryptography cryptography, ReadOnlySpan<byte> theirs, ReadOnlySpan<byte> ours) => new(cryptography, TlsProfile.Hash, TlsProfile.KeyLength, theirs, ours);
+    public static PacketKeys OfHandshake(TlsCryptography cryptography, ReadOnlySpan<byte> theirs, ReadOnlySpan<byte> ours) => new(cryptography, TlsSuite.Hash, TlsSuite.KeyLength, theirs, ours);
 
     /// <summary>Makes a packet of what lies there, whose header was written and whose last <see cref="PayloadKey.Tag"/> bytes are left.</summary>
     /// <param name="packet">The packet. Its number and its payload have <see cref="PacketNumber.MostBytes"/> bytes at least, padding included.</param>

@@ -33,7 +33,7 @@ internal sealed class Sessions(TimeProvider clock) : IDisposable
 
         private static TlsCipher MakeCipher(TlsCryptography cryptography)
         {
-            Span<byte> key = stackalloc byte[TlsProfile.KeyLength];
+            Span<byte> key = stackalloc byte[TlsSuite.KeyLength];
             RandomNumberGenerator.Fill(key);
             TlsCipher cipher = cryptography.NewCipher(key);
             CryptographicOperations.ZeroMemory(key);

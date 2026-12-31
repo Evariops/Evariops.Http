@@ -24,7 +24,7 @@ server slower than it was is not taken.
 | HTTP/3, over a QUIC of our own | there, in a library beside the server (`Evariops.Http.Quic`); its table of headers is not used, and its speed was not looked at yet |
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it: `MapWebSocket`, `AcceptWebSocket` | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
-| TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by a profile that is post-quantum alone or by one for browsers, and by a third for older clients, for who asks for it (see below). No version before it | there; no early data (0-RTT), by choice |
+| TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by the key exchanges that each endpoint names, post-quantum by themselves, for browsers or for older clients (see below). No version before it | there; no early data (0-RTT), by choice |
 | Routing by path and method, with parameters | there: the most precise route serves, whatever their order and their number. No constraint on a parameter, nor two in a segment. A path is one however its client writes it (RFC 3986, 6.2.2): needless escapes and segments of dots are gone before a route is looked for, and an escaped slash ends no segment. Empty segments stay, and a proxy in front may see that otherwise |
 | Static files, with precompressed Brotli variants | there, those that are not kept in memory read piece by piece as their client takes them, or sent from the system's cache without being read; no index of a directory. Each has the type that the end of its name says, for what browsers and players know (`FileTypes`); another is `application/octet-stream`, and an application cannot add to them yet |
 | Files that a client has already, wholly or in part: `ETag`, `Last-Modified`, the five conditions of RFC 9110 and `Range` | there (see below), one part at a time: who asks for several gets the whole file, as from ASP.NET Core |
@@ -153,47 +153,48 @@ secrets, and is made to serve QUIC (RFC 9001) as well as TCP. QUIC needs those s
 The algorithms are those of `System.Security.Cryptography`, that .NET has from the system's OpenSSL, 3.5 or later, or those of AWS-LC (`TlsCryptography`). Whose they are is told to a server, and each of its connections has them of one: the
 handshake, the records and the packets know neither.
 
-There are two profiles, each with one of each algorithm, and a third that is not taken unless it is asked for (`TlsProfile.Compatible`, below). A certificate goes with one, and an endpoint has certificates of any of them. With both for a host, **a
-client that has all of strict gets strict**, whatever it would rather have, and asked for its key if it did not send it; one that has all of web gets web; and one that has
-some of each gets nothing.
+TLS 1.3 has two matters agreed on apart, and so are they here. **How keys are exchanged is what an endpoint says** (`TlsKeyExchanges`): it is what keeps closed all that goes over it, and there is no default, so that it is read where the
+server is told to listen. **How the server signs is what its certificate says**, by its key: there is nothing to add to that.
 
-| | Strict, that of a certificate unless told otherwise | Web |
+| Key exchange, the best first | | .NET |
 |:--|:--|:--|
-| For | services that one runs both ends of | browsers |
-| Key exchange | `MLKEM1024` | `X25519MLKEM768` (RFC 10024) |
-| Certificate | ML-DSA-87 | ECDSA, P-384 |
-| Records | AES-256-GCM | AES-256-GCM |
-| .NET | 10 or later | 11, the first to have X25519; 10 with AWS-LC |
+| `MLKEM1024` | for services that one runs both ends of. It is the one size of ML-KEM by itself that BoringSSL, NSS, Go, OpenSSL, AWS-LC, s2n, rustls and GnuTLS all have | 10 or later |
+| `X25519MLKEM768` (RFC 10024) | for browsers | 11, the first to have X25519; 10 with AWS-LC |
+| `X25519` | for clients that have nothing post-quantum, as those of OpenSSL before 3.5. What they say can be recorded, and read by a quantum computer later | the same |
 
-**Compatible** takes what these two refuse, and is there for who has no choice: a certificate of RSA, of 2048 bits or more, that signs by `rsa_pss_rsae_sha256`, and clients that have X25519 and nothing post-quantum, as
-those of OpenSSL before 3.5. The key exchange is `X25519MLKEM768` with who has it, whatever it would rather have, and X25519 with the others. What these say can be recorded, and read by a quantum computer later: that is what
-the other two profiles are to prevent, and why none of this is on by itself. Beside them on an endpoint, it is for the clients that have neither. P-256, AES-128 and the versions before TLS 1.3 are refused by it too.
+| Certificate, the best first | |
+|:--|:--|
+| ML-DSA-87 | post-quantum, of one's own authority |
+| ECDSA, P-384 | what browsers take |
+| RSA, of 2048 bits or more | the same, for who has no choice. It signs by `rsa_pss_rsae_sha256` |
 
-**Strict** is the CNSA 2.0 profile of the NSA: what is asymmetric in it is post-quantum, and nothing else is taken. `MLKEM1024` is the one size of ML-KEM by itself that
-BoringSSL, NSS, Go, OpenSSL, AWS-LC, s2n, rustls and GnuTLS all have. **Web** makes two exceptions, no more: X25519 beside ML-KEM and never by itself, and a
-certificate of P-384, for want of post-quantum ones that a browser would trust. P-256 is taken by none of the three, and RSA by the last alone.
-RFC 9846 would have a server take AES-128-GCM, P-256 and RSA as well, unless a profile says otherwise (9.1): each of these does.
+A client gets the best key exchange that both have, whatever it would rather have, and is asked for its key if it did not send it. It gets a certificate of its host that it takes, and that signs best, with one exception. **A certificate of
+ML-DSA goes first to who exchanges keys by `MLKEM1024`, and last to the others**: whatever is built on OpenSSL 3.5, as curl, says that it takes a signature of ML-DSA, and trusts nobody who gives such a certificate. Who is set up for one
+has that key exchange too, or takes no other signature.
+
+`MLKEM1024` alone, with a certificate of ML-DSA-87 alone, is the CNSA 2.0 profile of the NSA: what is asymmetric in it is post-quantum, and nothing else is taken. AES-128, P-256 and the versions before TLS 1.3 are never taken. RFC 9846
+would have a server take AES-128-GCM and P-256 as well, unless a profile says otherwise (9.1): this one does.
 
 What follows, in December 2026:
 
-- **An endpoint with both is not strict for all**: it is for those that can be. Who lies between a client and the server cannot lead it from strict to web unseen, for the server signs
-  all that was said; but that signature is of P-384, which a quantum computer would forge. Where nothing but strict will do, the server is given that certificate alone, and the
+- **An endpoint that has several is as good as each client.** Who lies between a client and the server cannot lead it to a lesser one unseen, for the server signs
+  all that was said; but a signature of P-384 or of RSA is one that a quantum computer would forge. Where nothing but CNSA 2.0 will do, the server is given that alone, and the
   client takes nothing else.
-- **No browser gets strict.** They offer `X25519MLKEM768`. Firefox 162 adds `MLKEM1024` with `security.tls.enable_mlkem1024`, and is refused all the same: it
-  takes no signature of ML-DSA. No public authority gives such a certificate either; one of one's own does.
-- **Nor does Cloudflare**, to a server behind it: its groups are X25519, P-256, P-384, P-521 and `X25519MLKEM768`. Web is within its reach.
-- **Web refuses the browsers that have X25519 alone**: those before Chrome and Edge 131, Firefox 132 and Safari 26. By what Cloudflare counts, that is over a quarter of
+- **No browser has CNSA 2.0.** They offer `X25519MLKEM768`. Firefox 162 adds `MLKEM1024` with `security.tls.enable_mlkem1024`, and takes no signature of ML-DSA: it gets that key exchange, with a
+  certificate of P-384. No public authority gives one of ML-DSA either; one of one's own does.
+- **Nor does Cloudflare**, to a server behind it: its groups are X25519, P-256, P-384, P-521 and `X25519MLKEM768`. `X25519MLKem768` is within its reach.
+- **Without `X25519`, the browsers that have it alone are refused**: those before Chrome and Edge 131, Firefox 132 and Safari 26. By what Cloudflare counts, that is over a quarter of
   the traffic of browsers.
-- **What web signs is not post-quantum.** What is recorded today stays closed to a quantum computer of tomorrow; one that existed could pass for the server. Merkle
+- **What browsers have signed is not post-quantum.** What is recorded today stays closed to a quantum computer of tomorrow; one that existed could pass for the server. Merkle
   Tree Certificates are to settle that for browsers, from early 2027 on.
-- **ANSSI and BSI advise a hybrid** for the key exchange, for as long as ML-KEM is young: web has one, and in strict a flaw found in ML-KEM would be enough. The NSA asks
+- **ANSSI and BSI advise a hybrid** for the key exchange, for as long as ML-KEM is young: `X25519MLKEM768` is one, and by `MLKEM1024` a flaw found in ML-KEM would be enough. The NSA asks
   for none.
 
 **An endpoint has as many certificates as its hosts take**, and a client gets one by the host that it asks for (SNI, RFC 6066):
 
-- A certificate of that host goes before any other; of those, a strict one before one for browsers if the client has all of strict; and of those, one that names the host before one that has a star for it. A
+- A certificate of that host goes before any other; of those, the one that signs best, as above; and of those, one that names the host before one that has a star for it. A
   star is one label, the first (RFC 9525, 6.3). The hosts are those of the certificate itself (`subjectAltName`): there is nothing to configure.
-- A client that names no host, or one that no certificate is of, gets the first that was given of the best profile that it has. Whether that will do is for the client to say.
+- A client that names no host, or one that no certificate is of, gets the first that was given of those that sign best for it. Whether that will do is for the client to say.
 - Requests are not held to the host of their connection: the same router serves them all.
 
 **A certificate is renewed without a restart.** The server looks at the files every 10 seconds, and takes what they have become once they have been left alone from one look to the next, for a certificate and its
@@ -201,18 +202,18 @@ key are not written at the same time. Links are followed, as those of certbot an
 
 - Open connections go on. A handshake ends with the certificate that it began with, and whoever comes next gets the new one.
 - Files that are wrong change nothing: the certificate from before stays, the log has a line for it, once, and the server tries again. One that nobody renews has a line a day, from the last fifth of its time on, or the last month.
-- The sessions of a certificate end with it: a client makes a whole handshake, and sees the new one. The profile does not change; the hosts may.
+- The sessions of a certificate end with it: a client makes a whole handshake, and sees the new one. The kind of its key does not change, and the hosts may: one of another kind is refused, and that from before stays.
 - `TlsCertificate.Renew` does it at once, for who would rather not wait and for hosts of `HttpEngine`, that have no server to look for them.
 
-**A client that comes back goes on with its session** (RFC 9846, 4.7.1): the server shows no certificate and signs nothing, and in strict it sends 1.8 KB in the place of 13.8.
+**A client that comes back goes on with its session** (RFC 9846, 4.7.1): the server shows no certificate and signs nothing, and by CNSA 2.0 it sends 1.8 KB in the place of 13.8.
 
-- There is a new exchange of keys each time, by the group of the profile, so who learns the secret of a session later reads nothing of its connections.
+- There is a new exchange of keys each time, by one that the endpoint names, so who learns the secret of a session later reads nothing of its connections.
 - Nothing is taken before the handshake (0-RTT): who hears it could say it again, and the profile of the NSA forbids it.
 - The server keeps no session. Each client has its own, sealed by a key that never leaves the memory of the process, and that changes every two hours. By choice, nothing shares
   that key: behind a balancer, or once the server has started again, a client makes a whole handshake.
 - A session lasts two hours, as those of OpenSSL do. One may follow the other for a day: then the server proves who it is again.
 
-HTTP/3 has the same, by the same two profiles.
+HTTP/3 has all the same.
 
 ## What clients can make the server hold
 
@@ -247,19 +248,19 @@ that carries TCP and says nothing is not to be named, for then its clients could
 
 ## The QUIC in C#
 
-`Evariops.Http.Quic` carries HTTP/3: version 1 (RFC 9000, 9001 and 9002), the server's side alone, with the TLS above and its two profiles, and without a native library. It is a
+`Evariops.Http.Quic` carries HTTP/3: version 1 (RFC 9000, 9001 and 9002), the server's side alone, with the TLS above, and without a native library. It is a
 library beside the server, which it knows and which does not know it: who has no use for HTTP/3 does not take it. `ListenHttp3` is its own to give.
 
 | Part | State |
 |:--|:--|
 | Packets: their headers, several in a datagram, their numbers; how they are protected, and the keys that change under way; Retry, other versions, connections that were forgotten | there and tested, also with the QUIC of OpenSSL as a client |
-| A connection: its frames, the handshake over them, with both profiles and sessions, its streams and what each end may send, what came and what is told of it, the names of the client, its end | there and tested, without a network nor a clock: datagrams go in and out by calls. HTTP/3 is served over it so |
+| A connection: its frames, the handshake over them, and sessions, its streams and what each end may send, what came and what is told of it, the names of the client, its end | there and tested, without a network nor a clock: datagrams go in and out by calls. HTTP/3 is served over it so |
 | Losses (RFC 9002), how much is on its way at a time (CUBIC, RFC 9438, with the beginning of RFC 9406) and at what pace, and what else takes time: a client that has gone, a handshake that does not end, keys and names that are forgotten | there and tested, over paths that lose, delay and mix up what they carry, in a time that is made up; and with curl and OpenSSL, with datagrams that are lost for good |
 | Another address of the client, and somebody else who says that he is the client (RFC 9000, 9); what routers say (13.4) | there and tested, with clients that move at any moment over the same paths; and over the loopback, with the QUIC of OpenSSL behind a relay |
 | UDP, by io_uring where the system has it and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says: several ports at an address, that the kernel shares the clients among, and up to 54 datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, both ways, with the QUIC of OpenSSL, curl and Firefox as clients |
 | Handlers run by the ring that received their request, as for HTTP/1.1 and HTTP/2 | to be measured first: the thread pool runs them |
 
-- **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, that neither profile takes.
+- **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, of which `X25519` alone is taken, where an endpoint names it.
   Browsers have `X25519MLKEM768` over QUIC as over TCP.
 - **Until a client has shown that it is where it says, it is sent three times what came at the most**, and nothing of the application comes or goes before the handshake is over: what
   comes too early is dropped, and the client sends it again.
@@ -288,7 +289,7 @@ io_uring and on .NET's sockets. What they found wrong is mended, and has a test 
 
 | Over | Suite | Result |
 |:--|:--|:--|
-| HTTP/3 | h3spec 0.1.15: what a server has to refuse, in QUIC, TLS, HTTP/3 and QPACK | the 85 cases that apply, with both profiles; the other one is of 0-RTT. It was given post-quantum groups: as published, it offers none |
+| HTTP/3 | h3spec 0.1.15: what a server has to refuse, in QUIC, TLS, HTTP/3 and QPACK | the 85 cases that apply, as browsers do and by CNSA 2.0; the other one is of 0-RTT. It was given post-quantum groups: as published, it offers none |
 | | quic-interop-runner, on io_uring, with the clients of AWS (s2n-quic), Cloudflare (quiche), Google (Chrome), Mozilla (neqo), of ngtcp2 and of quic-go | 86 of 87 scenarios. In the other one, quiche's demonstration client loses the end of a request that it could send a part of only |
 | | http3_test, of quiche | 37 of 53. Of the others, 13 want a response of status 400 to a request that is malformed, where its stream is reset, as RFC 9114 has it (4.1.2); one wants `$GET` to be malformed, which RFC 9110 lets a method be; one wants fields without a limit; and one is of who comes first, and has no steady result |
 | | qifs: blocks of QPACK by four encoders, without a table | 25,088 of 25,088 |
@@ -303,11 +304,11 @@ io_uring and on .NET's sockets. What they found wrong is mended, and has a test 
 | | The requests of AWS (http-desync-guardian), Node.js (llhttp), and the attacks that the HTTP Garden found in other servers | nothing is taken for another request than it is. Codings of the body other than chunks are refused, as RFC 9112 lets a server do |
 | | HTTPWookiee, Smuggler | nothing but what this server refuses and might take, as two spaces in the first line |
 | WebSockets | Autobahn | 493 of 517. The 24 others send messages of more than 1 MB, which is the most here unless a handler says otherwise; with more room, they go through |
-| TLS 1.3 | BoGo, that of BoringSSL, over TCP and over QUIC. It was given the algorithms of a profile in the place of its own | 1,321 tests are for a server of TLS 1.3, and four fifths of them want what this one has not: clients with a certificate, ECH, other algorithms, 0-RTT. Of the others, 175 of 249 with web and 195 of 277 with strict, that for CNSA 2.0 among them. Those left were looked at one by one: they want an older version, another algorithm, an extension that is not known here, another alert, or what BoringSSL wants and RFC 9846 does not |
-| | tlsfuzzer: the 32 scripts of its TLS 1.3 that apply to web, and 31 to strict | 2,161 cases with web and 1,768 with strict. The others want an algorithm or a version that is not here, or a message longer than there is room for, but for 34: 17 want a second hello to be compared with the first extension by extension, 11 want a session for a client that does not say how it would go on with one (4.7.1), 3 want a second `change_cipher_spec` to be refused, which is to be dropped (5), and 3 miss the alert that they want, which comes while they still send |
-| | TLS-Anvil, with web: its client does not speak strict | 114 of 121. Two want AES-128-GCM and P-256, two want a `KeyUpdate` to be answered at once and not before the next data (4.7.3), and in three its client fails, or sends an empty list of groups |
+| TLS 1.3 | BoGo, that of BoringSSL, over TCP and over QUIC. It was given these algorithms in the place of its own | 1,321 tests are for a server of TLS 1.3, and four fifths of them want what this one has not: clients with a certificate, ECH, other algorithms, 0-RTT. Of the others, 175 of 249 as browsers do (`X25519MLKEM768`, P-384) and 195 of 277 by CNSA 2.0 (`MLKEM1024`, ML-DSA-87), the one that asks for it by name among them. Those left were looked at one by one: they want an older version, another algorithm, an extension that is not known here, another alert, or what BoringSSL wants and RFC 9846 does not |
+| | tlsfuzzer: the 32 scripts of its TLS 1.3 that apply to what browsers do, and 31 to CNSA 2.0 | 2,161 cases as browsers do and 1,768 by CNSA 2.0. The others want an algorithm or a version that is not here, or a message longer than there is room for, but for 34: 17 want a second hello to be compared with the first extension by extension, 11 want a session for a client that does not say how it would go on with one (4.7.1), 3 want a second `change_cipher_spec` to be refused, which is to be dropped (5), and 3 miss the alert that they want, which comes while they still send |
+| | TLS-Anvil, as browsers do: its client has no CNSA 2.0 | 114 of 121. Two want AES-128-GCM and P-256, two want a `KeyUpdate` to be answered at once and not before the next data (4.7.3), and in three its client fails, or sends an empty list of groups |
 | | Wycheproof: AES-GCM, HKDF, HMAC, X25519 and ML-KEM, right, wrong and odd, by .NET and by AWS-LC | all 2,085. They are among the tests here (`Evariops.Http.AwsLc.Tests`) |
-| | testssl.sh, with both profiles | TLS 1.3 alone, one key exchange, and none of the known attacks |
+| | testssl.sh, as browsers do and by CNSA 2.0 | TLS 1.3 alone, one key exchange, and none of the known attacks |
 
 Two things are not covered. The suites for caches and proxies (cache-tests, Co-Advisor, VTest) have nothing to ask of an origin server. And the clients of QUIC that offer no post-quantum
 exchange of keys are refused, as any that has none: those of Meta, Alibaba and LiteSpeed, kwik, quinn and that of Go.

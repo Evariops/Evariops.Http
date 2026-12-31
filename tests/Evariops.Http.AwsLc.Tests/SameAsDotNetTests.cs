@@ -7,7 +7,7 @@ namespace Evariops.Http.Tests.Tls;
 /// <summary>What AWS-LC does is what .NET does, call by call: what one makes, the other takes.</summary>
 public sealed class SameAsDotNetTests
 {
-    private static TlsCryptography DotNet => TlsCryptography.DotNet;
+    private static TlsCryptography DotNet => TlsCryptography.OfSystem;
 
     private readonly TlsCryptography _awsLc = UnderTest.AwsLc;
 
@@ -203,12 +203,12 @@ public sealed class SameAsDotNetTests
     [InlineData(2, "RSA-4096")]
     public void What_it_signs_is_of_the_certificate(int which, string? key)
     {
-        TlsProfile profile = ((TlsProfile[])[TlsProfile.Strict, TlsProfile.Web, TlsProfile.Compatible])[which];
-        using var identity = new TestIdentity(profile, key);
+        TlsSignature kind = ((TlsSignature[])[TlsSignature.MLDsa87, TlsSignature.EcdsaP384, TlsSignature.Rsa])[which];
+        using var identity = new TestIdentity(kind, key);
         using X509Certificate2 certificate = X509CertificateLoader.LoadCertificateFromFile(identity.CertificateFile);
         Parallel.For(0, 64, i =>
         {
-            byte[] content = Random(130), signature = new byte[TlsProfile.MostSignature];
+            byte[] content = Random(130), signature = new byte[TlsSignature.Most];
             int length = identity.Server.Identity.Sign(_awsLc, content, signature);
 #pragma warning disable SYSLIB5006 // it was experimental in .NET 10, and is not in .NET 11
             Assert.True(which == 0 ? certificate.GetMLDsaPublicKey()!.VerifyData(content, signature.AsSpan(0, length))
@@ -222,7 +222,6 @@ public sealed class SameAsDotNetTests
     public void It_says_what_it_is()
     {
         Assert.Matches(@"^AWS-LC \d+\.\d+\.\d+$", AwsLcCryptography.Version);
-        Assert.True(_awsLc.Supports(TlsProfile.Web)); // with .NET 10 too
-        Assert.Equal(MLDsa.IsSupported, _awsLc.Supports(TlsProfile.Strict));
+        Assert.True(_awsLc.Supports(TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768 | TlsKeyExchanges.X25519)); // with .NET 10 too
     }
 }

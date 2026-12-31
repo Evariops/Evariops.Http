@@ -62,7 +62,7 @@ public sealed class PacketVectorTests
     [InlineData(true)]
     public void The_Initial_of_the_client_is_that_of_the_RFC(bool isAwsLc)
     {
-        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet;
+        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.OfSystem;
         using PacketKeys client = PacketKeys.OfInitial(cryptography, Hex(FirstDestination), isServer: false), server = PacketKeys.OfInitial(cryptography, Hex(FirstDestination));
         byte[] packet = Hex(ClientPacket);
         Assert.Equal(packet, Seal(client, FirstDestination, "", ClientPayload, length: 1162, numberLength: 4, number: 2));
@@ -80,7 +80,7 @@ public sealed class PacketVectorTests
     [InlineData(true)]
     public void The_Initial_of_the_server_is_that_of_the_RFC(bool isAwsLc)
     {
-        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet;
+        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.OfSystem;
         using PacketKeys client = PacketKeys.OfInitial(cryptography, Hex(FirstDestination), isServer: false), server = PacketKeys.OfInitial(cryptography, Hex(FirstDestination));
         byte[] packet = Seal(server, "", ServerName, ServerPayload, ServerPayload.Length / 2, numberLength: 2, number: 1);
         Assert.Equal(Hex(ServerPacket), packet);

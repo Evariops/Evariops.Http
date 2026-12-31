@@ -32,7 +32,7 @@ public abstract class CertificateTests : IAsyncDisposable
         });
         TlsCertificate[] certificates = [_one.Server, _other.Server];
         var any = new IPEndPoint(IPAddress.Loopback, 0);
-        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Logger = _failures, Cryptography = UnderTest.Cryptography }) { SecondsBetweenFiles = 1 }.Listen(any, certificates).ListenHttp3(any, certificates);
+        _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Logger = _failures, Cryptography = UnderTest.Cryptography }) { SecondsBetweenFiles = 1 }.Listen(any, certificates.Usual(), certificates).ListenHttp3(any, certificates.Usual(), certificates);
         _server.Start();
     }
 

@@ -60,7 +60,7 @@ public abstract class LeavingClientTests : IAsyncDisposable
             });
         var any = new IPEndPoint(IPAddress.Loopback, 0);
         _server = new HttpServer(router, new HttpServerOptions { Transport = transport, HandlersMayBlock = handlersMayBlock, Logger = _failures, Cryptography = UnderTest.Cryptography, ShutdownTimeout = TimeSpan.FromMilliseconds(200) })
-            .Listen(any).ListenHttp2(any).Listen(any, _identity.ToCertificate()).ListenHttp3(any, _identity.ToCertificate());
+            .Listen(any).ListenHttp2(any).Listen(any, _identity.Exchanges, _identity.ToCertificate()).ListenHttp3(any, _identity.Exchanges, _identity.ToCertificate());
         _server.Start();
     }
 

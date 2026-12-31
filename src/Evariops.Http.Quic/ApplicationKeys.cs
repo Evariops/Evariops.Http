@@ -25,16 +25,16 @@ internal sealed class ApplicationKeys : IDisposable
         {
             _cryptography = cryptography;
             _secret = secret.ToArray();
-            Header = new HeaderKey(cryptography, TlsProfile.Hash, TlsProfile.KeyLength, secret);
+            Header = new HeaderKey(cryptography, TlsSuite.Hash, TlsSuite.KeyLength, secret);
         }
 
         public HeaderKey Header { get; }
 
         public PayloadKey Next()
         {
-            var key = new PayloadKey(_cryptography, TlsProfile.Hash, TlsProfile.KeyLength, _secret);
+            var key = new PayloadKey(_cryptography, TlsSuite.Hash, TlsSuite.KeyLength, _secret);
             Span<byte> next = stackalloc byte[_secret.Length];
-            KeySchedule.ExpandLabel(_cryptography, TlsProfile.Hash, _secret, "quic ku"u8, default, next);
+            KeySchedule.ExpandLabel(_cryptography, TlsSuite.Hash, _secret, "quic ku"u8, default, next);
             next.CopyTo(_secret);
             CryptographicOperations.ZeroMemory(next);
             return key;

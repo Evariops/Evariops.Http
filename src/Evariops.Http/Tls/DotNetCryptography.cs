@@ -7,9 +7,10 @@ namespace Evariops.Http.Tls;
 /// <summary>The algorithms of <c>System.Security.Cryptography</c>.</summary>
 internal sealed class DotNetCryptography : TlsCryptography
 {
-    public override bool Supports(TlsProfile profile) => MLKem.IsSupported && (profile == TlsProfile.Strict ? MLDsa.IsSupported : HasX25519);
+    public override bool Supports(TlsKeyExchanges keyExchanges) => ((keyExchanges & (TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768)) == 0 || MLKem.IsSupported)
+        && ((keyExchanges & (TlsKeyExchanges.X25519MLKem768 | TlsKeyExchanges.X25519)) == 0 || HasX25519);
 
-    internal override string Lacks => "The cryptography of .NET lacks what a profile of TLS takes: ML-KEM and ML-DSA come with OpenSSL 3.5, or with an up-to-date Windows 11 or Server 2025, and X25519, for all but the strict one, with .NET 11.";
+    internal override string Lacks => "ML-KEM comes with OpenSSL 3.5, or with an up-to-date Windows 11 or Server 2025, and X25519 with .NET 11.";
 
     internal override TlsCipher NewCipher(ReadOnlySpan<byte> key) => new Cipher(key);
 
@@ -78,7 +79,7 @@ internal sealed class DotNetCryptography : TlsCryptography
 
     // ---- What is kept ---------------------------------------------------------------------------------------------
 
-    internal override TlsSigner NewSigner(X509Certificate2 certificate, TlsProfile profile) => new Signer(certificate, profile);
+    internal override TlsSigner NewSigner(X509Certificate2 certificate, TlsSignature signature) => new Signer(certificate, signature);
 
     private sealed class Cipher(ReadOnlySpan<byte> key) : TlsCipher
     {
@@ -147,12 +148,12 @@ internal sealed class DotNetCryptography : TlsCryptography
         public override void Dispose() => _hash.Dispose();
     }
 
-    private sealed class Signer(X509Certificate2 certificate, TlsProfile profile) : TlsSigner
+    private sealed class Signer(X509Certificate2 certificate, TlsSignature signature) : TlsSigner
     {
         private readonly ConcurrentBag<IDisposable> _keys = []; // the same key, for one connection at a time each
 
 #pragma warning disable SYSLIB5006 // it was experimental in .NET 10, and is not in .NET 11
-        private IDisposable NewKey() => profile == TlsProfile.Strict ? certificate.GetMLDsaPrivateKey()! : profile == TlsProfile.Web ? certificate.GetECDsaPrivateKey()! : certificate.GetRSAPrivateKey()!;
+        private IDisposable NewKey() => signature == TlsSignature.MLDsa87 ? certificate.GetMLDsaPrivateKey()! : signature == TlsSignature.EcdsaP384 ? certificate.GetECDsaPrivateKey()! : certificate.GetRSAPrivateKey()!;
 #pragma warning restore SYSLIB5006
 
         public override int Sign(ReadOnlySpan<byte> content, Span<byte> into)

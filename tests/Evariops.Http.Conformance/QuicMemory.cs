@@ -7,7 +7,7 @@ namespace Evariops.Http.Conformance;
 
 /// <summary>What a connection of QUIC holds counts with that of all the others (<see cref="HeldBytes"/>), whose bound is made small here: these tests run alone.</summary>
 [Collection(nameof(Alone))]
-public sealed class QuicMemory(StrictIdentity strict) : IClassFixture<StrictIdentity>, IDisposable
+public sealed class QuicMemory(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>, IDisposable
 {
     private const int Room = 256 * 1024;
 
@@ -21,7 +21,7 @@ public sealed class QuicMemory(StrictIdentity strict) : IClassFixture<StrictIden
 
     private QuicClient Client()
     {
-        QuicClient client = new QuicClient(strict.Identity, new QuicLimits(ConnectionWindow: 1 << 20, StreamWindow: 512 * 1024, OneWayStreamWindow: 4_000, Streams: 8, OneWayStreams: 3, IdleTimeout: 30_000)).Connect();
+        QuicClient client = new QuicClient(cnsa.Identity, new QuicLimits(ConnectionWindow: 1 << 20, StreamWindow: 512 * 1024, OneWayStreamWindow: 4_000, Streams: 8, OneWayStreams: 3, IdleTimeout: 30_000)).Connect();
         HeldBytes.Most = HeldBytes.Now + Room;
         return client;
     }

@@ -30,23 +30,22 @@ public static class HttpEngine
         return Serve(transport, router, watch, isHttp2, mayBeHttp2: true);
     }
 
-    /// <summary>Serves a connection over TLS, until it is over. The client and the server agree on a profile, and on the version of HTTP.</summary>
+    /// <summary>Serves a connection over TLS, until it is over. The client and the server agree on a key exchange, and on the version of HTTP.</summary>
     /// <param name="transport">The bytes of the connection. The host ends it once this has.</param>
     /// <param name="router">What serves its requests.</param>
     /// <param name="watch">The watch of this connection.</param>
-    /// <param name="tls">
-    /// A certificate, or several, of any profiles and of any hosts, as <see cref="HttpServer.Listen(System.Net.IPEndPoint, TlsCertificate[])"/> takes them. The host renews them (<see cref="TlsCertificate.Renew"/>).
-    /// </param>
-    /// <param name="cryptography">By whose algorithms, or null: those of .NET.</param>
-    /// <exception cref="ArgumentException">There is none, one that no client would get, or they do not offer the same versions of HTTP.</exception>
-    /// <exception cref="PlatformNotSupportedException">Connections cannot agree on a profile here (<see cref="TlsCryptography.Supports"/>).</exception>
-    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, IReadOnlyList<TlsCertificate> tls, TlsCryptography? cryptography = null)
+    /// <param name="keyExchanges">Those that clients may have, as <see cref="HttpServer.Listen(System.Net.IPEndPoint, TlsKeyExchanges, TlsCertificate[])"/> takes them.</param>
+    /// <param name="certificates">Who the server is, as the same takes them. The host renews them (<see cref="TlsCertificate.Renew"/>).</param>
+    /// <param name="cryptography">By whose algorithms, or null: those of the system.</param>
+    /// <exception cref="ArgumentException">There is no key exchange or no certificate, one that no client would get, or they do not offer the same versions of HTTP.</exception>
+    /// <exception cref="PlatformNotSupportedException">A key exchange is not to be had here (<see cref="TlsCryptography.Supports"/>).</exception>
+    public static Task ServeAsync(IDuplexPipe transport, Router router, ConnectionWatch watch, TlsKeyExchanges keyExchanges, IReadOnlyList<TlsCertificate> certificates, TlsCryptography? cryptography = null)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(watch);
         router.Close();
-        TlsOffer offer = TlsOffer.Of(tls, cryptography ?? TlsCryptography.DotNet);
+        TlsOffer offer = TlsOffer.Of(keyExchanges, certificates, cryptography ?? TlsCryptography.OfSystem);
         offer.ThrowUnlessSupported();
         return ServeTls(transport, router, watch, offer);
     }

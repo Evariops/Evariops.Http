@@ -7,10 +7,10 @@ namespace Evariops.Http.Tls;
 /// <summary>
 /// The server's side of a handshake of TLS 1.3 (RFC 9846, 2), and of no version before. It takes the messages of the client as they come and gives those of the
 /// server and the secrets: how they travel is the carrier's to know, whether by TCP or, as RFC 9001 wants it, by QUIC. The client is not asked for a
-/// certificate, and may go on with a session that it was given (<see cref="Sessions"/>), always by a new exchange of keys. The two agree on a profile that both have
-/// (<see cref="TlsProfile"/>), and on nothing between two of them: a client without all of one has nothing in common with this.
+/// certificate, and may go on with a session that it was given (<see cref="Sessions"/>), always by a new exchange of keys. The two agree on the best
+/// key exchange that both have (<see cref="TlsKeyExchanges"/>), and on a certificate that the client takes (<see cref="TlsSignature"/>).
 /// </summary>
-/// <param name="offer">Who the server is, by which profiles, and the protocols above that it speaks.</param>
+/// <param name="offer">The key exchanges of the server, who it is, and the protocols above that it speaks.</param>
 /// <param name="carrier">What carries it.</param>
 /// <param name="quicParameters">What the server says of the transport, when that is QUIC, or null.</param>
 internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier, byte[]? quicParameters = null) : IDisposable
@@ -116,12 +116,11 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         if (_start is not null && !hello.ServerName.SequenceEqual(ServerName))
             throw new TlsException(TlsAlert.IllegalParameter, "The second hello is for another host.");
         ServerName = hello.ServerName.ToArray();
-        _identity = Choose(hello);
-        _group ??= Best(Profile, hello)!;
-        KeySchedule keys = _keys ??= new KeySchedule(offer.Cryptography, TlsProfile.Hash);
+        Choose(hello);
+        KeySchedule keys = _keys ??= new KeySchedule(offer.Cryptography, TlsSuite.Hash);
         HasEarlyData = hello.HasEarlyData;
         WantsDisguise = !hello.SessionId.IsEmpty;
-        if (!hello.TryFindShare(_group.Number, out ReadOnlySpan<byte> theirs))
+        if (!hello.TryFindShare(_group!.Number, out ReadOnlySpan<byte> theirs))
         {
             if (_start is not null)
                 throw new TlsException(TlsAlert.IllegalParameter, "The second hello has not the key that was asked.");
@@ -137,39 +136,35 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         Answer(hello, theirs);
     }
 
-    private TlsProfile Profile => _identity!.Profile;
-
     /// <summary>
-    /// Who the server is for this client: by its host, and by the profiles that it has all of (<see cref="TlsOffer.Find"/>). One that has a session may say nothing of signatures, for it may need
-    /// none (RFC 9846, 9.2). Who lies between cannot take the strict profile, nor the host, out of a hello unseen: what the server signs, and what both
-    /// finish with, is all that was said.
+    /// The key exchange with this client, the best that it has whether it sent its key or not, and who the server is for it: by its host, and by the signatures that it takes (<see cref="TlsOffer.Find"/>). One that has a session may
+    /// say nothing of signatures, for it may need none (RFC 9846, 9.2). Who lies between cannot take a key exchange, nor a signature or the host, out of a hello unseen: what the server signs, and what both finish with, is all that
+    /// was said. A second hello is held to what the first has led to.
     /// </summary>
-    private ServerIdentity Choose(in ClientHello hello)
+    private void Choose(in ClientHello hello)
     {
-        if (ClientHello.Has(hello.Suites, TlsProfile.Suite))
+        TlsGroup? group = _group is null ? Best(hello) : ClientHello.Has(hello.Groups, _group.Number) ? _group : null;
+        if (group is null || !ClientHello.Has(hello.Suites, TlsSuite.Number))
+            throw NothingInCommon(hello, group);
+        _group = group;
+        for (int bySession = 0; bySession < (hello.HasPreSharedKey ? 2 : 1); bySession++)
         {
-            for (int bySession = 0; bySession < (hello.HasPreSharedKey ? 2 : 1); bySession++)
-            {
-                uint has = 0;
-                foreach (TlsProfile profile in offer.Profiles)
-                    has |= HasAllOf(profile, hello, bySession > 0) ? profile.Bit : 0;
-                if (_identity is null && offer.Find(hello.ServerName, has) is { } one)
-                    return one;
-                if (_identity is not null && (has & Profile.Bit) != 0)
-                    return _identity;
-            }
+            uint takes = 0;
+            foreach (TlsSignature signature in offer.Signatures)
+                takes |= bySession > 0 || ClientHello.Has(hello.Schemes, signature.Scheme) ? signature.Bit : 0;
+            _identity ??= offer.Find(hello.ServerName, takes, group);
+            if (_identity is not null && (takes & Signature.Bit) != 0)
+                return;
         }
 
-        throw NothingInCommon(hello);
+        throw NothingInCommon(hello, group);
     }
 
-    private static bool HasAllOf(TlsProfile profile, in ClientHello hello, bool bySession) =>
-        Best(profile, hello) is not null && (bySession || ClientHello.Has(hello.Schemes, profile.Scheme));
+    private TlsSignature Signature => _identity!.Signature;
 
-    /// <summary>The best key exchange of a profile that the client has, whether it sent its key or not.</summary>
-    private static TlsGroup? Best(TlsProfile profile, in ClientHello hello)
+    private TlsGroup? Best(in ClientHello hello)
     {
-        foreach (TlsGroup group in profile.Groups)
+        foreach (TlsGroup group in offer.Groups)
         {
             if (ClientHello.Has(hello.Groups, group.Number))
                 return group;
@@ -178,20 +173,10 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         return null;
     }
 
-    /// <summary>What the client lacks, of what the certificates of this endpoint take. Whoever runs the server is told: this is how old browsers end.</summary>
-    private TlsException NothingInCommon(in ClientHello hello)
-    {
-        bool hasGroup = false, isPostQuantum = true;
-        foreach (TlsProfile profile in offer.Profiles)
-        {
-            hasGroup |= Best(profile, hello) is not null;
-            isPostQuantum &= profile != TlsProfile.Compatible;
-        }
-
-        return new(TlsAlert.HandshakeFailure, !ClientHello.Has(hello.Suites, TlsProfile.Suite) ? "The client does not have AES-256-GCM."
-            : !hasGroup ? isPostQuantum ? "The client has no post-quantum key exchange that the server takes." : "The client has no key exchange that the server takes."
-            : "The client does not take a certificate that is signed as the server's.");
-    }
+    /// <summary>What the client lacks, of what this endpoint takes. Whoever runs the server is told: this is how old browsers end.</summary>
+    private TlsException NothingInCommon(in ClientHello hello, TlsGroup? group) => new(TlsAlert.HandshakeFailure, !ClientHello.Has(hello.Suites, TlsSuite.Number) ? "The client does not have AES-256-GCM."
+        : group is null ? (offer.KeyExchanges & TlsKeyExchanges.X25519) == 0 ? "The client has no post-quantum key exchange that the server takes." : "The client has no key exchange that the server takes."
+        : "The client does not take a certificate that is signed as the server's.");
 
     /// <summary>
     /// Adds the hello to what was said, and goes on with the first of the sessions of the client that is one of the server's and still good. When there is none, the server
@@ -224,8 +209,8 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
             return;
         if (!hello.HasSchemes)
             throw new TlsException(TlsAlert.MissingExtension, "The client has no session to go on with, and takes no signature.");
-        if (!ClientHello.Has(hello.Schemes, Profile.Scheme))
-            throw NothingInCommon(hello);
+        if (!ClientHello.Has(hello.Schemes, Signature.Scheme))
+            throw NothingInCommon(hello, _group);
         _since = _identity!.Sessions.Now;
     }
 
@@ -347,7 +332,7 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         _out.Write(random);
         _out.Write([(byte)session.Length]);
         _out.Write(session);
-        WriteShort(TlsProfile.Suite);
+        WriteShort(TlsSuite.Number);
         _out.Write([0]); // it does not compress
         WriteShort((_resumed >= 0 ? 6 : 0) + 6 + 4 + share.Length);
         if (_resumed >= 0)
@@ -399,8 +384,8 @@ internal sealed class ServerHandshake(TlsOffer offer, IHandshakeCarrier carrier,
         _keys.Said(content[(64 + what.Length)..]);
 
         int at = Begin(HandshakeType.CertificateVerify);
-        WriteShort(Profile.Scheme);
-        Span<byte> room = _out.GetSpan(2 + TlsProfile.MostSignature);
+        WriteShort(Signature.Scheme);
+        Span<byte> room = _out.GetSpan(2 + TlsSignature.Most);
         int length = _identity!.Sign(offer.Cryptography, content, room[2..]);
         BinaryPrimitives.WriteUInt16BigEndian(room, (ushort)length);
         _out.Advance(2 + length);

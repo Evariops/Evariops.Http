@@ -4,9 +4,9 @@ using static Evariops.Http.Conformance.TlsWire;
 
 namespace Evariops.Http.Conformance;
 
-public sealed class StrictTlsSessions() : TlsSessions(isStrict: true);
+public sealed class CnsaTlsSessions() : TlsSessions(isCnsa: true);
 
-public sealed class WebTlsSessions() : TlsSessions(isStrict: false);
+public sealed class BrowserTlsSessions() : TlsSessions(isCnsa: false);
 
 /// <summary>What RFC 9846 wants of the sessions that a client may go on with (4.3.9, 4.3.11, 4.7.1), and what the server holds to beside: how long they last, and that none is taken by halves.</summary>
 public abstract class TlsSessions : IDisposable
@@ -26,15 +26,15 @@ public abstract class TlsSessions : IDisposable
     }
 
     private readonly Clock _clock = new();
-    private readonly TlsProfile _profile;
+    private readonly TlsSignature _kind;
     private readonly TestIdentity _identity;
     private readonly List<TlsClient> _clients = [];
 
-    protected TlsSessions(bool isStrict)
+    protected TlsSessions(bool isCnsa)
     {
-        _profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        Assert.SkipUnless(_profile.IsSupported, "The cryptography below has not all of the profile.");
-        _identity = new TestIdentity(_profile, clock: _clock);
+        _kind = isCnsa ? TlsSignature.MLDsa87 : TlsSignature.EcdsaP384;
+        Assert.SkipUnless(TlsCryptography.OfSystem.Supports(_kind), "The cryptography below has not all of this.");
+        _identity = new TestIdentity(_kind, clock: _clock);
     }
 
     public void Dispose()
@@ -47,7 +47,7 @@ public abstract class TlsSessions : IDisposable
 
     private TlsClient NewClient(params byte[] modes)
     {
-        var client = new TlsClient(_profile == TlsProfile.Strict);
+        var client = new TlsClient(_kind == TlsSignature.MLDsa87);
         _clients.Add(client);
         if (modes.Length > 0)
             client.Hello.Also(PskModes, modes);
@@ -208,7 +208,7 @@ public abstract class TlsSessions : IDisposable
     public async Task A_session_is_of_one_certificate()
     {
         TlsClient.Session session = (await AgreeAsync()).Sessions[0];
-        using var other = new TestIdentity(_profile, clock: _clock);
+        using var other = new TestIdentity(_kind, clock: _clock);
         TlsClient client = NewClient();
         await AgreeAsync(client, other.Server, client.SayHello([session]));
         Assert.Equal(s_certified, client.Flight);

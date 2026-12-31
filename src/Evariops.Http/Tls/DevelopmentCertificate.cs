@@ -28,7 +28,7 @@ internal static class DevelopmentCertificate
         using FileStream alone = Lock(Path.Combine(directory, "localhost.lock")); // several applications may begin together, and the two files go together
         if (!IsGood(certificate, key, clock.GetUtcNow()))
             Make(certificate, key, clock.GetUtcNow());
-        return new TlsCertificate(certificate, key, TlsProfile.Web, offersHttp2: true, clock);
+        return new TlsCertificate(certificate, key, offersHttp2: true, clock);
     }
 
     private static FileStream Lock(string file)
@@ -64,7 +64,7 @@ internal static class DevelopmentCertificate
 
     private static void Make(string certificateFile, string keyFile, DateTimeOffset now)
     {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384); // as TlsProfile.Web has it
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384); // which browsers take
         var request = new CertificateRequest("CN=localhost, O=Evariops.Http development", key, HashAlgorithmName.SHA384);
         var names = new SubjectAlternativeNameBuilder();
         names.AddDnsName("localhost");

@@ -25,7 +25,7 @@ public abstract class Http3Tests : IAsyncDisposable
 
     private readonly TaskCompletionSource _began = new(TaskCreationOptions.RunContinuationsAsynchronously), _goesOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _failed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TestIdentity _strict = new(), _web = new(TlsProfile.Web);
+    private readonly TestIdentity _cnsa = new(), _web = new(TlsSignature.EcdsaP384);
     private readonly List<OpenSslQuic> _clients = [];
     private readonly Router _router;
     private HttpServer _server;
@@ -97,7 +97,7 @@ public abstract class Http3Tests : IAsyncDisposable
         foreach (OpenSslQuic client in _clients)
             await client.DisposeAsync();
         await _server.DisposeAsync();
-        _strict.Dispose();
+        _cnsa.Dispose();
         _web.Dispose();
     }
 
@@ -114,23 +114,23 @@ public abstract class Http3Tests : IAsyncDisposable
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
     /// <summary>The certificates that can be had here: that of browsers needs .NET 11, or AWS-LC.</summary>
-    private TlsCertificate[] Certificates => _cryptography.Supports(TlsProfile.Web) ? [_strict.ToCertificate(), _web.ToCertificate()] : [_strict.ToCertificate()];
+    private TlsCertificate[] Certificates => _cryptography.Supports(TlsSignature.EcdsaP384) ? [_cnsa.ToCertificate(), _web.ToCertificate()] : [_cnsa.ToCertificate()];
 
     private HttpServer NewServer(int mostConnections = int.MaxValue, int? ofOneAddress = null) =>
         new(_router, new HttpServerOptions { Transport = _transport, Limits = new() { MaxConcurrentConnections = mostConnections, MaxConcurrentConnectionsPerAddress = ofOneAddress }, Cryptography = _cryptography });
 
     private void Start(int mostConnections = int.MaxValue, int? ofOneAddress = null)
     {
-        _server = NewServer(mostConnections, ofOneAddress).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Certificates);
+        _server = NewServer(mostConnections, ofOneAddress).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Certificates.Usual(), Certificates);
         _server.Start();
         Assert.True(_transport == HttpTransport.Automatic || _server.IsOnRings == (_transport == HttpTransport.Rings));
     }
 
-    /// <summary>A client of one profile or the other, that says of itself what it has to.</summary>
-    private async Task<OpenSslQuic> ConnectAsync(bool isStrict = true, IPEndPoint? address = null)
+    /// <summary>A client as browsers are, or of CNSA 2.0, that says of itself what it has to.</summary>
+    private async Task<OpenSslQuic> ConnectAsync(bool isCnsa = true, IPEndPoint? address = null)
     {
-        Assert.SkipUnless(isStrict || _cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
-        OpenSslQuic client = await OpenSslQuic.ConnectAsync(address ?? _server.Addresses[0], isStrict ? _strict.CertificateFile : _web.CertificateFile, isStrict ? "MLKEM1024" : "X25519MLKEM768");
+        Assert.SkipUnless(isCnsa || _cryptography.Supports(TlsSignature.EcdsaP384), "The cryptography below has not all of this.");
+        OpenSslQuic client = await OpenSslQuic.ConnectAsync(address ?? _server.Addresses[0], isCnsa ? _cnsa.CertificateFile : _web.CertificateFile, isCnsa ? "MLKEM1024" : "X25519MLKEM768");
         lock (_clients)
             _clients.Add(client);
         OpenSslQuic.Stream control = await client.OpenAsync(isBidirectional: false);
@@ -171,10 +171,10 @@ public abstract class Http3Tests : IAsyncDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Requests_are_served_over_one_connection(bool isStrict)
+    public async Task Requests_are_served_over_one_connection(bool isCnsa)
     {
         Start();
-        OpenSslQuic client = await ConnectAsync(isStrict);
+        OpenSslQuic client = await ConnectAsync(isCnsa);
         for (int i = 0; i < 20; i++)
             await AssertHelloAsync(client);
         Assert.Equal(404, (await AskAsync(client, "/nowhere")).Status);
@@ -185,9 +185,9 @@ public abstract class Http3Tests : IAsyncDisposable
     [Fact]
     public async Task An_older_client_is_served_where_it_may_be()
     {
-        Assert.SkipUnless(_cryptography.Supports(TlsProfile.Compatible), "The cryptography below has not all of the profile.");
-        using var identity = new TestIdentity(TlsProfile.Compatible);
-        _server = NewServer().ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), identity.ToCertificate());
+        Assert.SkipUnless(_cryptography.Supports(TlsSignature.Rsa), "The cryptography below has not all of this.");
+        using var identity = new TestIdentity(TlsSignature.Rsa);
+        _server = NewServer().ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), identity.Exchanges, identity.ToCertificate());
         _server.Start();
         foreach (string groups in (string[])["X25519", "X25519MLKEM768"])
         {
@@ -272,13 +272,13 @@ public abstract class Http3Tests : IAsyncDisposable
         IPEndPoint address;
         for (int attempt = 1; ; attempt++)
         {
-            await using (HttpServer first = NewServer().Listen(new IPEndPoint(IPAddress.IPv6Any, 0), Certificates))
+            await using (HttpServer first = NewServer().Listen(new IPEndPoint(IPAddress.IPv6Any, 0), Certificates.Usual(), Certificates))
             {
                 first.Start();
                 address = new IPEndPoint(IPAddress.IPv6Any, first.Addresses[0].Port); // which is free once it has stopped
             }
 
-            _server = NewServer().Listen(address, Certificates).ListenHttp3(address, Certificates);
+            _server = NewServer().Listen(address, Certificates.Usual(), Certificates).ListenHttp3(address, Certificates.Usual(), Certificates);
             try
             {
                 _server.Start();
@@ -295,7 +295,7 @@ public abstract class Http3Tests : IAsyncDisposable
             var there = new IPEndPoint(host, address.Port);
             foreach (string protocol in (string[])["http/1.1", "h2"])
             {
-                using var client = new HttpClient(OpenSslStream.Handler(there, _strict.CertificateFile, protocol));
+                using var client = new HttpClient(OpenSslStream.Handler(there, _cnsa.CertificateFile, protocol));
                 var request = new HttpRequestMessage(HttpMethod.Get, "http://localhost/hello") { Version = protocol == "h2" ? HttpVersion.Version20 : HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
                 using HttpResponseMessage response = await client.SendAsync(request, Cancelled);
                 Assert.Equal((request.Version, "hello"), (response.Version, await response.Content.ReadAsStringAsync(Cancelled)));
@@ -332,7 +332,7 @@ public abstract class Http3Tests : IAsyncDisposable
 
     // ---- Who may connect --------------------------------------------------------------------------------------------------
 
-    /// <summary>X25519 alone is no profile, and there is no third one.</summary>
+    /// <summary>X25519 alone is not taken, unless the endpoint names it.</summary>
     [Theory]
     [InlineData("X25519", "h3")]
     [InlineData("P-384", "h3")]
@@ -340,7 +340,7 @@ public abstract class Http3Tests : IAsyncDisposable
     public async Task A_client_of_no_profile_is_refused(string groups, string protocol)
     {
         Start();
-        await Assert.ThrowsAsync<IOException>(() => OpenSslQuic.ConnectAsync(_server.Addresses[0], _strict.CertificateFile, groups, protocol));
+        await Assert.ThrowsAsync<IOException>(() => OpenSslQuic.ConnectAsync(_server.Addresses[0], _cnsa.CertificateFile, groups, protocol));
         await AssertHelloAsync(await ConnectAsync());
         Assert.Equal(1, _server.ConnectionCount);
     }
@@ -354,7 +354,7 @@ public abstract class Http3Tests : IAsyncDisposable
         OpenSslQuic first = await ConnectAsync();
         await AssertHelloAsync(first);
         await AssertHelloAsync(await ConnectAsync());
-        OpenSslQuic third = await OpenSslQuic.ConnectAsync(_server.Addresses[0], _strict.CertificateFile);
+        OpenSslQuic third = await OpenSslQuic.ConnectAsync(_server.Addresses[0], _cnsa.CertificateFile);
         Assert.Equal(0x107, await third.ClosedAsync());
         await third.DisposeAsync();
         first.Close(0x100);
@@ -368,7 +368,7 @@ public abstract class Http3Tests : IAsyncDisposable
     public async Task A_port_is_of_one_endpoint()
     {
         Start();
-        await using HttpServer second = NewServer().ListenHttp3(_server.Addresses[0], Certificates);
+        await using HttpServer second = NewServer().ListenHttp3(_server.Addresses[0], Certificates.Usual(), Certificates);
         Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(second.Start).SocketErrorCode);
         Assert.Empty(second.Addresses);
         await AssertHelloAsync(await ConnectAsync());
@@ -377,10 +377,12 @@ public abstract class Http3Tests : IAsyncDisposable
     [Fact]
     public void An_endpoint_has_certificates_that_clients_may_get()
     {
-        Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0)));
-        Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), _strict.ToCertificate(), _strict.ToCertificate()));
-        Assert.Throws<ArgumentNullException>(() => _server.ListenHttp3(null!, _strict.ToCertificate()));
-        _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), _strict.ToCertificate(offersHttp2: true), _web.ToCertificate(offersHttp2: false)); // which is not said here
+        const TlsKeyExchanges Any = TlsKeyExchanges.MLKem1024;
+        Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Any));
+        Assert.Throws<ArgumentOutOfRangeException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), 0, _cnsa.ToCertificate()));
+        Assert.Throws<ArgumentException>(() => _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Any, _cnsa.ToCertificate(), _cnsa.ToCertificate()));
+        Assert.Throws<ArgumentNullException>(() => _server.ListenHttp3(null!, Any, _cnsa.ToCertificate()));
+        _server.ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), Any, _cnsa.ToCertificate(offersHttp2: true), _web.ToCertificate(offersHttp2: false)); // which is not said here
     }
 
     // ---- Stopping --------------------------------------------------------------------------------------------------
@@ -408,7 +410,7 @@ public abstract class Http3Tests : IAsyncDisposable
         Assert.False(stopped.IsCompleted);
 
         // Nobody else comes in, and is told so at once
-        Assert.Contains("(2)", (await Assert.ThrowsAsync<IOException>(() => OpenSslQuic.ConnectAsync(_server.Addresses[0], _strict.CertificateFile))).Message);
+        Assert.Contains("(2)", (await Assert.ThrowsAsync<IOException>(() => OpenSslQuic.ConnectAsync(_server.Addresses[0], _cnsa.CertificateFile))).Message);
         _goesOn.SetResult();
         AssertIsLarge((await answer).Body);
         client.Close(0x100);

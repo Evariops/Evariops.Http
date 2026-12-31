@@ -5,7 +5,7 @@ using static Evariops.Http.Conformance.QuicClient;
 namespace Evariops.Http.Conformance;
 
 /// <summary>What the server does about packets that do not come, and about time that goes by (RFC 9002; RFC 9000, 8.1, 10 and 13.3), packet by packet.</summary>
-public sealed class QuicLosses(StrictIdentity strict) : IClassFixture<StrictIdentity>, IDisposable
+public sealed class QuicLosses(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>, IDisposable
 {
     private const int Second = 1_000_000;
 
@@ -26,7 +26,7 @@ public sealed class QuicLosses(StrictIdentity strict) : IClassFixture<StrictIden
 
     private QuicClient Client(QuicLimits? limits = null, byte[]? parameters = null)
     {
-        var client = new QuicClient(strict.Identity, limits, parameters ?? s_wide);
+        var client = new QuicClient(cnsa.Identity, limits, parameters ?? s_wide);
         _clients.Add(client);
         return client;
     }
@@ -527,7 +527,7 @@ public sealed class QuicLosses(StrictIdentity strict) : IClassFixture<StrictIden
     [Fact]
     public void The_key_before_is_forgotten()
     {
-        var client = new QuicClient(strict.Identity, null, s_wide) { UpdatesAfter = 10 };
+        var client = new QuicClient(cnsa.Identity, null, s_wide) { UpdatesAfter = 10 };
         _clients.Add(client);
         client.Connect();
         byte[] late = client.Packet(Application, Stream(0, 0, [1])), tooLate = client.Packet(Application, Stream(4, 0, [1]));

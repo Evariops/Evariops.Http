@@ -33,17 +33,14 @@ public static class HttpServerExtensions
     /// </summary>
     /// <param name="server">The server.</param>
     /// <param name="address">Where to listen: the port of an endpoint of TLS may be taken again, since that one is of TCP.</param>
-    /// <param name="tls">
-    /// A certificate, whose profile clients are to have (<see cref="TlsProfile"/>); or several, of either profile and of any hosts, as <see cref="HttpServer.Listen(IPEndPoint, TlsCertificate[])"/> takes them. The versions of HTTP that
-    /// they offer are those of other endpoints, and not of this one.
-    /// </param>
+    /// <param name="keyExchanges">Those that clients may have, as <see cref="HttpServer.Listen(IPEndPoint, TlsKeyExchanges, TlsCertificate[])"/> takes them.</param>
+    /// <param name="certificates">Who the server is, as the same takes them. The versions of HTTP that they offer are those of other endpoints, and not of this one.</param>
     /// <returns>The server.</returns>
-    /// <exception cref="ArgumentException">There is no certificate, or one that no client would get.</exception>
-    public static HttpServer ListenHttp3(this HttpServer server, IPEndPoint address, params TlsCertificate[] tls)
+    /// <exception cref="ArgumentException">There is no key exchange or no certificate, or one that no client would get.</exception>
+    public static HttpServer ListenHttp3(this HttpServer server, IPEndPoint address, TlsKeyExchanges keyExchanges, params TlsCertificate[] certificates)
     {
         ArgumentNullException.ThrowIfNull(server);
-        ArgumentNullException.ThrowIfNull(tls);
-        TlsOffer offer = TlsOffer.Of(tls, server.Cryptography, "h3"u8.ToArray());
+        TlsOffer offer = TlsOffer.Of(keyExchanges, certificates, server.Cryptography, "h3"u8.ToArray());
         return server.Listen(address, offer, context => new QuicEndpoint(address, offer, context));
     }
 }

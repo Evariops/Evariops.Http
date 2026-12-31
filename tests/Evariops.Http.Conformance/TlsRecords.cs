@@ -5,9 +5,9 @@ using static Evariops.Http.Conformance.TlsWire;
 
 namespace Evariops.Http.Conformance;
 
-public sealed class StrictTlsRecords() : TlsRecords(isStrict: true);
+public sealed class CnsaTlsRecords() : TlsRecords(isCnsa: true);
 
-public sealed class WebTlsRecords() : TlsRecords(isStrict: false);
+public sealed class BrowserTlsRecords() : TlsRecords(isCnsa: false);
 
 /// <summary>
 /// What RFC 9846 wants of the records of a client over TCP: each wrong one ends the connection with the alert that it names. Nothing is said behind that (6.2), not even
@@ -21,12 +21,12 @@ public abstract class TlsRecords : IDisposable
     private readonly TestIdentity _identity;
     private readonly TlsClient _client;
 
-    protected TlsRecords(bool isStrict)
+    protected TlsRecords(bool isCnsa)
     {
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        Assert.SkipUnless(profile.IsSupported, "The cryptography below has not all of the profile.");
-        _identity = new TestIdentity(profile);
-        _client = new TlsClient(isStrict);
+        TlsSignature kind = isCnsa ? TlsSignature.MLDsa87 : TlsSignature.EcdsaP384;
+        Assert.SkipUnless(TlsCryptography.OfSystem.Supports(kind), "The cryptography below has not all of this.");
+        _identity = new TestIdentity(kind);
+        _client = new TlsClient(isCnsa);
     }
 
     public void Dispose()
@@ -178,7 +178,7 @@ public abstract class TlsRecords : IDisposable
         {
             foreach (byte change in (byte[])[1, 0x80, 0xFF])
             {
-                using var client = new TlsClient(_identity.Server.Profile == TlsProfile.Strict);
+                using var client = new TlsClient(_identity.Server.Signature == TlsSignature.MLDsa87);
                 var server = new TlsEcho(_identity.Server);
                 await server.SendAsync(client.SayHello());
                 client.Hear(server.TakeAnswer());

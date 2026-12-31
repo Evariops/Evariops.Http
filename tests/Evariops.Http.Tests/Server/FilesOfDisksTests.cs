@@ -67,7 +67,7 @@ public sealed class FilesOfDisksTests : IDisposable
             .Listen(new IPEndPoint(IPAddress.Loopback, 0))
             .ListenHttp2(new IPEndPoint(IPAddress.Loopback, 0));
         if (tls.Length > 0)
-            server.Listen(new IPEndPoint(IPAddress.Loopback, 0), tls);
+            server.Listen(new IPEndPoint(IPAddress.Loopback, 0), tls.Usual(), tls);
         server.Start();
         return server;
     }
@@ -122,10 +122,10 @@ public sealed class FilesOfDisksTests : IDisposable
     [InlineData(By.Sockets)]
     public async Task A_file_goes_through_TLS(By by)
     {
-        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
+        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsSignature.EcdsaP384), "The cryptography below has not all of this.");
         byte[] content = Bytes(3_012_345);
         Make(Path.Combine(_onDisk, "a"), content);
-        using var identity = new TestIdentity(TlsProfile.Web);
+        using var identity = new TestIdentity(TlsSignature.EcdsaP384);
         await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk)), by, identity.ToCertificate());
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {
@@ -148,12 +148,12 @@ public sealed class FilesOfDisksTests : IDisposable
     [MemberData(nameof(Parts))]
     public async Task A_part_of_a_file_arrives_whole(By by, int size, bool isTls)
     {
-        Assert.SkipUnless(!isTls || UnderTest.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
+        Assert.SkipUnless(!isTls || UnderTest.Cryptography.Supports(TlsSignature.EcdsaP384), "The cryptography below has not all of this.");
         byte[] content = Bytes(size);
         string path = Path.Combine(_onDisk, "a");
         Make(path, content);
         await Task.Delay(150, Cancelled);
-        using var identity = new TestIdentity(TlsProfile.Web);
+        using var identity = new TestIdentity(TlsSignature.EcdsaP384);
         var cache = new FileCache();
         await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk, cache)), by, isTls ? [identity.ToCertificate()] : []);
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])

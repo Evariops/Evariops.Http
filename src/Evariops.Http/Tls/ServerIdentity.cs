@@ -19,13 +19,12 @@ internal enum HostMatch
 /// <summary>Who the server is: its certificate with those that vouch for it, as clients are sent them, and the key that signs for it.</summary>
 internal sealed class ServerIdentity : IDisposable
 {
-    private const int LeastRsa = 2048;
 
     private readonly X509Certificate2 _certificate;
     private readonly ConcurrentDictionary<TlsCryptography, TlsSigner> _signers = new(); // one for each that a server has, and they are one or two
 
-    /// <summary>What its clients are to have.</summary>
-    public TlsProfile Profile { get; }
+    /// <summary>How it signs, which is by the key that the certificate is of.</summary>
+    public TlsSignature Signature { get; }
 
     /// <summary>What its clients may go on with.</summary>
     public Sessions Sessions { get; }
@@ -44,26 +43,23 @@ internal sealed class ServerIdentity : IDisposable
 
     /// <param name="certificates">The certificate, then those that vouch for it, in PEM.</param>
     /// <param name="key">Its private key, in PEM.</param>
-    /// <param name="profile">What its clients are to have. The certificate goes with it.</param>
+    /// <param name="before">How the certificate signed that this one takes the place of, or null: there was none. A certificate is renewed, and does not become another kind of one without a word.</param>
     /// <param name="clock">What the sessions are timed by.</param>
     /// <exception cref="CryptographicException">They are not, or do not go together.</exception>
-    /// <exception cref="NotSupportedException">The key is not of the profile.</exception>
+    /// <exception cref="NotSupportedException">The key is none that a server signs with here, or is of another kind than before.</exception>
     /// <exception cref="PlatformNotSupportedException">The system's cryptography does not know such a key.</exception>
-    public ServerIdentity(string certificates, string key, TlsProfile profile, TimeProvider clock)
+    public ServerIdentity(string certificates, string key, TlsSignature? before, TimeProvider clock)
     {
         Sessions = new Sessions(clock);
-        Profile = profile;
-        if (Profile == TlsProfile.Strict && !MLDsa.IsSupported)
-            throw new PlatformNotSupportedException("The system's cryptography does not know ML-DSA, which comes with OpenSSL 3.5, or with an up-to-date Windows 11 or Server 2025.");
         var chain = new X509Certificate2Collection();
         chain.ImportFromPem(certificates);
         try
         {
             if (chain.Count == 0)
                 throw new CryptographicException("The file of the certificate has none.");
-            if (!IsOfProfile(chain[0]))
-                throw new NotSupportedException(Profile == TlsProfile.Strict ? "The key of a certificate is of ML-DSA-87, and of nothing else."
-                    : Profile == TlsProfile.Web ? "The key of a certificate for browsers is on the curve P-384." : $"The key of a certificate for older clients is of RSA, and has {LeastRsa} bits or more.");
+            Signature = SignatureOf(chain[0]);
+            if (before is not null && Signature != before)
+                throw new NotSupportedException($"The certificate was of {before.Name}, and is of {Signature.Name} now: a server is told of that by starting again.");
             _certificate = X509Certificate2.CreateFromPem(certificates, key);
             Message = Write(chain);
             Hosts = HostsOf(_certificate);
@@ -84,23 +80,45 @@ internal sealed class ServerIdentity : IDisposable
     private static MLDsa? PublicKeyOf(X509Certificate2 certificate) => certificate.GetMLDsaPublicKey();
 #pragma warning restore SYSLIB5006
 
-    private bool IsOfProfile(X509Certificate2 certificate)
+    /// <summary>How a certificate has its server sign: that is by its key, and there are three that are taken.</summary>
+    private static TlsSignature SignatureOf(X509Certificate2 certificate)
     {
-        const string P384 = "1.3.132.0.34", Rsa = "1.2.840.113549.1.1.1"; // one that is for PSS alone has another name, and another scheme
-        if (Profile == TlsProfile.Strict)
+        const string MlDsa87 = "2.16.840.1.101.3.4.3.19", Ec = "1.2.840.10045.2.1", P384 = "1.3.132.0.34", Rsa = "1.2.840.113549.1.1.1"; // one of RSA for PSS alone has another name, and another scheme
+        string? kind = certificate.PublicKey.Oid.Value, what = null;
+        switch (kind)
         {
-            using MLDsa? key = PublicKeyOf(certificate);
-            return key?.Algorithm == MLDsaAlgorithm.MLDsa87;
+            case MlDsa87 when !MLDsa.IsSupported:
+                throw new PlatformNotSupportedException("The system's cryptography does not know ML-DSA, which comes with OpenSSL 3.5, or with an up-to-date Windows 11 or Server 2025.");
+            case MlDsa87:
+                using (MLDsa? lattice = PublicKeyOf(certificate))
+                {
+                    if (lattice?.Algorithm == MLDsaAlgorithm.MLDsa87)
+                        return TlsSignature.MLDsa87;
+                }
+
+                break;
+            case Ec:
+                using (ECDsa? point = certificate.GetECDsaPublicKey())
+                {
+                    Oid? curve = point?.ExportParameters(includePrivateParameters: false).Curve.Oid;
+                    if (curve?.Value == P384)
+                        return TlsSignature.EcdsaP384;
+                    what = $"ECDSA on the curve {curve?.FriendlyName ?? curve?.Value}";
+                }
+
+                break;
+            case Rsa:
+                using (RSA? numbers = certificate.GetRSAPublicKey())
+                {
+                    if (numbers?.KeySize >= TlsSignature.LeastRsa)
+                        return TlsSignature.Rsa;
+                    what = $"RSA of {numbers?.KeySize} bits";
+                }
+
+                break;
         }
 
-        if (Profile == TlsProfile.Compatible)
-        {
-            using RSA? numbers = certificate.PublicKey.Oid.Value == Rsa ? certificate.GetRSAPublicKey() : null;
-            return numbers?.KeySize >= LeastRsa;
-        }
-
-        using ECDsa? point = certificate.GetECDsaPublicKey();
-        return point?.ExportParameters(includePrivateParameters: false).Curve.Oid.Value == P384;
+        throw new NotSupportedException($"The key of a certificate is of ML-DSA-87, of ECDSA on the curve P-384, or of RSA with {TlsSignature.LeastRsa} bits or more, and this one is of {what ?? certificate.PublicKey.Oid.FriendlyName ?? kind}.");
     }
 
     /// <summary>What it says of its subject elsewhere is no host: clients look here alone (RFC 9525, 2).</summary>
@@ -154,7 +172,7 @@ internal sealed class ServerIdentity : IDisposable
 
     /// <summary>Signs by whose algorithms the server has, and gives the bytes of the signature.</summary>
     public int Sign(TlsCryptography cryptography, ReadOnlySpan<byte> content, Span<byte> into) =>
-        _signers.GetOrAdd(cryptography, static (c, identity) => c.NewSigner(identity._certificate, identity.Profile), this).Sign(content, into);
+        _signers.GetOrAdd(cryptography, static (c, identity) => c.NewSigner(identity._certificate, identity.Signature), this).Sign(content, into);
 
     public void Dispose()
     {

@@ -16,19 +16,22 @@ internal sealed class TestIdentity : IDisposable
     public TlsCertificate Server { get; }
 
     /// <summary>What an endpoint is given.</summary>
-    public TlsCertificate ToCertificate(bool offersHttp2 = true) => new(CertificateFile, KeyFile, Server.Profile, offersHttp2);
+    public TlsCertificate ToCertificate(bool offersHttp2 = true) => new(CertificateFile, KeyFile, offersHttp2);
 
-    /// <param name="profile">What the server is told, or null: nothing.</param>
-    /// <param name="key">The key of the certificate, when it is not that of the profile.</param>
+    /// <summary>The key exchanges that its clients have most often, for a test that is of something else.</summary>
+    public TlsKeyExchanges Exchanges => Server.Signature.Exchanges;
+
+    /// <param name="signature">How the server signs, by ML-DSA-87 unless this says otherwise.</param>
+    /// <param name="key">The key of the certificate, when it is to be another of its kind, or of none.</param>
     /// <param name="clock">What its sessions are timed by.</param>
     /// <param name="hosts">What the certificate is of, when it is not <c>localhost</c>.</param>
-    public TestIdentity(TlsProfile? profile = null, string? key = null, TimeProvider? clock = null, string[]? hosts = null)
+    public TestIdentity(TlsSignature? signature = null, string? key = null, TimeProvider? clock = null, string[]? hosts = null)
     {
-        (_key, _hosts) = (key ?? (profile == TlsProfile.Web ? "P-384" : profile == TlsProfile.Compatible ? "RSA-2048" : "ML-DSA-87"), hosts ?? ["localhost"]);
+        (_key, _hosts) = (key ?? (signature == TlsSignature.EcdsaP384 ? "P-384" : signature == TlsSignature.Rsa ? "RSA-2048" : "ML-DSA-87"), hosts ?? ["localhost"]);
         try
         {
             Replace();
-            Server = new TlsCertificate(CertificateFile, KeyFile, profile, offersHttp2: true, clock ?? TimeProvider.System);
+            Server = new TlsCertificate(CertificateFile, KeyFile, offersHttp2: true, clock ?? TimeProvider.System);
         }
         catch
         {

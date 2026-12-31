@@ -10,7 +10,7 @@ internal static class Serving
 
     public static async Task<int> RunAsync(string cryptography, string identities)
     {
-        TlsCertificate web = Read(identities, "web", TlsProfile.Web), strict = Read(identities, "strict", TlsProfile.Strict);
+        TlsCertificate web = Read(identities, "web"), cnsa = Read(identities, "cnsa");
         byte[] large = new byte[64 * 1024], huge = new byte[1024 * 1024];
         Router router = new Router()
             .Map(Verb.Get, "/small", static exchange =>
@@ -30,17 +30,16 @@ internal static class Serving
             });
         var options = new HttpServerOptions
         {
-            Cryptography = cryptography == AwsLc ? AwsLcCryptography.Instance : TlsCryptography.DotNet,
+            Cryptography = cryptography == AwsLc ? AwsLcCryptography.Instance : null,
             Limits = new() { MaxConcurrentConnections = 10_000, MaxConcurrentConnectionsPerAddress = 10_000 },
         };
         var here = new IPEndPoint(IPAddress.Loopback, 0);
-        await using HttpServer server = new HttpServer(router, options).Listen(here).Listen(here, web).Listen(here, strict).ListenHttp3(here, web);
+        await using HttpServer server = new HttpServer(router, options).Listen(here).Listen(here, TlsKeyExchanges.X25519MLKem768, web).Listen(here, TlsKeyExchanges.MLKem1024, cnsa).ListenHttp3(here, TlsKeyExchanges.X25519MLKem768, web);
         server.Start();
         Console.WriteLine(string.Join(',', server.Addresses.Select(static a => a.Port)));
         await Console.In.ReadToEndAsync();
         return 0;
     }
 
-    private static TlsCertificate Read(string directory, string name, TlsProfile profile) =>
-        new(Path.Combine(directory, name + ".crt"), Path.Combine(directory, name + ".key"), profile);
+    private static TlsCertificate Read(string directory, string name) => new(Path.Combine(directory, name + ".crt"), Path.Combine(directory, name + ".key"));
 }

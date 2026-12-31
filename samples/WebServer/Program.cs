@@ -15,9 +15,9 @@ await using HttpServer app = Application.Build(files, uploads.FullName, new Http
 });
 
 app.Listen("http://localhost:8080");
-if (TlsCryptography.DotNet.Supports(TlsProfile.Web)) // it takes OpenSSL 3.5 on Linux
+if (TlsKeyExchanges.X25519MLKem768.IsSupported) // on a system that is too old for it, this is served in clear alone
 {
-    app.Listen("https://localhost:8443", TlsCertificate.ForDevelopment()); // made the first time, and kept in this account
+    app.Listen("https://localhost:8443", TlsKeyExchanges.X25519MLKem768, TlsCertificate.ForDevelopment()); // made the first time, and kept in this account
     app.UseHttp3();
 }
 

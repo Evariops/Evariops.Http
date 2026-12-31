@@ -48,10 +48,10 @@ public sealed class MemoryTests
         const int Rounds = 8; // .NET takes some too, for the code that it makes better meanwhile: that is over after a few
         Assert.SkipUnless(NativeLibrary.TryLoad("libc.so.6", out nint libc) && NativeLibrary.TryGetExport(libc, "mallinfo2", out _), "Only glibc tells how much there is.");
         TlsCryptography awsLc = UnderTest.AwsLc;
-        using var identity = new TestIdentity(TlsProfile.Web);
+        using var identity = new TestIdentity(TlsSignature.EcdsaP384);
         using MLKem client = MLKem.GenerateKey(MLKemAlgorithm.MLKem768);
         using TlsCipher cipher = awsLc.NewCipher(new byte[32]);
-        byte[] key = new byte[32], nonce = new byte[TlsCipher.Nonce], tag = new byte[TlsCipher.Tag], text = new byte[100], into = new byte[TlsProfile.MostSignature], theirs = client.ExportEncapsulationKey(),
+        byte[] key = new byte[32], nonce = new byte[TlsCipher.Nonce], tag = new byte[TlsCipher.Tag], text = new byte[100], into = new byte[TlsSignature.Most], theirs = client.ExportEncapsulationKey(),
             none = [0xFF, 0xFF, .. theirs[2..]], point = [9, .. new byte[31]];
         Action does = what switch
         {
@@ -78,7 +78,7 @@ public sealed class MemoryTests
             "a signature that has no room" => () => Assert.Throws<CryptographicException>(() => identity.Server.Identity.Sign(awsLc, text, into.AsSpan(0, 10))),
             "a signer" => () =>
             {
-                ServerIdentity another = new TlsCertificate(identity.CertificateFile, identity.KeyFile, TlsProfile.Web).Identity;
+                ServerIdentity another = new TlsCertificate(identity.CertificateFile, identity.KeyFile).Identity;
                 another.Sign(awsLc, text, into);
                 another.Dispose();
             },

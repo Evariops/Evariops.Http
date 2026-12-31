@@ -10,7 +10,7 @@ namespace Evariops.Http.Conformance;
 /// server hold (<see cref="HeldBytes"/>), whose bound is made small here: these tests run alone.
 /// </summary>
 [Collection(nameof(Alone))]
-public sealed class Beginnings(StrictIdentity strict) : IClassFixture<StrictIdentity>, IDisposable
+public sealed class Beginnings(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>, IDisposable
 {
     private const byte Continuation = 9;
 
@@ -34,7 +34,7 @@ public sealed class Beginnings(StrictIdentity strict) : IClassFixture<StrictIden
     {
         if (what == "TLS")
         {
-            var echo = new TlsEcho(strict.Identity.Server);
+            var echo = new TlsEcho(cnsa.Identity.Server);
             return (echo, echo.Served);
         }
 

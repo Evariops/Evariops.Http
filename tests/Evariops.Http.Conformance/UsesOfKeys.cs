@@ -13,7 +13,7 @@ namespace Evariops.Http.Conformance;
 /// What all the rest stands on, and no client would notice: that no nonce comes twice under a key, for who has both texts may read them and make others (RFC 5116, 5.1.1); that what is to be chance is;
 /// and that a key makes no more than it is sure for (RFC 9846, 5.5, and RFC 9001, 6.6).
 /// </summary>
-public sealed class UsesOfKeys(StrictIdentity strict) : IClassFixture<StrictIdentity>, IDisposable
+public sealed class UsesOfKeys(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>, IDisposable
 {
     private readonly List<QuicClient> _clients = [];
 
@@ -21,7 +21,7 @@ public sealed class UsesOfKeys(StrictIdentity strict) : IClassFixture<StrictIden
 
     private QuicClient Client(TlsCryptography? cryptography = null, long updatesAfter = long.MaxValue, IPath? at = null)
     {
-        var client = new QuicClient(strict.Identity, null, Parameters(data: 100_000_000, streamData: 100_000_000), at: at, cryptography: cryptography) { UpdatesAfter = updatesAfter };
+        var client = new QuicClient(cnsa.Identity, null, Parameters(data: 100_000_000, streamData: 100_000_000), at: at, cryptography: cryptography) { UpdatesAfter = updatesAfter };
         _clients.Add(client);
         return client;
     }
@@ -50,17 +50,17 @@ public sealed class UsesOfKeys(StrictIdentity strict) : IClassFixture<StrictIden
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task No_nonce_comes_twice_over_TCP(bool isStrict)
+    public async Task No_nonce_comes_twice_over_TCP(bool isCnsa)
     {
         const int Connections = 5, Texts = 30;
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        Assert.SkipUnless(profile.IsSupported, "The cryptography below has not all of the profile.");
-        using var identity = new TestIdentity(profile);
+        TlsSignature kind = isCnsa ? TlsSignature.MLDsa87 : TlsSignature.EcdsaP384;
+        Assert.SkipUnless(TlsCryptography.OfSystem.Supports(kind), "The cryptography below has not all of this.");
+        using var identity = new TestIdentity(kind);
         var watched = new WatchedCryptography();
         TlsClient.Session[] sessions = [];
         for (int i = 0; i < Connections; i++)
         {
-            using var client = new TlsClient(isStrict);
+            using var client = new TlsClient(isCnsa);
             client.Hello.Also(PskModes, 1, 1);
             var server = new TlsEcho(identity.Server, mostRecords: 5, cryptography: watched);
             await server.SendAsync(sessions.Length == 0 ? client.SayHello() : client.SayHello(sessions));
@@ -123,12 +123,12 @@ public sealed class UsesOfKeys(StrictIdentity strict) : IClassFixture<StrictIden
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task What_a_server_makes_is_chance(bool isStrict)
+    public async Task What_a_server_makes_is_chance(bool isCnsa)
     {
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        Assert.SkipUnless(profile.IsSupported, "The cryptography below has not all of the profile.");
-        using var identity = new TestIdentity(profile);
-        using var same = new TlsClient(isStrict);
+        TlsSignature kind = isCnsa ? TlsSignature.MLDsa87 : TlsSignature.EcdsaP384;
+        Assert.SkipUnless(TlsCryptography.OfSystem.Supports(kind), "The cryptography below has not all of this.");
+        using var identity = new TestIdentity(kind);
+        using var same = new TlsClient(isCnsa);
         byte[] hello = same.SayHello();
         var hellos = new List<byte[]>();
         for (int i = 0; i < Samples; i++)
@@ -141,7 +141,7 @@ public sealed class UsesOfKeys(StrictIdentity strict) : IClassFixture<StrictIden
         }
 
         IsChance("the random number of a server", hellos.Select(static h => h[6..38]));
-        IsChance("the key of a server", hellos.Select(h => h[^(isStrict ? 1568 : 1120)..]));
+        IsChance("the key of a server", hellos.Select(h => h[^(isCnsa ? 1568 : 1120)..]));
     }
 
     /// <summary>What seals the sessions of a server is of this one alone, or another would open them, and whoever knows the key would make some.</summary>

@@ -25,7 +25,7 @@ internal sealed class QuicClient : IDisposable
 
     private static readonly byte[] s_firstDestination = [1, 2, 3, 4, 5, 6, 7, 8], s_server = [11, 12, 13, 14, 15, 16, 17, 18];
 
-    private readonly PacketKeys _initial = PacketKeys.OfInitial(TlsCryptography.DotNet, s_firstDestination, isServer: false);
+    private readonly PacketKeys _initial = PacketKeys.OfInitial(TlsCryptography.OfSystem, s_firstDestination, isServer: false);
     private PacketKeys? _handshake;
     private readonly long[] _next = new long[3], _largest = [PacketNumber.None, PacketNumber.None, PacketNumber.None];
     private readonly SortedDictionary<long, byte[]>[] _crypto = [new(), new(), new()];
@@ -46,13 +46,13 @@ internal sealed class QuicClient : IDisposable
         _marks = marks;
         At = at;
         Name = name ?? [21, 22, 23, 24];
-        Tls = new TlsClient(identity.Server.Profile == TlsProfile.Strict);
+        Tls = new TlsClient(identity.Server.Signature == TlsSignature.MLDsa87);
         Tls.Hello.Also(Protocols, Vector(ShortVector("h3"u8.ToArray()))).Also(PskModes, 1, 1).Also(QuicParameters, parameters ?? Parameters());
         var first = new byte[1200];
         PacketHeader.WriteLong(first, PacketKind.Initial, s_firstDestination, Name, 4);
         (first[^1], first[7 + 8 + Name.Length + 1], first[7 + 8 + Name.Length + 2]) = (0, 0x40, 0x20);
         Assert.True(PacketHeader.TryRead(first, 8, out PacketHeader header));
-        Link = new QuicLink(new TlsOffer([identity.Server], ["h3"u8.ToArray()], cryptography ?? UnderTest.Cryptography), header, s_server, new byte[16], limits ?? Limits, default, Now, () => Wakes++, at, marks);
+        Link = new QuicLink(new TlsOffer(identity.Exchanges, [identity.Server], ["h3"u8.ToArray()], cryptography ?? UnderTest.Cryptography), header, s_server, new byte[16], limits ?? Limits, default, Now, () => Wakes++, at, marks);
     }
 
     public TlsClient Tls { get; }
@@ -373,9 +373,9 @@ internal sealed class QuicClient : IDisposable
         _cryptoTaken[space] += whole;
         Tls.HearMessages([.. ready.Take(whole)]);
         if (space == Initial && Tls.HandshakeSecrets.Client is not null)
-            _handshake ??= PacketKeys.OfHandshake(TlsCryptography.DotNet, Tls.HandshakeSecrets.Server, Tls.HandshakeSecrets.Client);
+            _handshake ??= PacketKeys.OfHandshake(TlsCryptography.OfSystem, Tls.HandshakeSecrets.Server, Tls.HandshakeSecrets.Client);
         if (space == Handshake && Tls.ApplicationSecrets.Client is not null)
-            Keys ??= new ApplicationKeys(TlsCryptography.DotNet, Tls.ApplicationSecrets.Server, Tls.ApplicationSecrets.Client, UpdatesAfter) { IsConfirmed = true };
+            Keys ??= new ApplicationKeys(TlsCryptography.OfSystem, Tls.ApplicationSecrets.Server, Tls.ApplicationSecrets.Client, UpdatesAfter) { IsConfirmed = true };
     }
 
     /// <summary>All that came of a stream, and whether that is all of it.</summary>

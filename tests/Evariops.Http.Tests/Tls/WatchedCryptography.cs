@@ -46,7 +46,7 @@ internal sealed class WatchedCryptography(TlsCryptography? algorithms = null, Ac
     internal override TlsCipher NewCipher(ReadOnlySpan<byte> key)
     {
         made?.Invoke(key);
-        if (made is not null || key.Length < TlsProfile.KeyLength)
+        if (made is not null || key.Length < TlsSuite.KeyLength)
             return new Cipher(this, -1, _algorithms.NewCipher(key));
         lock (_hold)
         {
@@ -71,7 +71,7 @@ internal sealed class WatchedCryptography(TlsCryptography? algorithms = null, Ac
     internal override void Expand(HashAlgorithmName hash, ReadOnlySpan<byte> secret, ReadOnlySpan<byte> info, Span<byte> into)
     {
         _algorithms.Expand(hash, secret, info, into);
-        if (into.Length >= TlsProfile.KeyLength) // and not what a nonce begins with, which is no secret
+        if (into.Length >= TlsSuite.KeyLength) // and not what a nonce begins with, which is no secret
             made?.Invoke(into);
     }
 
@@ -89,7 +89,7 @@ internal sealed class WatchedCryptography(TlsCryptography? algorithms = null, Ac
         return isKey;
     }
 
-    public override bool Supports(TlsProfile profile) => _algorithms.Supports(profile);
+    public override bool Supports(TlsKeyExchanges keyExchanges) => _algorithms.Supports(keyExchanges);
 
     internal override string Lacks => _algorithms.Lacks;
 
@@ -97,5 +97,5 @@ internal sealed class WatchedCryptography(TlsCryptography? algorithms = null, Ac
 
     internal override void Hmac(HashAlgorithmName hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> bytes, Span<byte> into) => _algorithms.Hmac(hash, key, bytes, into);
 
-    internal override TlsSigner NewSigner(X509Certificate2 certificate, TlsProfile profile) => _algorithms.NewSigner(certificate, profile);
+    internal override TlsSigner NewSigner(X509Certificate2 certificate, TlsSignature signature) => _algorithms.NewSigner(certificate, signature);
 }

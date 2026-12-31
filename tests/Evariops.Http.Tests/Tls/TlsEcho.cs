@@ -12,14 +12,15 @@ internal sealed class TlsEcho : WireInMemory
     /// <param name="protocols">What it speaks above.</param>
     /// <param name="mostRecords">The records that it makes with a key.</param>
     /// <param name="cryptography">By whose algorithms, when it is not those that all tests have.</param>
-    public TlsEcho(TlsCertificate identity, string[]? protocols = null, long mostRecords = RecordKeys.MostRecords, TlsCryptography? cryptography = null)
-        : this([identity], protocols, mostRecords, cryptography)
+    /// <param name="keyExchanges">Those that it takes, when they are not those that go with its certificate most often.</param>
+    public TlsEcho(TlsCertificate identity, string[]? protocols = null, long mostRecords = RecordKeys.MostRecords, TlsCryptography? cryptography = null, TlsKeyExchanges? keyExchanges = null)
+        : this([identity], protocols, mostRecords, cryptography, keyExchanges)
     {
     }
 
-    /// <summary>One that has several profiles.</summary>
-    public TlsEcho(TlsCertificate[] identities, string[]? protocols = null, long mostRecords = RecordKeys.MostRecords, TlsCryptography? cryptography = null) =>
-        Served = ServeAsync(new TlsOffer(identities, [.. (protocols ?? []).Select(Encoding.ASCII.GetBytes)], cryptography ?? UnderTest.Cryptography), mostRecords);
+    /// <summary>One that has several certificates.</summary>
+    public TlsEcho(TlsCertificate[] identities, string[]? protocols = null, long mostRecords = RecordKeys.MostRecords, TlsCryptography? cryptography = null, TlsKeyExchanges? keyExchanges = null) =>
+        Served = ServeAsync(new TlsOffer(keyExchanges ?? identities.Usual(), identities, [.. (protocols ?? []).Select(Encoding.ASCII.GetBytes)], cryptography ?? UnderTest.Cryptography), mostRecords);
 
     /// <summary>Over once the connection is.</summary>
     public Task Served { get; }

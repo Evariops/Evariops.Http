@@ -7,26 +7,26 @@ using Evariops.Http.Tls;
 
 namespace Evariops.Http.Tests.Tls;
 
-/// <summary>An endpoint that has a certificate of each profile: a client gets the best that it has, whatever it would rather have. One that trusts a certificate alone tells which it was.</summary>
-public sealed class ThreeProfilesTests : IDisposable
+/// <summary>An endpoint that has a certificate of each kind: a client gets the best key exchange that it has, and a certificate that it takes. One that trusts a certificate alone tells which it was.</summary>
+public sealed class SeveralCertificatesTests : IDisposable
 {
     private const string All = "ecdsa_secp384r1_sha384:rsa_pss_rsae_sha256:mldsa87";
 
-    private readonly TestIdentity _strict, _web, _compatible;
+    private readonly TestIdentity _cnsa, _web, _rsa;
 
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
-    public ThreeProfilesTests()
+    public SeveralCertificatesTests()
     {
-        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsProfile.Strict) && UnderTest.Cryptography.Supports(TlsProfile.Compatible), "The cryptography below has not all of the profiles.");
-        (_strict, _web, _compatible) = (new TestIdentity(), new TestIdentity(TlsProfile.Web), new TestIdentity(TlsProfile.Compatible));
+        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsSignature.MLDsa87) && UnderTest.Cryptography.Supports(TlsSignature.Rsa), "The cryptography below has not all of these.");
+        (_cnsa, _web, _rsa) = (new TestIdentity(), new TestIdentity(TlsSignature.EcdsaP384), new TestIdentity(TlsSignature.Rsa));
     }
 
     public void Dispose()
     {
-        _strict?.Dispose();
+        _cnsa?.Dispose();
         _web?.Dispose();
-        _compatible?.Dispose();
+        _rsa?.Dispose();
     }
 
     private static async Task<bool> AgreeAsync(OpenSslClient client, TlsEcho server)
@@ -45,27 +45,32 @@ public sealed class ThreeProfilesTests : IDisposable
     [InlineData("*X25519:*X25519MLKEM768:*MLKEM1024", All, 0, "MLKEM1024")]
     [InlineData("X25519:MLKEM1024", All, 0, "MLKEM1024")]                                                 // it is asked for the key
     [InlineData("*X25519MLKEM768:*X25519", "ecdsa_secp384r1_sha384:rsa_pss_rsae_sha256", 1, "X25519MLKEM768")] // a browser of today
-    [InlineData("X25519:X25519MLKEM768", All, 1, "X25519MLKEM768")]
+    [InlineData("X25519:X25519MLKEM768", All, 1, "X25519MLKEM768")]                                       // curl on OpenSSL 3.5: it says that it takes ML-DSA, and trusts nobody who gives it
+    [InlineData("X25519MLKEM768", "mldsa87", 0, "X25519MLKEM768")]                                        // and one that takes nothing else
+    [InlineData("MLKEM1024", "ecdsa_secp384r1_sha384", 1, "MLKEM1024")]
+    [InlineData("MLKEM1024", "rsa_pss_rsae_sha256", 2, "MLKEM1024")]
     [InlineData("*X25519MLKEM768:*X25519", "rsa_pss_rsae_sha256", 2, "X25519MLKEM768")]
-    [InlineData("X25519:P-256:P-384", All, 2, "X25519")]
+    [InlineData("X25519:P-256:P-384", All, 1, "X25519")]
+    [InlineData("X25519", "rsa_pss_rsae_sha256", 2, "X25519")]
+    [InlineData("X25519", "ecdsa_secp384r1_sha384:mldsa87", 1, "X25519")]
     [InlineData("P-256:P-384", All, -1, null)]
-    [InlineData("X25519", "ecdsa_secp384r1_sha384:mldsa87", -1, null)]                                    // the key exchange of one, and the signatures of the others
+    [InlineData("X25519", "ecdsa_secp256r1_sha256:ed25519", -1, null)]
     public async Task A_client_gets_the_best_that_it_has(string groups, string schemes, int which, string? group)
     {
-        TestIdentity[] all = [_strict, _web, _compatible];
+        TestIdentity[] all = [_cnsa, _web, _rsa];
         using var client = new OpenSslClient(all[Math.Max(which, 0)].CertificateFile, groups, schemes: schemes);
-        Assert.Equal(which >= 0, await AgreeAsync(client, new TlsEcho([_compatible.Server, _strict.Server, _web.Server])));
+        Assert.Equal(which >= 0, await AgreeAsync(client, new TlsEcho([_rsa.Server, _cnsa.Server, _web.Server])));
         if (which >= 0)
             Assert.Equal(group, client.Group, ignoreCase: true);
     }
 
-    /// <summary>One that has the better profile, and whose host has the lesser alone.</summary>
+    /// <summary>One that could have better, and whose host has a certificate of RSA alone.</summary>
     [Fact]
-    public async Task The_host_goes_before_the_profile()
+    public async Task The_host_goes_before_the_signature()
     {
-        using var old = new TestIdentity(TlsProfile.Compatible, hosts: ["old.example"]);
+        using var old = new TestIdentity(TlsSignature.Rsa, hosts: ["old.example"]);
         using var client = new OpenSslClient(old.CertificateFile, "*X25519MLKEM768:*X25519:MLKEM1024", schemes: All, host: "old.example");
-        Assert.True(await AgreeAsync(client, new TlsEcho([_strict.Server, _web.Server, old.Server])));
+        Assert.True(await AgreeAsync(client, new TlsEcho([_cnsa.Server, _web.Server, old.Server])));
     }
 
     /// <summary>The client of .NET, that is told nothing but whom to trust, over both versions of HTTP.</summary>
@@ -73,7 +78,7 @@ public sealed class ThreeProfilesTests : IDisposable
     public async Task An_application_is_served_by_a_certificate_of_RSA()
     {
         await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography }).MapGet("/", static x => x.Response.Text(x.IsHttps ? "https" : "http"))
-            .Listen(new IPEndPoint(IPAddress.Loopback, 0), _compatible.ToCertificate());
+            .Listen(new IPEndPoint(IPAddress.Loopback, 0), _rsa.Exchanges, _rsa.ToCertificate());
         server.Start();
         using var handler = new SocketsHttpHandler();
         handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
@@ -90,7 +95,7 @@ public sealed class ThreeProfilesTests : IDisposable
     [Fact]
     public async Task Over_TLS_nobody_begins_to_speak_HTTP2_unasked()
     {
-        await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography }).Listen(new IPEndPoint(IPAddress.Loopback, 0), _compatible.ToCertificate());
+        await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography }).Listen(new IPEndPoint(IPAddress.Loopback, 0), _rsa.Exchanges, _rsa.ToCertificate());
         server.Start();
         using var client = new TcpClient();
         await client.ConnectAsync(server.Addresses[0], Cancelled);

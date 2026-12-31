@@ -4,8 +4,8 @@ using System.Security.Cryptography.X509Certificates;
 namespace Evariops.Http.Tls;
 
 /// <summary>
-/// By whose algorithms the TLS of a server is made (<see cref="HttpServerOptions.Cryptography"/>), that of HTTP/3 too. Clients see no difference: the profiles are the same, and so is all that goes
-/// over the wire. Those of .NET are always there; a library beside this one may bring others, as <c>Evariops.Http.AwsLc</c> does.
+/// By whose algorithms the TLS of a server is made (<see cref="HttpServerOptions.Cryptography"/>), that of HTTP/3 too. Clients see no difference: all that goes over the wire is
+/// the same. A server that is told nothing has those of the system, by .NET; a library beside this one brings others, as <c>Evariops.Http.AwsLc</c> does.
 /// </summary>
 /// <remarks>Certificates and their keys are read by .NET, whoever signs with them, and numbers that nobody can tell are its own too.</remarks>
 public abstract class TlsCryptography
@@ -15,14 +15,14 @@ public abstract class TlsCryptography
     {
     }
 
-    /// <summary>That of <c>System.Security.Cryptography</c>, which is the system's OpenSSL, or that of Windows: what a server has unless it is told otherwise.</summary>
-    public static TlsCryptography DotNet { get; } = new DotNetCryptography();
+    /// <summary>That of the system, its OpenSSL or that of Windows, by <c>System.Security.Cryptography</c>: what a server has unless it is told otherwise.</summary>
+    internal static TlsCryptography OfSystem { get; } = new DotNetCryptography();
 
-    /// <summary>Whether connections can agree on a profile here, by this.</summary>
-    /// <param name="profile">The profile.</param>
-    public abstract bool Supports(TlsProfile profile);
+    /// <summary>Whether all of these key exchanges are to be had here, by this.</summary>
+    /// <param name="keyExchanges">One of them, or several.</param>
+    public abstract bool Supports(TlsKeyExchanges keyExchanges);
 
-    /// <summary>What is said when a profile is not supported.</summary>
+    /// <summary>What is said when a key exchange is not to be had: what it takes.</summary>
     internal abstract string Lacks { get; }
 
     /// <summary>AES-GCM under one key, of 16 or of 32 bytes.</summary>
@@ -48,8 +48,8 @@ public abstract class TlsCryptography
     /// <summary>Makes a key of X25519 for this once, and the secret that it has with another. False when that one makes the same secret with any (RFC 9846, 7.4.2).</summary>
     internal abstract bool TryAgreeX25519(ReadOnlySpan<byte> theirs, Span<byte> ours, Span<byte> secret);
 
-    /// <summary>What signs by the private key of a certificate, as the profile has it.</summary>
-    internal abstract TlsSigner NewSigner(X509Certificate2 certificate, TlsProfile profile);
+    /// <summary>What signs by the private key of a certificate, as its kind has it.</summary>
+    internal abstract TlsSigner NewSigner(X509Certificate2 certificate, TlsSignature signature);
 }
 
 /// <summary>AES-GCM under one key, for one thread at a time. What goes in lies where what comes out goes, or elsewhere, and not half in it.</summary>

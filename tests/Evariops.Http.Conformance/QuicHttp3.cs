@@ -8,7 +8,7 @@ using static Evariops.Http.Tests.Http3.Http3Client;
 namespace Evariops.Http.Conformance;
 
 /// <summary>HTTP/3 as it is served over the QUIC of this repository: from the datagrams of a client up to what a handler does, and back.</summary>
-public sealed class QuicHttp3(StrictIdentity strict) : IClassFixture<StrictIdentity>, IDisposable
+public sealed class QuicHttp3(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>, IDisposable
 {
     private sealed class Watch(IQuicConnection connection, CancellationToken stopping) : ConnectionWatch(stopping)
     {
@@ -48,7 +48,7 @@ public sealed class QuicHttp3(StrictIdentity strict) : IClassFixture<StrictIdent
 
     private (QuicClient Client, Task Served) Serve(byte[]? parameters = null)
     {
-        _client = new QuicClient(strict.Identity, s_limits, parameters ?? Parameters(data: 100_000_000, streamData: 10_000_000)).Connect();
+        _client = new QuicClient(cnsa.Identity, s_limits, parameters ?? Parameters(data: 100_000_000, streamData: 10_000_000)).Connect();
         Task served = new Http3Connection(_client.Link, s_router, new Watch(_client.Link, _stopping.Token)).RunAsync();
         _client.Say(QuicClient.Stream(2, 0, [0, .. Frame(Settings)]));
         return (_client, served);

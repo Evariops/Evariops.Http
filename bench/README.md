@@ -24,5 +24,5 @@ It is for Linux, with four cores or more.
 - The server has one core, that its clients keep busy, and nothing else is put there. What is told is **for how long a request keeps that core busy**, the network of the kernel included, which is
   not in what a process is said to take.
 - .NET goes on compiling for seconds. A row is over once five turns of each server are within 3% of each other; a question mark says that they never were: something else runs on the
-  machine, or, for the strict profile, ML-DSA tries again as often as chance has it.
+  machine, or, for CNSA 2.0, ML-DSA tries again as often as chance has it.
 - HTTP/3 is asked by the QUIC of OpenSSL, in the tests of this repository, which does not keep the server busy: how many it answers in a second is the client's measure, and not the server's.

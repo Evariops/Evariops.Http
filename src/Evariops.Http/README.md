@@ -18,7 +18,7 @@ await app.RunAsync("http://*:8080");
 | `Evariops.Http` | `HttpServer`; `Routes`, the ways to say what serves a path; and `Exchange`: a request (`HttpRequest`) and its response (`HttpResponse`), the same whatever the version of HTTP |
 | `Evariops.Http.Files` | static files |
 | `Evariops.Http.WebSockets` | the server's side of a WebSocket |
-| `Evariops.Http.Tls` | the certificate of an endpoint, and the profile that its clients are to have |
+| `Evariops.Http.Tls` | the certificate of an endpoint, and the key exchanges that its clients may have |
 | `Evariops.Http.Hosting` | for the connections of another transport: `HttpEngine.ServeAsync` serves any `IDuplexPipe` by a `Router`, with a `ConnectionWatch` |
 
 Everything else is internal: `Http1`, `Http2`, `Http3`, `Compression`, `Protocol` (what the versions of HTTP share) and `Buffers`.
@@ -356,7 +356,7 @@ written to while it is sent may arrive as a mix of both.
 app.Listen("http://localhost:8080");            // this machine alone, by both its addresses
 app.Listen("http://*:8080");                    // whoever reaches it, by IPv4 and IPv6
 app.Listen("http://10.0.0.1");                  // one address, and port 80
-app.Listen("https://*", certificate);           // port 443, see below for the certificate
+app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, certificate); // port 443, see TLS below
 app.ListenHttp2("http://localhost:8081");       // HTTP/2 in clear, and nothing else
 ```
 
@@ -410,7 +410,7 @@ One address has three quarters of them at the most, but for the proxies that you
 It writes on the standard error, unless it is told where: `HttpServerOptions.Logger` takes any `ILogger`, of ASP.NET Core, of OpenTelemetry or of Serilog, and `null` for nothing.
 
 ```text
-2026-12-30T18:13:01.297Z info  Listening at https://[::]:8443 (HTTP/1.1, HTTP/2, TLS web)
+2026-12-30T18:13:01.297Z info  Listening at https://[::]:8443 (HTTP/1.1, HTTP/2, TLS by X25519MLKEM768, certificate of ECDSA P-384)
 2026-12-30T18:13:03.209Z info  The TLS handshake with 10.0.0.7:36410 failed. The client has no post-quantum key exchange that the server takes.
 2026-12-30T18:13:03.234Z error The handler of GET /fails failed, for 10.0.0.7:50798: the client got a 500
 System.InvalidOperationException: ...
@@ -510,40 +510,43 @@ app.ListenProxyProtocol("http://*:8081"); // for those that carry TCP
 
 ## TLS
 
-TLS 1.3 alone, by two profiles, and a third for what is older (see below). A certificate goes with one:
+```csharp
+app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, new TlsCertificate("site.crt", "site.key"));
+```
 
-| | `TlsProfile.Strict`, that of a certificate unless told otherwise | `TlsProfile.Web` |
+An endpoint says how its clients may exchange keys, which is what keeps closed all that is said there. There is no default: whoever reads that line knows. TLS is 1.3 and records are of AES-256-GCM, always.
+
+| `TlsKeyExchanges` | For | Needs |
 |:--|:--|:--|
-| For | services that you run both ends of | browsers |
-| Key exchange | `MLKEM1024` | `X25519MLKEM768` |
-| Certificate | ML-DSA-87, from an authority of your own | ECDSA on P-384, from any |
-| Records | AES-256-GCM | AES-256-GCM |
-| Needs | .NET 10, OpenSSL 3.5 | .NET 11 and OpenSSL 3.5, or AWS-LC (see below) |
+| `MLKem1024` | services that you run both ends of. Post-quantum by itself, as the NSA wants it (CNSA 2.0). No browser has it as it is installed | OpenSSL 3.5, or an up-to-date Windows |
+| `X25519MLKem768` | browsers: Chrome and Edge from 131, Firefox from 132, Safari from 26 | the same, and .NET 11 |
+| `X25519` | clients that have nothing better, as those built on OpenSSL 3.4 or before. **What they say can be recorded today, and read once there is a quantum computer** | .NET 11 |
+
+With [AWS-LC](#by-whose-algorithms), all three are there with .NET 10 and any OpenSSL.
+
+Several go together, `TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768`: a client gets the first of the table that it has, and is asked for its key if it did not send it. One that has none is refused, and the log says why.
+`TlsKeyExchanges.X25519MLKem768.IsSupported` tells whether this system has one. A server that is told of one that it has not does not start.
+
+### Certificates
+
+How the server signs is written in the certificate, and there is nothing to say of it. Three kinds are taken:
+
+| The key of the certificate | |
+|:--|:--|
+| ECDSA on P-384 | what a public authority gives when it is asked for it, and all browsers take: `certbot --elliptic-curve secp384r1` |
+| RSA of 2048 bits or more | the same, for who is given one. It signs by RSA-PSS |
+| ML-DSA-87 | post-quantum, from an authority of your own: no public one gives them, and no browser takes them |
+
+Any other is refused as it is read, P-256 among them, and the message says which it is. An endpoint may have several, of any kinds and of any hosts:
 
 ```csharp
-var strict = new TlsCertificate("strict.crt", "strict.key");
-var web = new TlsCertificate("web.crt", "web.key", TlsProfile.Web);
-app.Listen("https://*", strict, web);
+app.Listen("https://*", TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768, mine, site);
 ```
 
-With both, a client that has the strict profile gets it, and the others get the web one. With one, all have that one or are refused: where nothing but the strict one will do,
-give that certificate alone.
+A client gets one of the host that it asks for, that it takes, and of those P-384 before RSA. One of ML-DSA is the first for who exchanges keys by `MLKEM1024`, and the last for the others: programs built on OpenSSL 3.5, as curl,
+say that they take such a signature, and trust nobody who gives such a certificate. Where nothing but CNSA 2.0 will do, name `MLKem1024` alone, and give a certificate of ML-DSA-87 alone.
 
-**No browser has the strict profile.** The web one refuses those from before Chrome 131, Firefox 132 and Safari 26, which have no post-quantum key exchange.
-A client that has neither is refused. One that comes back within two hours goes on with its session, with a new key and without the
-certificate, as long as the process is the same. `TlsCryptography.Supports` tells whether a profile can be had here; a server whose profile cannot does not start.
-
-### Older clients, and certificates of RSA
-
-```csharp
-var compatible = new TlsCertificate("rsa.crt", "rsa.key", TlsProfile.Compatible);
-```
-
-`TlsProfile.Compatible` is for clients that have no post-quantum key exchange, as those built on OpenSSL 3.4 or before, and for a certificate of RSA that you are given: of 2048 bits or more, which signs by RSA-PSS. A client
-that has `X25519MLKEM768` gets that, and is asked for its key if it did not send it; the others get `X25519` alone.
-
-**What these others say can be recorded today, and read once there is a quantum computer.** So no certificate is of this profile unless you say so. Beside those of the other two it is for the clients that have neither. TLS 1.3 and
-AES-256-GCM are the same, and P-256 is not taken by this one either. It needs what `Web` does.
+A client that comes back within two hours goes on with its session, with a new key and without the certificate, as long as the process is the same.
 
 ### By whose algorithms
 
@@ -558,10 +561,10 @@ Clients see no difference. [Its guide](../Evariops.Http.AwsLc/README.md) has wha
 ### On your own machine
 
 ```csharp
-app.Listen("https://localhost:8443", TlsCertificate.ForDevelopment());
+app.Listen("https://localhost:8443", TlsKeyExchanges.X25519MLKem768, TlsCertificate.ForDevelopment());
 ```
 
-It is a certificate for `localhost` that signs itself, of the web profile. It is made the first time, and stays the same for a year: tell your browser to trust it, or curl, once.
+It is a certificate for `localhost` that signs itself, of ECDSA on P-384. It is made the first time, and stays the same for a year: tell your browser to trust it, or curl, once.
 
 ```sh
 curl --cacert ~/.local/share/Evariops.Http/localhost.crt https://localhost:8443/
@@ -574,7 +577,7 @@ On Windows it is in `%LocalAppData%\Evariops.Http`. No other machine takes it fo
 It is of a library beside this one, `Evariops.Http.Quic`, which has QUIC in C#:
 
 ```csharp
-app.Listen("https://*", strict, web);
+app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, site);
 app.UseHttp3(); // the same port, of UDP
 ```
 
@@ -600,4 +603,4 @@ A handler may also be called alone: what it returns is a value, or a `Reply` tha
 end, and the requests that run are answered. What still runs after `HttpServerOptions.ShutdownTimeout`, 30 seconds by default, is cut.
 
 Requirements: Linux, with the latest long-term kernel (6.18 today; io_uring takes 6.1 at the least), or Windows 11 24H2 or Server 2025, up to date; .NET 10 or 11. On Linux, OpenSSL 3.5 for TLS, unless `Evariops.Http.AwsLc` is there and
-the profile is the web one.
+no certificate is of ML-DSA.

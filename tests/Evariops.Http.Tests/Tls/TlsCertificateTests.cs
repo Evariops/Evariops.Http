@@ -8,44 +8,63 @@ namespace Evariops.Http.Tests.Tls;
 /// <summary>What is wrong with a certificate is told when it is read, and what is missing below it when the server starts: never to a client first.</summary>
 public sealed class TlsCertificateTests
 {
+    /// <summary>How a server signs is written in its certificate: nobody has to say it, and so nobody says something else.</summary>
     [Fact]
-    public void A_certificate_is_of_the_strict_profile_unless_it_is_told_otherwise()
+    public void A_certificate_says_itself_how_it_signs()
     {
-        using TestIdentity strict = new(), web = new(TlsProfile.Web);
-        Assert.Same(TlsProfile.Strict, new TlsCertificate(strict.CertificateFile, strict.KeyFile).Profile);
-        Assert.Same(TlsProfile.Web, new TlsCertificate(web.CertificateFile, web.KeyFile, TlsProfile.Web).Profile);
-        Assert.Throws<NotSupportedException>(() => new TlsCertificate(web.CertificateFile, web.KeyFile));
-        Assert.Throws<NotSupportedException>(() => new TlsCertificate(strict.CertificateFile, strict.KeyFile, TlsProfile.Web));
+        foreach ((string key, TlsSignature its) in ((string, TlsSignature)[])[("ML-DSA-87", TlsSignature.MLDsa87), ("P-384", TlsSignature.EcdsaP384), ("RSA-2048", TlsSignature.Rsa), ("RSA-4096", TlsSignature.Rsa)])
+        {
+            using var identity = new TestIdentity(key: key);
+            Assert.Same(its, identity.Server.Signature);
+        }
+    }
+
+    /// <summary>Whoever has another, as Let's Encrypt gives them unless it is asked, is told which it is and which are taken.</summary>
+    [Theory]
+    [InlineData("P-256", "ECDSA on the curve")]
+    [InlineData("P-521", "ECDSA on the curve")]
+    [InlineData("RSA-1024", "RSA of 1024 bits")]
+    [InlineData("ML-DSA-44", "this one is of")]
+    [InlineData("ML-DSA-65", "this one is of")]
+    public void A_key_of_another_kind_is_not_taken(string key, string what)
+    {
+        string why = Assert.Throws<NotSupportedException>(() => new TestIdentity(key: key)).Message;
+        Assert.Contains(what, why, StringComparison.Ordinal);
+        Assert.Contains("is of ML-DSA-87, of ECDSA on the curve P-384, or of RSA with 2048 bits or more", why, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Files_that_do_not_go_together_are_refused(bool isStrict)
+    public void Files_that_do_not_go_together_are_refused(bool isCnsa)
     {
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        using TestIdentity one = new(profile), other = new(profile);
-        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.CertificateFile, other.KeyFile, profile));
-        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.KeyFile, one.KeyFile, profile));
-        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.CertificateFile, one.CertificateFile, profile));
-        Assert.ThrowsAny<IOException>(() => new TlsCertificate(one.CertificateFile + "x", one.KeyFile, profile));
+        TlsSignature kind = isCnsa ? TlsSignature.MLDsa87 : TlsSignature.EcdsaP384;
+        using TestIdentity one = new(kind), other = new(kind);
+        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.CertificateFile, other.KeyFile));
+        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.KeyFile, one.KeyFile));
+        Assert.ThrowsAny<CryptographicException>(() => new TlsCertificate(one.CertificateFile, one.CertificateFile));
+        Assert.ThrowsAny<IOException>(() => new TlsCertificate(one.CertificateFile + "x", one.KeyFile));
     }
 
     /// <summary>All of them for the same versions of HTTP, else nobody could tell which one a client gets; and none that no client would get, for that is a mistake of who wrote it.</summary>
     [Fact]
     public void An_endpoint_has_certificates_that_clients_may_get()
     {
-        using TestIdentity strict = new(), same = new(hosts: ["LOCALHOST"]), web = new(TlsProfile.Web), more = new(hosts: ["localhost", "a.example"]), star = new(hosts: ["*.example"]), none = new(hosts: []);
+        using TestIdentity cnsa = new(), same = new(hosts: ["LOCALHOST"]), web = new(TlsSignature.EcdsaP384), more = new(hosts: ["localhost", "a.example"]), star = new(hosts: ["*.example"]), none = new(hosts: []);
         var any = new IPEndPoint(IPAddress.Loopback, 0);
+        const TlsKeyExchanges Any = TlsKeyExchanges.MLKem1024;
         var server = new HttpServer(new Router());
-        server.Listen(any, web.ToCertificate(), strict.ToCertificate());
-        server.Listen(any, none.ToCertificate(), strict.ToCertificate(), more.ToCertificate(), web.ToCertificate(), star.ToCertificate());
-        Assert.Throws<ArgumentException>(() => server.Listen(any, strict.ToCertificate(), web.ToCertificate(), same.ToCertificate()));
-        Assert.Throws<ArgumentException>(() => server.Listen(any, more.ToCertificate(), strict.ToCertificate()));
-        Assert.Throws<ArgumentException>(() => server.Listen(any, strict.ToCertificate(), none.ToCertificate()));
-        Assert.Throws<ArgumentException>(() => server.Listen(any, strict.ToCertificate(), web.ToCertificate(offersHttp2: false)));
-        Assert.Throws<ArgumentNullException>(() => server.Listen(any, strict.ToCertificate(), null!));
-        Assert.Throws<ArgumentNullException>(() => server.Listen(any, null!));
+        server.Listen(any, Any, web.ToCertificate(), cnsa.ToCertificate());
+        server.Listen(any, Any, none.ToCertificate(), cnsa.ToCertificate(), more.ToCertificate(), web.ToCertificate(), star.ToCertificate());
+        Assert.Throws<ArgumentException>(() => server.Listen(any, Any, cnsa.ToCertificate(), web.ToCertificate(), same.ToCertificate()));
+        Assert.Throws<ArgumentException>(() => server.Listen(any, Any, more.ToCertificate(), cnsa.ToCertificate()));
+        Assert.Throws<ArgumentException>(() => server.Listen(any, Any, cnsa.ToCertificate(), none.ToCertificate()));
+        Assert.Throws<ArgumentException>(() => server.Listen(any, Any, cnsa.ToCertificate(), web.ToCertificate(offersHttp2: false)));
+        Assert.Throws<ArgumentException>(() => server.Listen(any, Any));
+        Assert.Throws<ArgumentNullException>(() => server.Listen(any, Any, cnsa.ToCertificate(), null!));
+        Assert.Throws<ArgumentNullException>(() => server.Listen(any, Any, null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => server.Listen(any, 0, cnsa.ToCertificate())); // no key exchange, and one that there is not
+        Assert.Throws<ArgumentOutOfRangeException>(() => server.Listen(any, Any | (TlsKeyExchanges)8, cnsa.ToCertificate()));
     }
 
     // ---- Renewing -----------------------------------------------------------------------------------------------
@@ -54,7 +73,7 @@ public sealed class TlsCertificateTests
     [Fact]
     public void Files_that_are_wrong_leave_the_certificate_as_it_is()
     {
-        using TestIdentity one = new(), web = new(TlsProfile.Web);
+        using TestIdentity one = new(), web = new(TlsSignature.EcdsaP384);
         TlsCertificate certificate = one.ToCertificate();
         ServerIdentity before = certificate.Identity;
         (string text, string key) = one.Make();
@@ -66,7 +85,7 @@ public sealed class TlsCertificateTests
         Assert.Throws<FileNotFoundException>(certificate.Renew);
         File.Copy(web.CertificateFile, one.CertificateFile);
         File.Copy(web.KeyFile, one.KeyFile, overwrite: true);
-        Assert.Throws<NotSupportedException>(certificate.Renew); // the profile stays
+        Assert.Throws<NotSupportedException>(certificate.Renew); // the kind stays
         Assert.Same(before, certificate.Identity);
 
         File.WriteAllText(one.CertificateFile, text);
@@ -158,16 +177,28 @@ public sealed class TlsCertificateTests
         Assert.Equal(other.Server.Identity.Message, certificate.Identity.Message);
     }
 
-    /// <summary>The web profile, before .NET 11, even beside the other: its clients would be refused, and nobody told. The server listens to none of its other addresses.</summary>
+    /// <summary>X25519, before .NET 11, even beside another: some of the clients would be refused, and nobody told. The server listens to none of its other addresses.</summary>
     [Fact]
-    public async Task A_server_does_not_start_with_a_profile_that_is_not_supported()
+    public async Task A_server_does_not_start_with_a_key_exchange_that_is_not_to_be_had()
     {
-        Assert.SkipWhen(TlsProfile.Web.IsSupported, "The web profile is supported here.");
-        using var web = new TestIdentity(TlsProfile.Web);
+        Assert.SkipWhen(TlsKeyExchanges.X25519MLKem768.IsSupported, "It is to be had here.");
+        using TestIdentity web = new(TlsSignature.EcdsaP384), cnsa = new();
         var any = new IPEndPoint(IPAddress.Loopback, 0);
-        using var strict = new TestIdentity();
-        await using HttpServer server = new HttpServer(new Router()).Listen(any).Listen(any, strict.ToCertificate(), web.ToCertificate());
-        Assert.Contains(".NET 11", Assert.Throws<PlatformNotSupportedException>(server.Start).Message, StringComparison.Ordinal);
+        await using HttpServer server = new HttpServer(new Router()).Listen(any).Listen(any, TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768, cnsa.ToCertificate(), web.ToCertificate());
+        string why = Assert.Throws<PlatformNotSupportedException>(server.Start).Message;
+        Assert.Contains("X25519MLKEM768 is not to be had here", why, StringComparison.Ordinal);
+        Assert.Contains(".NET 11", why, StringComparison.Ordinal);
         Assert.Empty(server.Addresses);
+    }
+
+    /// <summary>What is asked of several is asked of each, for a server is to have all that it names.</summary>
+    [Fact]
+    public void What_a_system_has_is_asked_of_each_key_exchange()
+    {
+        TlsKeyExchanges[] all = [TlsKeyExchanges.MLKem1024, TlsKeyExchanges.X25519MLKem768, TlsKeyExchanges.X25519];
+        Assert.Equal(MLKem.IsSupported, TlsKeyExchanges.MLKem1024.IsSupported);
+        Assert.Equal(Environment.Version.Major >= 11, TlsKeyExchanges.X25519.IsSupported);
+        Assert.Equal(TlsKeyExchanges.MLKem1024.IsSupported && TlsKeyExchanges.X25519.IsSupported, TlsKeyExchanges.X25519MLKem768.IsSupported);
+        Assert.Equal(Array.TrueForAll(all, static one => one.IsSupported), all.Aggregate(static (some, one) => some | one).IsSupported);
     }
 }

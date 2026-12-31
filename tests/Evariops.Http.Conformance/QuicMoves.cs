@@ -5,7 +5,7 @@ using static Evariops.Http.Conformance.QuicClient;
 namespace Evariops.Http.Conformance;
 
 /// <summary>A client that is elsewhere than before, as when its router has given it another port, or whoever says that it is (RFC 9000, 8.2 and 9).</summary>
-public sealed class QuicMoves(StrictIdentity strict) : IClassFixture<StrictIdentity>, IDisposable
+public sealed class QuicMoves(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>, IDisposable
 {
     private const int Second = 1_000_000;
 
@@ -17,7 +17,7 @@ public sealed class QuicMoves(StrictIdentity strict) : IClassFixture<StrictIdent
 
     private QuicClient Connect()
     {
-        var client = new QuicClient(strict.Identity, null, Parameters(data: 100_000_000, streamData: 100_000_000), at: s_first);
+        var client = new QuicClient(cnsa.Identity, null, Parameters(data: 100_000_000, streamData: 100_000_000), at: s_first);
         _clients.Add(client);
         client.Connect();
         client.HearAll();

@@ -13,7 +13,7 @@ if (!AwsLcCryptography.IsSupported)
     return 1;
 }
 
-TlsCryptography[] libraries = [TlsCryptography.DotNet, AwsLcCryptography.Instance];
+TlsCryptography[] libraries = [TlsCryptography.OfSystem, AwsLcCryptography.Instance];
 (string Name, Func<TlsCryptography, Action> Of)[] rows =
 [
     ("AES-256-GCM, seal 64 bytes", static c => Seal(c, 64)),
@@ -27,11 +27,11 @@ TlsCryptography[] libraries = [TlsCryptography.DotNet, AwsLcCryptography.Instanc
     ("X25519, a key and a secret", static c => { using var key = X25519DiffieHellman.GenerateKey(); byte[] theirs = key.ExportPublicKey(), ours = new byte[32], secret = new byte[32]; return () => c.TryAgreeX25519(theirs, ours, secret); }),
     ("ML-KEM-768, encapsulate", static c => Encapsulate(c, MLKemAlgorithm.MLKem768)),
     ("ML-KEM-1024, encapsulate", static c => Encapsulate(c, MLKemAlgorithm.MLKem1024)),
-    ("ECDSA P-384, sign", static c => Sign(c, TlsProfile.Web, Certificates.Web)),
-    ("ML-DSA-87, sign", static c => Sign(c, TlsProfile.Strict, Certificates.Strict)),
-    ("RSA 2048, sign", static c => Sign(c, TlsProfile.Compatible, Certificates.Rsa(2048))),
-    ("RSA 3072, sign", static c => Sign(c, TlsProfile.Compatible, Certificates.Rsa(3072))),
-    ("RSA 4096, sign", static c => Sign(c, TlsProfile.Compatible, Certificates.Rsa(4096))),
+    ("ECDSA P-384, sign", static c => Sign(c, TlsSignature.EcdsaP384, Certificates.Web)),
+    ("ML-DSA-87, sign", static c => Sign(c, TlsSignature.MLDsa87, Certificates.Cnsa)),
+    ("RSA 2048, sign", static c => Sign(c, TlsSignature.Rsa, Certificates.Rsa(2048))),
+    ("RSA 3072, sign", static c => Sign(c, TlsSignature.Rsa, Certificates.Rsa(3072))),
+    ("RSA 4096, sign", static c => Sign(c, TlsSignature.Rsa, Certificates.Rsa(4096))),
 ];
 
 Console.WriteLine($".NET {Environment.Version}; {AwsLcCryptography.Version}; {Environment.ProcessorCount} CPUs.");
@@ -120,18 +120,18 @@ static Action Encapsulate(TlsCryptography cryptography, MLKemAlgorithm algorithm
     return () => cryptography.TryEncapsulate(algorithm, theirs, ciphertext, secret);
 }
 
-static Action Sign(TlsCryptography cryptography, TlsProfile profile, X509Certificate2 certificate)
+static Action Sign(TlsCryptography cryptography, TlsSignature kind, X509Certificate2 certificate)
 {
     // Of one certificate for all threads, as a server has it
-    TlsSigner signer = cryptography.NewSigner(certificate, profile);
-    byte[] content = new byte[64 + 34 + 48], signature = new byte[TlsProfile.MostSignature];
+    TlsSigner signer = cryptography.NewSigner(certificate, kind);
+    byte[] content = new byte[64 + 34 + 48], signature = new byte[TlsSignature.Most];
     return () => signer.Sign(content, signature);
 }
 
 internal static class Certificates
 {
 #pragma warning disable SYSLIB5006 // to make certificates of ML-DSA is still experimental, to use them is not
-    public static X509Certificate2 Strict { get; } = Sign(new CertificateRequest(new X500DistinguishedName("CN=localhost"), MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa87)));
+    public static X509Certificate2 Cnsa { get; } = Sign(new CertificateRequest(new X500DistinguishedName("CN=localhost"), MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa87)));
 #pragma warning restore SYSLIB5006
 
     public static X509Certificate2 Web { get; } = Sign(new CertificateRequest("CN=localhost", ECDsa.Create(ECCurve.NamedCurves.nistP384), HashAlgorithmName.SHA384));

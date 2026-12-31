@@ -7,26 +7,26 @@ using Evariops.Http.WebSockets;
 
 namespace Evariops.Http.Tests.Server;
 
-/// <summary>A server on ports of its own: HTTP/1.1 and HTTP/2 in clear, and both over TLS, by either of its profiles, with certificates made for the run.</summary>
+/// <summary>A server on ports of its own: HTTP/1.1 and HTTP/2 in clear, and both over TLS, as browsers do or by CNSA 2.0, with certificates made for the run.</summary>
 public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = false) : IAsyncLifetime
 {
     /// <summary>By whose algorithms its TLS is made.</summary>
     internal TlsCryptography Cryptography { get; } = isAwsLc ? AwsLcCryptography.Instance : UnderTest.Cryptography;
 
-    private readonly TestIdentity _strict = new(), _web = new(TlsProfile.Web);
+    private readonly TestIdentity _cnsa = new(), _web = new(TlsSignature.EcdsaP384);
     private readonly string _directory = Directory.CreateTempSubdirectory("evariops-http-").FullName;
     private HttpServer? _server;
 
     public int Http1Port { get; private set; }
     public int Http2Port { get; private set; }
 
-    /// <summary>For the clients of both profiles, or of the strict one alone where .NET has not all of the other.</summary>
+    /// <summary>For browsers and for clients of CNSA 2.0, or for these alone where .NET has not what the others take.</summary>
     public int TlsPort { get; private set; }
 
-    /// <summary>What a client of the strict profile trusts.</summary>
-    public string StrictCertificateFile => _strict.CertificateFile;
+    /// <summary>What a client of CNSA 2.0 trusts.</summary>
+    public string CnsaCertificateFile => _cnsa.CertificateFile;
 
-    /// <summary>The same, of the web profile.</summary>
+    /// <summary>The same, of browsers.</summary>
     public string WebCertificateFile => _web.CertificateFile;
 
     public static readonly byte[] Page = [.. Enumerable.Repeat("<p>static</p>"u8.ToArray(), 100).SelectMany(static p => p)];
@@ -70,10 +70,11 @@ public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = fals
             .Map(Verb.Get, "/ws", Echo);
 
         var any = new IPEndPoint(IPAddress.Loopback, 0);
+        TlsCertificate[] certificates = Cryptography.Supports(TlsSignature.EcdsaP384) ? [_web.ToCertificate(), _cnsa.ToCertificate()] : [_cnsa.ToCertificate()];
         _server = new HttpServer(router, new HttpServerOptions { Transport = transport, Cryptography = Cryptography })
             .Listen(any)
             .ListenHttp2(any)
-            .Listen(any, Cryptography.Supports(TlsProfile.Web) ? [_web.ToCertificate(), _strict.ToCertificate()] : [_strict.ToCertificate()]);
+            .Listen(any, certificates.Usual(), certificates);
         _server.Start();
         Assert.True(transport == HttpTransport.Automatic || _server.IsOnRings == (transport == HttpTransport.Rings));
         (Http1Port, Http2Port, TlsPort) = (_server.Addresses[0].Port, _server.Addresses[1].Port, _server.Addresses[2].Port);
@@ -95,7 +96,7 @@ public abstract class ServerFixture(HttpTransport transport, bool isAwsLc = fals
         GC.SuppressFinalize(this);
         if (_server is not null)
             await _server.DisposeAsync();
-        _strict.Dispose();
+        _cnsa.Dispose();
         _web.Dispose();
         Directory.Delete(_directory, recursive: true);
     }

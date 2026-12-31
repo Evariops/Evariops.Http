@@ -6,10 +6,10 @@ using static Evariops.Http.Conformance.TlsWire;
 
 namespace Evariops.Http.Conformance;
 
-public sealed class StrictTlsHandshakes() : TlsHandshakes(isStrict: true);
+public sealed class CnsaTlsHandshakes() : TlsHandshakes(isCnsa: true);
 
 /// <summary>The same for browsers, whose key is of X25519 as well.</summary>
-public sealed class WebTlsHandshakes() : TlsHandshakes(isStrict: false)
+public sealed class BrowserTlsHandshakes() : TlsHandshakes(isCnsa: false)
 {
     /// <summary>RFC 9846, 7.4.2: keys that make the same secret with any other. The half of ML-KEM is right, and the secret would hold: it is refused all the same.</summary>
     [Theory]
@@ -29,14 +29,14 @@ public abstract class TlsHandshakes : IDisposable
     private const int HeaderLength = 4;
 
     private readonly TestIdentity _identity;
-    private readonly bool _isStrict;
+    private readonly bool _isCnsa;
 
-    protected TlsHandshakes(bool isStrict)
+    protected TlsHandshakes(bool isCnsa)
     {
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        Assert.SkipUnless(profile.IsSupported, "The cryptography below has not all of the profile.");
-        _isStrict = isStrict;
-        _identity = new TestIdentity(profile);
+        TlsSignature kind = isCnsa ? TlsSignature.MLDsa87 : TlsSignature.EcdsaP384;
+        Assert.SkipUnless(TlsCryptography.OfSystem.Supports(kind), "The cryptography below has not all of this.");
+        _isCnsa = isCnsa;
+        _identity = new TestIdentity(kind);
     }
 
     public void Dispose()
@@ -70,7 +70,7 @@ public abstract class TlsHandshakes : IDisposable
     private (ServerHandshake Server, Carrier Carrier) Serve(bool overQuic = false, params string[] protocols)
     {
         var carrier = new Carrier();
-        return (new ServerHandshake(new TlsOffer([_identity.Server], [.. protocols.Select(Encoding.ASCII.GetBytes)], UnderTest.Cryptography), carrier, overQuic ? [1, 2, 3] : null), carrier);
+        return (new ServerHandshake(new TlsOffer(_identity.Exchanges, [_identity.Server], [.. protocols.Select(Encoding.ASCII.GetBytes)], UnderTest.Cryptography), carrier, overQuic ? [1, 2, 3] : null), carrier);
     }
 
     private static TlsAlert Refused(ServerHandshake server, TlsLevel level, params byte[] bytes) => Assert.Throws<TlsException>(() => server.Receive(level, bytes)).Alert;
@@ -142,7 +142,7 @@ public abstract class TlsHandshakes : IDisposable
     /// <summary>A hello whose key ends with these bytes.</summary>
     protected void RefusesKey(byte[] end)
     {
-        var hello = new Hello(_isStrict);
+        var hello = new Hello(_isCnsa);
         hello.With(Shares, Vector(Share(hello.Group, [.. hello.Key[..^end.Length], .. end])));
         Assert.Equal(TlsAlert.IllegalParameter, Refused(Serve().Server, TlsLevel.Hello, hello.ToMessage()));
     }
@@ -155,7 +155,7 @@ public abstract class TlsHandshakes : IDisposable
     {
         (TlsAlert alert, Func<Hello, Hello> wrong) = s_wrong[what];
         (ServerHandshake server, Carrier carrier) = Serve(protocols: "h2");
-        Assert.Equal(alert, Refused(server, TlsLevel.Hello, wrong(new Hello(_isStrict)).ToMessage()));
+        Assert.Equal(alert, Refused(server, TlsLevel.Hello, wrong(new Hello(_isCnsa)).ToMessage()));
         Assert.Empty(carrier.Sent); // nor does the server say anything before it knows
         server.Dispose();
     }
@@ -166,7 +166,7 @@ public abstract class TlsHandshakes : IDisposable
     [InlineData("8.4: a session, to look like TLS 1.2", (int)TlsAlert.IllegalParameter)]
     public void A_wrong_hello_over_QUIC_is_refused(string what, int alert)
     {
-        var hello = new Hello(_isStrict);
+        var hello = new Hello(_isCnsa);
         if (what[2] != '1')
             hello.Also(Protocols, Vector(ShortVector("h3"u8.ToArray())));
         if (what[2] != '2')
@@ -182,9 +182,9 @@ public abstract class TlsHandshakes : IDisposable
     [Fact]
     public void A_hello_that_is_damaged_is_taken_or_refused()
     {
-        byte[] whole = new Hello(_isStrict) { Session = new byte[4] }.Also(ServerName, Vector([0, .. Vector((byte)'a')])).Also(Protocols, Vector(ShortVector("h2"u8.ToArray()))).ToMessage();
-        var length = new Hello(_isStrict).Key.Length;
-        int key = whole.AsSpan().IndexOf([.. Short(new Hello(_isStrict).Group), .. Short(length)]) + 4;
+        byte[] whole = new Hello(_isCnsa) { Session = new byte[4] }.Also(ServerName, Vector([0, .. Vector((byte)'a')])).Also(Protocols, Vector(ShortVector("h2"u8.ToArray()))).ToMessage();
+        var length = new Hello(_isCnsa).Key.Length;
+        int key = whole.AsSpan().IndexOf([.. Short(new Hello(_isCnsa).Group), .. Short(length)]) + 4;
         int taken = 0, refused = 0;
         void Try(byte[] message)
         {
@@ -225,7 +225,7 @@ public abstract class TlsHandshakes : IDisposable
     [Fact]
     public void A_message_out_of_its_place_is_refused()
     {
-        byte[] hello = new Hello(_isStrict).ToMessage();
+        byte[] hello = new Hello(_isCnsa).ToMessage();
         Assert.Equal(TlsAlert.UnexpectedMessage, Refused(Serve().Server, TlsLevel.Hello, Message(20, new byte[48])));
         Assert.Equal(TlsAlert.UnexpectedMessage, Refused(Serve().Server, TlsLevel.Hello, 2)); // from its first byte on
         Assert.Equal(TlsAlert.UnexpectedMessage, Refused(Serve().Server, TlsLevel.Handshake, hello));
@@ -242,7 +242,7 @@ public abstract class TlsHandshakes : IDisposable
     [Fact]
     public void A_client_finishes_with_what_it_heard()
     {
-        byte[] hello = new Hello(_isStrict).ToMessage();
+        byte[] hello = new Hello(_isCnsa).ToMessage();
         (ServerHandshake server, Carrier carrier) = Serve();
         server.Receive(TlsLevel.Hello, hello);
         Assert.False(server.IsOver);
@@ -265,7 +265,7 @@ public abstract class TlsHandshakes : IDisposable
     [InlineData("5.1: something behind it", (int)TlsAlert.UnexpectedMessage)]
     public void A_client_that_finishes_wrongly_is_refused(string what, int alert)
     {
-        byte[] hello = new Hello(_isStrict).ToMessage();
+        byte[] hello = new Hello(_isCnsa).ToMessage();
         (ServerHandshake server, Carrier carrier) = Serve();
         server.Receive(TlsLevel.Hello, hello);
         byte[] finish = carrier.Finish(hello);
@@ -293,7 +293,7 @@ public abstract class TlsHandshakes : IDisposable
     [InlineData("5.1: the beginning of the second behind the first", (int)TlsAlert.UnexpectedMessage)]
     public void A_second_hello_is_the_first_with_the_key_that_was_asked(string what, int? alert)
     {
-        var hello = new Hello(_isStrict) { Session = [1, 2, 3] };
+        var hello = new Hello(_isCnsa) { Session = [1, 2, 3] };
         byte[] key = hello.Extensions![^1].Data;
         hello.With(Shares, Vector(Share(0x001D, new byte[32]))).With(Groups, Vector([.. Short(0x001D), .. Short(hello.Group)]));
         (ServerHandshake server, Carrier carrier) = Serve();
@@ -337,7 +337,7 @@ public abstract class TlsHandshakes : IDisposable
     [Fact]
     public void What_is_not_known_changes_nothing()
     {
-        var hello = new Hello(_isStrict) { Suites = [0x0A, 0x0A, 0x13, 0x02], Session = new byte[32] };
+        var hello = new Hello(_isCnsa) { Suites = [0x0A, 0x0A, 0x13, 0x02], Session = new byte[32] };
         hello.With(Versions, ShortVector(0x0A, 0x0A, 3, 4, 3, 3)).With(Groups, Vector([0x0A, 0x0A, .. Short(hello.Group)])).With(Schemes, Vector(0x0A, 0x0A, 9, 6, 5, 3))
             .With(Shares, Vector([.. Share(0x0A0A, [0]), .. Share(hello.Group, hello.Key)])).Also(0x0A0A).Also(0x1A1A, 0).Also(0x1A1B, 0).Also(0x1A5A, 0).Also(0xFFFF).Also(Padding, new byte[200])
             .Also(PskModes, 1, 1).Also(42).Also(49).Also(ServerName, Vector([1, .. Vector(1, 2), 0, .. Vector("example.org"u8.ToArray())])).Also(PreSharedKey, OfferNone);
@@ -354,7 +354,7 @@ public abstract class TlsHandshakes : IDisposable
     [Fact]
     public void Over_QUIC_the_transport_is_told_both_ways()
     {
-        byte[] hello = new Hello(_isStrict).Also(Protocols, Vector(ShortVector("h3"u8.ToArray()))).Also(QuicParameters, 4, 5, 6).ToMessage();
+        byte[] hello = new Hello(_isCnsa).Also(Protocols, Vector(ShortVector("h3"u8.ToArray()))).Also(QuicParameters, 4, 5, 6).ToMessage();
         (ServerHandshake server, Carrier carrier) = Serve(overQuic: true, "h3");
         server.Receive(TlsLevel.Hello, hello);
         Assert.Equal([4, 5, 6], server.ClientQuicParameters);

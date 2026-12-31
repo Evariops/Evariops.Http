@@ -150,17 +150,17 @@ public sealed class MisuseTests
         Assert.True(cipher.TryOpen(nonce, sealedText, tag, new byte[text.Length], shown));
     }
 
-    public static TheoryData<string, string?> Keys => new() { { "strict", null }, { "web", null }, { "compatible", "RSA-2048" }, { "compatible", "RSA-3072" }, { "compatible", "RSA-4096" } };
+    public static TheoryData<string> Keys => ["ML-DSA-87", "P-384", "RSA-2048", "RSA-3072", "RSA-4096"];
 
     /// <summary>One that has no room for its signature is told so. With no room at all, the library would say how much it takes, and sign nothing.</summary>
     [Theory]
     [MemberData(nameof(Keys))]
-    public void A_signature_has_room_or_is_not_made(string profile, string? key)
+    public void A_signature_has_room_or_is_not_made(string key)
     {
-        using var identity = new TestIdentity(((TlsProfile[])[TlsProfile.Strict, TlsProfile.Web, TlsProfile.Compatible]).Single(p => p.Name == profile), key);
-        byte[] content = Bytes(130), room = new byte[TlsProfile.MostSignature + 2 * Around];
-        int length = identity.Server.Identity.Sign(_awsLc, content, room.AsSpan(Around, TlsProfile.MostSignature));
-        Assert.InRange(length, 90, TlsProfile.MostSignature);
+        using var identity = new TestIdentity(key: key);
+        byte[] content = Bytes(130), room = new byte[TlsSignature.Most + 2 * Around];
+        int length = identity.Server.Identity.Sign(_awsLc, content, room.AsSpan(Around, TlsSignature.Most));
+        Assert.InRange(length, 90, TlsSignature.Most);
         foreach (int less in (int[])[length / 2, 80, 1])
         {
             Array.Fill(room, (byte)0xAA);
@@ -211,7 +211,7 @@ public sealed class MisuseTests
     [Fact]
     public void What_is_over_may_be_ended_again_and_is_of_no_use()
     {
-        foreach (TlsCryptography cryptography in (TlsCryptography[])[_awsLc, TlsCryptography.DotNet])
+        foreach (TlsCryptography cryptography in (TlsCryptography[])[_awsLc, TlsCryptography.OfSystem])
         {
             TlsCipher cipher = cryptography.NewCipher(new byte[32]);
             TlsHash hash = cryptography.NewHash(HashAlgorithmName.SHA384);

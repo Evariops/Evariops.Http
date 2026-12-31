@@ -121,8 +121,8 @@ app.MapGet("/wiki/{*path}", (string path) => $"You are looking for {path}");
 ```csharp
 using Evariops.Http.Tls;
 
-app.Listen("https://localhost:8443", TlsCertificate.ForDevelopment()); // HTTP/1.1 and HTTP/2, over TCP
-app.UseHttp3();                                                          // and HTTP/3 beside them, over UDP
+app.Listen("https://localhost:8443", TlsKeyExchanges.X25519MLKem768, TlsCertificate.ForDevelopment()); // HTTP/1.1 and HTTP/2, over TCP
+app.UseHttp3();                                                                                          // and HTTP/3 beside them, over UDP
 
 await app.RunAsync();
 ```
@@ -133,7 +133,8 @@ That certificate is made for your machine the first time, and kept, so you only 
 curl --cacert ~/.local/share/Evariops.Http/localhost.crt https://localhost:8443/
 ```
 
-For real, give it yours: `app.Listen("https://*", new TlsCertificate("web.crt", "web.key", TlsProfile.Web))`.
+For real, give it yours: `app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, new TlsCertificate("site.crt", "site.key"))`. That middle part is how keys are exchanged: `X25519MLKem768` is what today's browsers do, and it
+keeps what you send safe from tomorrow's quantum computers.
 
 Browsers start with HTTP/2, and only move to HTTP/3 once a response tells them where it is. `UseHttp3` takes care of that too.
 
@@ -187,9 +188,9 @@ don't pass, with the reasons.
   equivalent on Windows, where connections use .NET's sockets. Windows and arm64 are new, and we haven't run the tests there yet.
 - **TLS is 1.3 with a post-quantum key exchange, or nothing, unless you ask for less.** That is on purpose, and it has a price: browsers older than Chrome and Edge 131, Firefox 132 or
   Safari 26 are turned away. By Cloudflare's count, that is still over a quarter of browser traffic.
-- **There are two TLS profiles, and a way out.** `Web` is the one for browsers, and needs .NET 11, or .NET 10 with `Evariops.Http.AwsLc`. `Strict`, the default, is post-quantum down to the certificate: it is for
-  services where you run both ends, and no browser supports it yet. An endpoint can offer both.
-  If you're stuck with older clients or an RSA certificate, `Compatible` takes them, X25519 alone included. You have to ask for it, and what those clients send isn't safe from a future quantum computer.
+- **You say how keys are exchanged, every time.** `X25519MLKem768` is for browsers, and needs .NET 11, or .NET 10 with `Evariops.Http.AwsLc`. `MLKem1024` is for services where you run both ends, and no browser has it yet.
+  If you're stuck with older clients, `X25519` takes them, but what they send isn't safe from a future quantum computer. An endpoint can name several.
+- **Certificates are ECDSA P-384, RSA (2048 bits or more) or ML-DSA-87.** P-256, which Let's Encrypt gives you unless you ask for another, is refused: ask certbot for `--elliptic-curve secp384r1`.
 - **.NET's `HttpClient` can't reach it over HTTP/3**, because it offers no post-quantum key exchange there. Over HTTP/3, use a browser or a recent curl.
 - **Handlers shouldn't block.** Awaiting is fine; a `Task.Result` holds up other clients too. If you can't avoid it, there is an option: `HandlersMayBlock`.
 - **Static files are basic**: no `index.html` and no directory listing. `ETag`, `304` and `Range` are there, one range at a time.

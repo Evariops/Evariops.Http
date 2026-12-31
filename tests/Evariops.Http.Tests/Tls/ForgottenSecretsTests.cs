@@ -140,7 +140,7 @@ public sealed class ForgottenSecretsTests
         return default;
     }
 
-    private WatchedCryptography Watched(bool isAwsLc) => new(isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet, Note);
+    private WatchedCryptography Watched(bool isAwsLc) => new(isAwsLc ? UnderTest.AwsLc : TlsCryptography.OfSystem, Note);
 
     /// <summary>What is kept is found, and so what is not found is not there.</summary>
     [Fact]
@@ -200,15 +200,15 @@ public sealed class ForgottenSecretsTests
     private static extern ref byte[] FinishOf(ServerHandshake handshake);
 
     /// <summary>A hello of a client that makes nothing of the answer, for the secrets are to be the server's alone.</summary>
-    private static byte[] Hello(bool isStrict)
+    private static byte[] Hello(bool isCnsa)
     {
-        using MLKem key = MLKem.GenerateKey(isStrict ? MLKemAlgorithm.MLKem1024 : MLKemAlgorithm.MLKem768);
-        byte[] share = isStrict ? key.ExportEncapsulationKey() : [.. key.ExportEncapsulationKey(), 9, .. new byte[31]];
-        byte[] group = isStrict ? [2, 2] : [0x11, 0xEC];
+        using MLKem key = MLKem.GenerateKey(isCnsa ? MLKemAlgorithm.MLKem1024 : MLKemAlgorithm.MLKem768);
+        byte[] share = isCnsa ? key.ExportEncapsulationKey() : [.. key.ExportEncapsulationKey(), 9, .. new byte[31]];
+        byte[] group = isCnsa ? [2, 2] : [0x11, 0xEC];
         static byte[] Vector(params byte[] bytes) => [(byte)(bytes.Length >> 8), (byte)bytes.Length, .. bytes];
         byte[] extensions =
         [
-            0, 43, .. Vector(2, 3, 4), 0, 10, .. Vector(Vector(group)), 0, 13, .. Vector(Vector(isStrict ? [9, 6] : [5, 3])), 0, 51, .. Vector(Vector([.. group, .. Vector(share)])),
+            0, 43, .. Vector(2, 3, 4), 0, 10, .. Vector(Vector(group)), 0, 13, .. Vector(Vector(isCnsa ? [9, 6] : [5, 3])), 0, 51, .. Vector(Vector([.. group, .. Vector(share)])),
             0, 45, .. Vector(1, 1), 0, 16, .. Vector(Vector([2, .. "h3"u8])), 0, 57, .. Vector(),
         ];
         byte[] body = [3, 3, .. new byte[32], 0, .. Vector(0x13, 0x02), 1, 0, .. Vector(extensions)];
@@ -221,17 +221,17 @@ public sealed class ForgottenSecretsTests
     [InlineData(false, false)]
     [InlineData(true, true)]
     [InlineData(false, true)]
-    public void A_connection_leaves_nothing(bool isStrict, bool isAwsLc)
+    public void A_connection_leaves_nothing(bool isCnsa, bool isAwsLc)
     {
         WatchedCryptography watched = Watched(isAwsLc);
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        Assert.SkipUnless(watched.Supports(profile), "The cryptography below has not all of the profile.");
-        byte[] hello = Hello(isStrict);
+        TlsSignature kind = isCnsa ? TlsSignature.MLDsa87 : TlsSignature.EcdsaP384;
+        Assert.SkipUnless(watched.Supports(kind), "The cryptography below has not all of this.");
+        byte[] hello = Hello(isCnsa);
         (int left, int made) = CountAfter(() =>
         {
-            using var identity = new TestIdentity(profile);
+            using var identity = new TestIdentity(kind);
             var carrier = new Carrier(watched, overQuic: true);
-            using (var handshake = new ServerHandshake(new TlsOffer([identity.Server], ["h3"u8.ToArray()], watched), carrier, [1]))
+            using (var handshake = new ServerHandshake(new TlsOffer(identity.Exchanges, [identity.Server], ["h3"u8.ToArray()], watched), carrier, [1]))
             {
                 handshake.Receive(TlsLevel.Hello, hello);
                 handshake.Receive(TlsLevel.Handshake, [20, 0, 0, 48, .. FinishOf(handshake)]);
@@ -266,9 +266,9 @@ public sealed class ForgottenSecretsTests
             Span<byte> secret = stackalloc byte[48], key = stackalloc byte[48], next = stackalloc byte[48], proof = stackalloc byte[48], client = stackalloc byte[48], server = stackalloc byte[48];
             RandomNumberGenerator.Fill(secret);
             Note(secret);
-            TlsCryptography.DotNet.Extract(hash, secret, new byte[48], key);
-            KeySchedule.ExpandLabel(TlsCryptography.DotNet, hash, key, "res binder"u8, SHA384.HashData([]), next);
-            KeySchedule.ExpandLabel(TlsCryptography.DotNet, hash, next, "finished"u8, default, key);
+            TlsCryptography.OfSystem.Extract(hash, secret, new byte[48], key);
+            KeySchedule.ExpandLabel(TlsCryptography.OfSystem, hash, key, "res binder"u8, SHA384.HashData([]), next);
+            KeySchedule.ExpandLabel(TlsCryptography.OfSystem, hash, next, "finished"u8, default, key);
             HMACSHA384.HashData(key, SHA384.HashData("hello"u8), proof);
             using (var keys = new KeySchedule(watched, hash))
             {
@@ -341,7 +341,7 @@ public sealed class ForgottenSecretsTests
         HashAlgorithmName hash = HashAlgorithmName.SHA384;
         using var identity = new TestIdentity();
         byte[] secret = GC.AllocateArray<byte>(48, pinned: true), client = GC.AllocateArray<byte>(48, pinned: true), server = GC.AllocateArray<byte>(48, pinned: true), session = new byte[Sessions.Length],
-            packet = new byte[100], hello = Hello(isStrict: true);
+            packet = new byte[100], hello = Hello(isCnsa: true);
         using var sessions = new Sessions(TimeProvider.System);
         var kept = new List<IDisposable>();
         T Keep<T>(T one) where T : IDisposable
@@ -362,7 +362,7 @@ public sealed class ForgottenSecretsTests
         (ServerHandshake, Carrier) Handshake()
         {
             var carrier = new Carrier(watched, overQuic: true);
-            return (Keep(new ServerHandshake(new TlsOffer([identity.Server], ["h3"u8.ToArray()], watched), carrier, [1])), carrier);
+            return (Keep(new ServerHandshake(new TlsOffer(identity.Exchanges, [identity.Server], ["h3"u8.ToArray()], watched), carrier, [1])), carrier);
         }
 
         Func<Action> prepare = step switch

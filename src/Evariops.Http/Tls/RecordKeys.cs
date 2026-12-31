@@ -42,9 +42,9 @@ internal sealed class RecordKeys : IDisposable
 
     private TlsCipher MakeCipher()
     {
-        Span<byte> key = stackalloc byte[TlsProfile.KeyLength];
-        KeySchedule.ExpandLabel(_cryptography, TlsProfile.Hash, _secret, "key"u8, default, key);
-        KeySchedule.ExpandLabel(_cryptography, TlsProfile.Hash, _secret, "iv"u8, default, _iv);
+        Span<byte> key = stackalloc byte[TlsSuite.KeyLength];
+        KeySchedule.ExpandLabel(_cryptography, TlsSuite.Hash, _secret, "key"u8, default, key);
+        KeySchedule.ExpandLabel(_cryptography, TlsSuite.Hash, _secret, "iv"u8, default, _iv);
         TlsCipher cipher = _cryptography.NewCipher(key);
         CryptographicOperations.ZeroMemory(key);
         return cipher;
@@ -54,7 +54,7 @@ internal sealed class RecordKeys : IDisposable
     public void Update()
     {
         Span<byte> next = stackalloc byte[_secret.Length];
-        KeySchedule.ExpandLabel(_cryptography, TlsProfile.Hash, _secret, "traffic upd"u8, default, next);
+        KeySchedule.ExpandLabel(_cryptography, TlsSuite.Hash, _secret, "traffic upd"u8, default, next);
         next.CopyTo(_secret);
         CryptographicOperations.ZeroMemory(next);
         _cipher.Dispose();

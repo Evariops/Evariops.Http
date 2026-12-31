@@ -5,7 +5,7 @@ using static Evariops.Http.Conformance.QuicClient;
 namespace Evariops.Http.Conformance;
 
 /// <summary>What routers that fill up say on the packets, both ways (ECN: RFC 3168; RFC 9000, 13.4).</summary>
-public sealed class QuicMarks(StrictIdentity strict) : IClassFixture<StrictIdentity>, IDisposable
+public sealed class QuicMarks(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>, IDisposable
 {
     private readonly List<QuicClient> _clients = [];
 
@@ -13,7 +13,7 @@ public sealed class QuicMarks(StrictIdentity strict) : IClassFixture<StrictIdent
 
     private QuicClient Client(bool marks = true, IPath? at = null)
     {
-        var client = new QuicClient(strict.Identity, null, Parameters(data: 100_000_000, streamData: 100_000_000), at: at, marks: marks);
+        var client = new QuicClient(cnsa.Identity, null, Parameters(data: 100_000_000, streamData: 100_000_000), at: at, marks: marks);
         _clients.Add(client);
         return client;
     }

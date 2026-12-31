@@ -81,7 +81,6 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         int most = _options.Limits.MaxConcurrentConnections, ofOne = _options.Limits.MaxConcurrentConnectionsPerAddress ?? most - most / 4;
         if (ofOne < most)
             _clients = new ClientCounts(ofOne);
-        ArgumentNullException.ThrowIfNull(_options.Cryptography, nameof(options));
         ArgumentNullException.ThrowIfNull(_options.TrustedProxies, nameof(options));
         if (_options.TrustedProxies.Count > 0)
             _proxies = new TrustedProxies(_options.TrustedProxies);
@@ -90,25 +89,31 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
 
     void IRoutes.Add(Verb verb, string path, Handler handler) => ((IRoutes)_router).Add(verb, path, handler);
 
-    /// <summary>Adds an endpoint of HTTP/1.1 and HTTP/2, in clear or over TLS, by its URL.</summary>
-    /// <remarks>In clear, a client that speaks HTTP/2 does so from its first byte on, as those of gRPC do, and is served so. No client goes from one to the other on the way.</remarks>
+    /// <summary>Adds an endpoint of HTTP/1.1 and HTTP/2 in clear, by its URL.</summary>
+    /// <remarks>A client that speaks HTTP/2 does so from its first byte on, as those of gRPC do, and is served so. No client goes from one to the other on the way.</remarks>
     /// <param name="url">
     /// Where to listen: <c>http://localhost:8080</c>, for this machine alone; <c>http://*:8080</c>, for all that reach it; or one of its addresses, <c>http://10.0.0.1:8080</c>, <c>http://[::1]:8080</c>. Without a port,
-    /// it is 80, or 443 for <c>https://</c>.
+    /// it is 80.
     /// </param>
-    /// <param name="tls">For <c>https://</c>, and for it alone, the certificates, as <see cref="Listen(IPEndPoint, TlsCertificate[])"/> takes them.</param>
     /// <returns>This server.</returns>
-    /// <exception cref="ArgumentException">The URL does not say where to listen, or the certificates do not go with it, or not together.</exception>
-    public HttpServer Listen(string url, params TlsCertificate[] tls)
-    {
-        ArgumentNullException.ThrowIfNull(tls);
-        return Add(ListenUrl.Parse(url), url, tls, isProxied: false);
-    }
+    /// <exception cref="ArgumentException">The URL does not say where to listen, or is that of TLS, <c>https://</c>, which takes key exchanges and a certificate.</exception>
+    public HttpServer Listen(string url) => Add(InClear(url), null, isHttp2: false);
 
-    private HttpServer Add(ListenUrl where, string url, TlsCertificate[] tls, bool isProxied) =>
-        where.IsHttps != tls.Length > 0
-            ? throw new ArgumentException(where.IsHttps ? $"'{url}' takes a certificate." : $"'{url}' is in clear, and takes no certificate: https:// does.", nameof(tls))
-            : Add(where, where.IsHttps ? TlsOffer.Of(tls, _options.Cryptography) : null, isHttp2: false, isProxied);
+    /// <summary>Adds an endpoint of HTTP/1.1 and HTTP/2 over TLS, by its URL.</summary>
+    /// <param name="url">Where to listen, as <see cref="Listen(string)"/> takes it: <c>https://*</c>. Without a port, it is 443.</param>
+    /// <param name="keyExchanges">Those that clients may have, as <see cref="Listen(IPEndPoint, TlsKeyExchanges, TlsCertificate[])"/> takes them: <c>TlsKeyExchanges.X25519MLKem768</c> is that of browsers.</param>
+    /// <param name="certificates">Who the server is, as the same takes them.</param>
+    /// <returns>This server.</returns>
+    /// <exception cref="ArgumentException">The URL does not say where to listen, or is in clear; there is no key exchange, or no certificate; or the certificates do not go together.</exception>
+    public HttpServer Listen(string url, TlsKeyExchanges keyExchanges, params TlsCertificate[] certificates) => Add(OverTls(url), Offer(keyExchanges, certificates), isHttp2: false);
+
+    private static ListenUrl InClear(string url) => ListenUrl.Parse(url) is { IsHttps: false } where ? where
+        : throw new ArgumentException($"'{url}' is that of TLS, which takes the key exchanges of its clients, and a certificate: Listen(\"{url}\", TlsKeyExchanges.X25519MLKem768, certificate).", nameof(url));
+
+    private static ListenUrl OverTls(string url) => ListenUrl.Parse(url) is { IsHttps: true } where ? where
+        : throw new ArgumentException($"'{url}' is in clear, and takes neither key exchanges nor certificates: https:// does.", nameof(url));
+
+    private TlsOffer Offer(TlsKeyExchanges keyExchanges, TlsCertificate[] certificates) => TlsOffer.Of(keyExchanges, certificates, Cryptography);
 
     private HttpServer Add(ListenUrl where, TlsOffer? tls, bool isHttp2, bool isProxied = false)
     {
@@ -125,26 +130,44 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     /// It is for such proxies alone: a connection of another than <see cref="HttpServerOptions.TrustedProxies"/> is closed, and so is one that does not begin with that protocol. What asks the server directly, as what looks
     /// whether it is well, is to do it at another endpoint. HTTP/3 is not beside this one: it does not come over TCP.
     /// </remarks>
-    /// <param name="url">Where to listen, as <see cref="Listen(string, TlsCertificate[])"/> takes it: <c>http://*:8080</c>.</param>
-    /// <param name="tls">For <c>https://</c>, and for it alone, the certificates: the proxy carries the TLS of the client as it is.</param>
+    /// <param name="url">Where to listen, as <see cref="Listen(string)"/> takes it: <c>http://*:8080</c>.</param>
     /// <returns>This server.</returns>
-    /// <exception cref="ArgumentException">The URL does not say where to listen, or the certificates do not go with it, or not together.</exception>
+    /// <exception cref="ArgumentException">The URL does not say where to listen, or is that of TLS, which takes key exchanges and a certificate.</exception>
     /// <exception cref="InvalidOperationException">The server was told of no proxy to trust.</exception>
-    public HttpServer ListenProxyProtocol(string url, params TlsCertificate[] tls)
+    public HttpServer ListenProxyProtocol(string url)
     {
-        ArgumentNullException.ThrowIfNull(tls);
         ThrowUnlessProxied();
-        return Add(ListenUrl.Parse(url), url, tls, isProxied: true);
+        return Add(InClear(url), null, isHttp2: false, isProxied: true);
     }
 
-    /// <inheritdoc cref="ListenProxyProtocol(string, TlsCertificate[])"/>
-    /// <param name="address">Where to listen.</param>
-    /// <param name="tls">For TLS, the certificates, as <see cref="Listen(IPEndPoint, TlsCertificate[])"/> takes them. None: in clear.</param>
-    public HttpServer ListenProxyProtocol(IPEndPoint address, params TlsCertificate[] tls)
+    /// <summary>The same, for a proxy that carries the TLS of its clients as it is.</summary>
+    /// <inheritdoc cref="ListenProxyProtocol(string)"/>
+    /// <param name="url">Where to listen: <c>https://*</c>.</param>
+    /// <param name="keyExchanges">Those that clients may have, as <see cref="Listen(IPEndPoint, TlsKeyExchanges, TlsCertificate[])"/> takes them.</param>
+    /// <param name="certificates">Who the server is, as the same takes them.</param>
+    /// <exception cref="ArgumentException">The URL does not say where to listen, or is in clear; there is no key exchange, or no certificate; or the certificates do not go together.</exception>
+    public HttpServer ListenProxyProtocol(string url, TlsKeyExchanges keyExchanges, params TlsCertificate[] certificates)
     {
-        ArgumentNullException.ThrowIfNull(tls);
         ThrowUnlessProxied();
-        return Add(new Endpoint(address, tls.Length == 0 ? null : TlsOffer.Of(tls, _options.Cryptography), isHttp2: false) { IsProxied = true });
+        return Add(OverTls(url), Offer(keyExchanges, certificates), isHttp2: false, isProxied: true);
+    }
+
+    /// <inheritdoc cref="ListenProxyProtocol(string)"/>
+    /// <param name="address">Where to listen.</param>
+    public HttpServer ListenProxyProtocol(IPEndPoint address)
+    {
+        ThrowUnlessProxied();
+        return Add(new Endpoint(address, null, isHttp2: false) { IsProxied = true });
+    }
+
+    /// <inheritdoc cref="ListenProxyProtocol(string, TlsKeyExchanges, TlsCertificate[])"/>
+    /// <param name="address">Where to listen.</param>
+    /// <param name="keyExchanges">Those that clients may have.</param>
+    /// <param name="certificates">Who the server is.</param>
+    public HttpServer ListenProxyProtocol(IPEndPoint address, TlsKeyExchanges keyExchanges, params TlsCertificate[] certificates)
+    {
+        ThrowUnlessProxied();
+        return Add(new Endpoint(address, Offer(keyExchanges, certificates), isHttp2: false) { IsProxied = true });
     }
 
     private void ThrowUnlessProxied()
@@ -153,27 +176,34 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             throw new InvalidOperationException("The proxies that speak the PROXY protocol are to be named (HttpServerOptions.TrustedProxies): any client could name another address than its own.");
     }
 
-    /// <summary>Adds an endpoint of HTTP/1.1 and HTTP/2, in clear, where a client begins to speak the one or the other, or over TLS, where it chooses among the versions that this offers.</summary>
+    /// <summary>Adds an endpoint of HTTP/1.1 and HTTP/2 in clear: a client begins to speak the one or the other.</summary>
     /// <param name="address">Where to listen. Port 0 takes a free one, that <see cref="Addresses"/> tells. IPv6's "any" address takes IPv4 too.</param>
-    /// <param name="tls">
-    /// For TLS, a certificate, whose profile clients are to have (<see cref="TlsProfile"/>); or several, of any profiles and of any hosts. A client gets one of the host that it asks for, and of those that of the best
-    /// profile that it has. The first of a profile is for the clients that name no host, or one that no certificate is of. The server renews them as their files change (<see cref="TlsCertificate"/>). None: in clear.
+    /// <returns>This server.</returns>
+    public HttpServer Listen(IPEndPoint address) => Add(new Endpoint(address, null, isHttp2: false));
+
+    /// <summary>Adds an endpoint of HTTP/1.1 and HTTP/2 over TLS, where a client chooses among the versions that this offers.</summary>
+    /// <param name="address">Where to listen, as <see cref="Listen(IPEndPoint)"/> takes it.</param>
+    /// <param name="keyExchanges">
+    /// Those that clients may have, one or several: <c>TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768</c>. A client gets the best that it has, and is refused if it has none. There is no other way to say it, for this is
+    /// what keeps closed all that is said here.
+    /// </param>
+    /// <param name="certificates">
+    /// A certificate, or several, of any hosts and of any kinds (<see cref="TlsCertificate"/>). A client gets one of the host that it asks for, and of those the one that signs best, by what it takes: ML-DSA-87 before
+    /// ECDSA P-384, and that before RSA. The first of a kind is for the clients that name no host, or one that no certificate is of. The server renews them as their files change.
     /// </param>
     /// <returns>This server.</returns>
-    /// <exception cref="ArgumentException">No client would get one of the certificates, for those before it are of all its hosts, or they do not offer the same versions of HTTP.</exception>
-    public HttpServer Listen(IPEndPoint address, params TlsCertificate[] tls)
-    {
-        ArgumentNullException.ThrowIfNull(tls);
-        return Add(new Endpoint(address, tls.Length == 0 ? null : TlsOffer.Of(tls, _options.Cryptography), isHttp2: false));
-    }
+    /// <exception cref="ArgumentException">
+    /// There is no key exchange, or no certificate; no client would get one of the certificates, for those before it are of all its hosts; or they do not offer the same versions of HTTP.
+    /// </exception>
+    public HttpServer Listen(IPEndPoint address, TlsKeyExchanges keyExchanges, params TlsCertificate[] certificates) => Add(new Endpoint(address, Offer(keyExchanges, certificates), isHttp2: false));
 
-    /// <summary>Adds an endpoint of HTTP/2 in clear, and of nothing else: that of <see cref="Listen(IPEndPoint, TlsCertificate[])"/> has HTTP/1.1 too.</summary>
+    /// <summary>Adds an endpoint of HTTP/2 in clear, and of nothing else: that of <see cref="Listen(IPEndPoint)"/> has HTTP/1.1 too.</summary>
     /// <param name="address">Where to listen.</param>
     /// <returns>This server.</returns>
     public HttpServer ListenHttp2(IPEndPoint address) => Add(new Endpoint(address, null, isHttp2: true));
 
     /// <summary>Adds an endpoint of HTTP/2 in clear, by its URL.</summary>
-    /// <param name="url">Where to listen, as <see cref="Listen(string, TlsCertificate[])"/> takes it: <c>http://localhost:8081</c>.</param>
+    /// <param name="url">Where to listen, as <see cref="Listen(string)"/> takes it: <c>http://localhost:8081</c>.</param>
     /// <returns>This server.</returns>
     /// <exception cref="ArgumentException">The URL does not say where to listen, or is not in clear.</exception>
     public HttpServer ListenHttp2(string url)
@@ -200,7 +230,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     }
 
     /// <summary>By whose algorithms its TLS is made.</summary>
-    internal TlsCryptography Cryptography => _options.Cryptography;
+    internal TlsCryptography Cryptography => _options.Cryptography ?? TlsCryptography.OfSystem;
 
     /// <summary>Adds an endpoint that another library listens to: HTTP/3 comes over UDP, that this one does not know.</summary>
     /// <param name="address">Where to listen.</param>
@@ -239,7 +269,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     /// <summary>Listens. Requests are served from here on.</summary>
     /// <exception cref="SocketException">An address cannot be listened to: the server listens to none.</exception>
     /// <exception cref="PlatformNotSupportedException">
-    /// One is of a profile of TLS that is not supported here (<see cref="TlsCryptography.Supports"/>), or io_uring is asked for and is not to be had: the same.
+    /// A key exchange that one takes is not to be had here (<see cref="TlsCryptography.Supports"/>), or io_uring is asked for and is not to be had: the same.
     /// </exception>
     public void Start()
     {
@@ -295,7 +325,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         {
             string protocols = endpoint.Tls is not { } tls ? endpoint.IsHttp2 ? "HTTP/2" : "HTTP/1.1, HTTP/2"
                 : string.Join(", ", tls.Protocols.Reverse().Select(static p => p.AsSpan().SequenceEqual("h2"u8) ? "HTTP/2" : p.AsSpan().SequenceEqual("h3"u8) ? "HTTP/3" : "HTTP/1.1"))
-                    + ", TLS " + string.Join(" and ", tls.Profiles.Select(static p => p.Name));
+                    + $", TLS by {string.Join(" or ", tls.Groups.Select(static g => g.Name))}, certificate of {string.Join(" or ", tls.Signatures.Select(static s => s.Name))}";
             _journal.Listening($"{(endpoint.Tls is null ? "http" : "https")}://{listener.Address}", endpoint.IsProxied ? protocols + ", PROXY protocol" : protocols);
         }
 
@@ -346,7 +376,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
                 try
                 {
                     var address = new IPEndPoint(endpoint.Address.Address, listener.Address.Port);
-                    var beside = new Endpoint(address, TlsOffer.Of(endpoint.Tls.Certificates, endpoint.Tls.Cryptography, "h3"u8.ToArray()), isHttp2: false) { Observer = endpoint.Observer };
+                    var beside = new Endpoint(address, TlsOffer.Of(endpoint.Tls.KeyExchanges, endpoint.Tls.Certificates, endpoint.Tls.Cryptography, "h3"u8.ToArray()), isHttp2: false) { Observer = endpoint.Observer };
                     http3.Add((_http3.Listens(address, beside.Tls!, context), beside));
                     endpoint.Announces = Encoding.ASCII.GetBytes($"h3=\":{_http3.AnnouncedPort ?? address.Port}\"");
                 }
@@ -603,7 +633,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     public HttpClient CreateClient() => new(new MemoryClient(_router, _options)) { BaseAddress = new Uri("http://localhost") };
 
     /// <summary>Listens to a URL, and runs as <see cref="RunAsync()"/> does.</summary>
-    /// <param name="url">Where to listen, in clear, as <see cref="Listen(string, TlsCertificate[])"/> takes it: <c>http://localhost:8080</c>.</param>
+    /// <param name="url">Where to listen, in clear, as <see cref="Listen(string)"/> takes it: <c>http://localhost:8080</c>.</param>
     /// <exception cref="ArgumentException">The URL does not say where to listen, or is not in clear.</exception>
     public Task RunAsync(string url) => Listen(url).RunAsync();
 

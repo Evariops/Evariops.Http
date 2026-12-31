@@ -62,7 +62,7 @@ public sealed class KeyScheduleTests
     [InlineData(true)]
     public void The_secrets_are_those_of_the_RFC(bool isAwsLc)
     {
-        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet;
+        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.OfSystem;
         using var keys = new KeySchedule(cryptography, HashAlgorithmName.SHA256);
         byte[] client = new byte[32], server = new byte[32], proof = new byte[32], key = new byte[16], iv = new byte[12];
         keys.Add(Convert.FromHexString(ClientHello));
@@ -130,7 +130,7 @@ public sealed class KeyScheduleTests
     [InlineData(true)]
     public void The_secrets_of_a_session_that_goes_on_are_those_of_the_RFC(bool isAwsLc)
     {
-        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet;
+        TlsCryptography cryptography = isAwsLc ? UnderTest.AwsLc : TlsCryptography.OfSystem;
         using var keys = new KeySchedule(cryptography, HashAlgorithmName.SHA256);
         byte[] client = new byte[32], server = new byte[32], proof = Convert.FromHexString(Proof);
         keys.Add(Convert.FromHexString(SecondClientHello));

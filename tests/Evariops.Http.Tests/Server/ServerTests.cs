@@ -35,10 +35,10 @@ public abstract class ServerTests
         Http2OverStrictTls,
     }
 
-    /// <summary>Where a client goes, and how. By the web profile, .NET's own does its TLS where it can; by the strict one, that is done for it.</summary>
+    /// <summary>Where a client goes, and how. As browsers do, .NET's own does its TLS where it can; by CNSA 2.0, that is done for it.</summary>
     private (string Scheme, int Port, Version Version, SocketsHttpHandler Handler) To(Endpoint endpoint)
     {
-        Assert.SkipWhen(endpoint is Endpoint.Http1OverTls or Endpoint.Http2OverTls && !_server.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
+        Assert.SkipWhen(endpoint is Endpoint.Http1OverTls or Endpoint.Http2OverTls && !_server.Cryptography.Supports(TlsSignature.EcdsaP384), "The cryptography below has not all of this.");
         Version version = endpoint is Endpoint.Http1 or Endpoint.Http1OverTls or Endpoint.Http1OverStrictTls ? HttpVersion.Version11 : HttpVersion.Version20;
         var secure = new IPEndPoint(IPAddress.Loopback, _server.TlsPort);
         switch (endpoint)
@@ -51,7 +51,7 @@ public abstract class ServerTests
                 (string scheme, SocketsHttpHandler handler) = OpenSslStream.WebHandler(secure, _server.WebCertificateFile, version);
                 return (scheme, _server.TlsPort, version, handler);
             default:
-                return ("http", _server.TlsPort, version, OpenSslStream.Handler(secure, _server.StrictCertificateFile, version.Major == 2 ? "h2" : "http/1.1"));
+                return ("http", _server.TlsPort, version, OpenSslStream.Handler(secure, _server.CnsaCertificateFile, version.Major == 2 ? "h2" : "http/1.1"));
         }
     }
 

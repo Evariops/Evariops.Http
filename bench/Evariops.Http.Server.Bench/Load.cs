@@ -60,7 +60,7 @@ internal static class Load
         "large" => new KeptClient(server.Name == NoTls ? server.Ports[0] : server.Ports[1], server.Name != NoTls, "/large"),
         "connect" => new NewClientEachTime(server.Name == NoTls ? server.Ports[0] : server.Ports[1], server.Name != NoTls, resumes: false),
         "resume" => new NewClientEachTime(server.Ports[1], isSecure: true, resumes: true),
-        "strict" => new NewClientEachTime(server.Ports[2], isSecure: true, resumes: false),
+        "cnsa" => new NewClientEachTime(server.Ports[2], isSecure: true, resumes: false),
         _ => new Http3Client(server.Ports[3]),
     };
 

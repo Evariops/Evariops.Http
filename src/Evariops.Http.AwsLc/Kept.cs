@@ -155,11 +155,11 @@ internal sealed unsafe class KeySigner : TlsSigner
     private readonly nint _digest; // 0: ML-DSA takes the content itself
     private readonly bool _isRsa;
 
-    public KeySigner(X509Certificate2 certificate, TlsProfile profile)
+    public KeySigner(X509Certificate2 certificate, TlsSignature signature)
     {
-        _isRsa = profile == TlsProfile.Compatible;
-        _digest = profile == TlsProfile.Strict ? 0 : Digest.Of(_isRsa ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384).Handle;
-        byte[] pkcs8 = Export(certificate, profile);
+        _isRsa = signature == TlsSignature.Rsa;
+        _digest = signature == TlsSignature.MLDsa87 ? 0 : Digest.Of(_isRsa ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384).Handle;
+        byte[] pkcs8 = Export(certificate, signature);
         fixed (byte* p = pkcs8)
         {
             var bytes = new Native.Bytes { Data = p, Length = (nuint)pkcs8.Length };
@@ -171,15 +171,15 @@ internal sealed unsafe class KeySigner : TlsSigner
     }
 
 #pragma warning disable SYSLIB5006 // it was experimental in .NET 10, and is not in .NET 11
-    private static byte[] Export(X509Certificate2 certificate, TlsProfile profile)
+    private static byte[] Export(X509Certificate2 certificate, TlsSignature signature)
     {
-        if (profile == TlsProfile.Strict)
+        if (signature == TlsSignature.MLDsa87)
         {
             using MLDsa lattice = certificate.GetMLDsaPrivateKey()!;
             return lattice.ExportPkcs8PrivateKey();
         }
 
-        if (profile == TlsProfile.Compatible)
+        if (signature == TlsSignature.Rsa)
         {
             using RSA numbers = certificate.GetRSAPrivateKey()!;
             return numbers.ExportPkcs8PrivateKey();

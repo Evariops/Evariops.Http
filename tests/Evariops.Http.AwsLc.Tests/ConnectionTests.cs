@@ -119,10 +119,10 @@ public sealed class ConnectionTests
     [Fact]
     public void What_is_done_for_each_record_allocates_nothing()
     {
-        byte[] key = new byte[32], nonce = new byte[TlsCipher.Nonce], tag = new byte[TlsCipher.Tag], text = new byte[1200], into = new byte[TlsProfile.MostSignature], point = [9, .. new byte[31]];
+        byte[] key = new byte[32], nonce = new byte[TlsCipher.Nonce], tag = new byte[TlsCipher.Tag], text = new byte[1200], into = new byte[TlsSignature.Most], point = [9, .. new byte[31]];
         using MLKem client = MLKem.GenerateKey(MLKemAlgorithm.MLKem768);
         byte[] theirs = client.ExportEncapsulationKey();
-        using var identity = new TestIdentity(TlsProfile.Web);
+        using var identity = new TestIdentity(TlsSignature.EcdsaP384);
         using TlsCipher cipher = _awsLc.NewCipher(key);
         using TlsBlock block = _awsLc.NewBlock(key);
         using TlsHash hash = _awsLc.NewHash(HashAlgorithmName.SHA384);

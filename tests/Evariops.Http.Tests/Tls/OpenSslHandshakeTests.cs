@@ -3,20 +3,20 @@ using Evariops.Http.Tls;
 
 namespace Evariops.Http.Tests.Tls;
 
-public sealed class StrictOpenSslHandshakeTests() : StrictHandshakeTests(isAwsLc: false);
+public sealed class CnsaOpenSslHandshakeTests() : CnsaHandshakeTests(isAwsLc: false);
 
-public sealed class StrictAwsLcHandshakeTests() : StrictHandshakeTests(isAwsLc: true);
+public sealed class CnsaAwsLcHandshakeTests() : CnsaHandshakeTests(isAwsLc: true);
 
-public sealed class WebOpenSslHandshakeTests() : WebHandshakeTests(isAwsLc: false);
+public sealed class BrowserOpenSslHandshakeTests() : BrowserHandshakeTests(isAwsLc: false);
 
-public sealed class WebAwsLcHandshakeTests() : WebHandshakeTests(isAwsLc: true);
+public sealed class BrowserAwsLcHandshakeTests() : BrowserHandshakeTests(isAwsLc: true);
 
-public sealed class CompatibleOpenSslHandshakeTests() : CompatibleHandshakeTests(isAwsLc: false);
+public sealed class OlderOpenSslHandshakeTests() : OlderHandshakeTests(isAwsLc: false);
 
-public sealed class CompatibleAwsLcHandshakeTests() : CompatibleHandshakeTests(isAwsLc: true);
+public sealed class OlderAwsLcHandshakeTests() : OlderHandshakeTests(isAwsLc: true);
 
-/// <summary>What a server has unless it is told otherwise: post-quantum, and nothing else.</summary>
-public abstract class StrictHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(TlsProfile.Strict, "MLKEM1024", isAwsLc)
+/// <summary>What the NSA wants (CNSA 2.0): what is asymmetric is post-quantum, and nothing else.</summary>
+public abstract class CnsaHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(TlsSignature.MLDsa87, "MLKEM1024", isAwsLc)
 {
     /// <summary>
     /// The key that it begins with is of a group that the server does not take: it is asked for one that is. The browsers that have ML-KEM by itself do so, once
@@ -36,18 +36,11 @@ public abstract class StrictHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests
     [InlineData("MLKEM1024", "ecdsa_secp384r1_sha384:rsa_pss_rsae_sha256:ed25519", null)]
     [InlineData("MLKEM1024", "mldsa65:mldsa44", null)]
     [InlineData("MLKEM1024", null, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")]
-    public Task A_client_without_the_profile_is_refused(string groups, string? schemes, string? suites) => RefusesAsync(groups, schemes, suites);
-
-    [Theory]
-    [InlineData("ML-DSA-44")]
-    [InlineData("ML-DSA-65")]
-    [InlineData("P-384")]
-    [InlineData("RSA")]
-    public void Another_certificate_is_not_taken(string key) => Assert.Throws<NotSupportedException>(() => new TestIdentity(key: key));
+    public Task A_client_that_has_not_all_of_it_is_refused(string groups, string? schemes, string? suites) => RefusesAsync(groups, schemes, suites);
 }
 
-/// <summary>What a server has for browsers, when it is told so.</summary>
-public abstract class WebHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(TlsProfile.Web, "X25519MLKEM768", isAwsLc)
+/// <summary>What a server has for browsers.</summary>
+public abstract class BrowserHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(TlsSignature.EcdsaP384, "X25519MLKEM768", isAwsLc)
 {
     /// <summary>What Chrome, Firefox and Safari begin with, as they are installed; and one that has the group, and begins with another key.</summary>
     [Theory]
@@ -64,18 +57,11 @@ public abstract class WebHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(Tl
     [InlineData("MLKEM1024:MLKEM768", null, null)]
     [InlineData("X25519MLKEM768", "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa87", null)]
     [InlineData("X25519MLKEM768", null, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")]
-    public Task A_client_without_the_profile_is_refused(string groups, string? schemes, string? suites) => RefusesAsync(groups, schemes, suites);
-
-    [Theory]
-    [InlineData("P-256")]
-    [InlineData("P-521")]
-    [InlineData("RSA")]
-    [InlineData("ML-DSA-87")]
-    public void Another_certificate_is_not_taken(string key) => Assert.Throws<NotSupportedException>(() => new TestIdentity(TlsProfile.Web, key));
+    public Task A_client_that_has_not_all_of_it_is_refused(string groups, string? schemes, string? suites) => RefusesAsync(groups, schemes, suites);
 }
 
-/// <summary>What a server has for what is older, when it is told so, with a certificate of RSA.</summary>
-public abstract class CompatibleHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(TlsProfile.Compatible, "X25519", isAwsLc)
+/// <summary>What a server has for what is older, with a certificate of RSA.</summary>
+public abstract class OlderHandshakeTests(bool isAwsLc) : OpenSslHandshakeTests(TlsSignature.Rsa, "X25519", isAwsLc)
 {
     /// <summary>What OpenSSL 3.0 to 3.4 begins with, and one that begins with a group that is not taken; then who has what is post-quantum: it gets that, though it has to be asked for the key.</summary>
     [Theory]
@@ -94,7 +80,7 @@ public abstract class CompatibleHandshakeTests(bool isAwsLc) : OpenSslHandshakeT
     [InlineData("RSA-4096")]
     public async Task A_key_has_2048_bits_or_more(string key)
     {
-        using var identity = new TestIdentity(TlsProfile.Compatible, key);
+        using var identity = new TestIdentity(TlsSignature.Rsa, key);
         foreach (string group in (string[])["X25519", "X25519MLKEM768"])
         {
             using var first = new OpenSslClient(identity.CertificateFile, group, schemes: "rsa_pss_rsae_sha256");
@@ -115,14 +101,7 @@ public abstract class CompatibleHandshakeTests(bool isAwsLc) : OpenSslHandshakeT
     [InlineData("MLKEM1024:MLKEM768:SecP256r1MLKEM768", null, null)]
     [InlineData("X25519", "ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pss_pss_sha256:mldsa87", null)]
     [InlineData("X25519", null, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")]
-    public Task A_client_without_the_profile_is_refused(string groups, string? schemes, string? suites) => RefusesAsync(groups, schemes, suites);
-
-    [Theory]
-    [InlineData("RSA-1024")]
-    [InlineData("P-256")]
-    [InlineData("P-384")]
-    [InlineData("ML-DSA-87")]
-    public void Another_certificate_is_not_taken(string key) => Assert.Throws<NotSupportedException>(() => new TestIdentity(TlsProfile.Compatible, key));
+    public Task A_client_that_has_not_all_of_it_is_refused(string groups, string? schemes, string? suites) => RefusesAsync(groups, schemes, suites);
 }
 
 /// <summary>Handshakes with a client that is not ours, which checks the certificate, the signature and all that was said.</summary>
@@ -136,15 +115,15 @@ public abstract class OpenSslHandshakeTests : IDisposable
     private readonly TestIdentity _identity;
     private readonly string _group;
 
-    /// <param name="profile">That of the server.</param>
+    /// <param name="kind">How the server signs.</param>
     /// <param name="group">The one key exchange of a client that has all of it.</param>
     /// <param name="isAwsLc">By whose algorithms the server has it.</param>
-    protected OpenSslHandshakeTests(TlsProfile profile, string group, bool isAwsLc)
+    private protected OpenSslHandshakeTests(TlsSignature kind, string group, bool isAwsLc)
     {
         _cryptography = isAwsLc ? UnderTest.AwsLc : UnderTest.Cryptography;
-        Assert.SkipUnless(_cryptography.Supports(profile), "The cryptography below has not all of the profile.");
-        _identity = new TestIdentity(profile == TlsProfile.Strict ? null : profile);
-        Assert.Same(profile, _identity.Server.Profile);
+        Assert.SkipUnless(_cryptography.Supports(kind), "The cryptography below has not all of this.");
+        _identity = new TestIdentity(kind);
+        Assert.Same(kind, _identity.Server.Signature);
         _group = group;
     }
 

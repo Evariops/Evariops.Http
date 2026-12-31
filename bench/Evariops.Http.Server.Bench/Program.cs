@@ -40,8 +40,8 @@ try
     Console.WriteLine($"|:{new string('-', 44)}-|{string.Concat(Enumerable.Repeat("-------------------:|", 3))}");
     foreach (Scenario scenario in Scenario.All.Where(s => args.Length == 0 || s.Title.Contains(args[0], StringComparison.OrdinalIgnoreCase)))
     {
-        // The strict profile has a group that OpenSSL offers nobody unless it is told
-        using Process client = Start(Cores.Client, ["load", scenario.Name, .. told], ("OPENSSL_CONF", Path.Combine(directory, scenario.IsStrict ? "strict.cnf" : "web.cnf")), ("SERVER_CERTIFICATE", Path.Combine(directory, "web.crt")));
+        // CNSA 2.0 has a group that OpenSSL offers nobody unless it is told
+        using Process client = Start(Cores.Client, ["load", scenario.Name, .. told], ("OPENSSL_CONF", Path.Combine(directory, scenario.IsCnsa ? "cnsa.cnf" : "web.cnf")), ("SERVER_CERTIFICATE", Path.Combine(directory, "web.crt")));
         string[] lines = (await client.StandardOutput.ReadToEndAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
         await client.WaitForExitAsync();
         if (client.ExitCode != 0)
@@ -81,7 +81,7 @@ static Process Start(int[] cpus, string[] arguments, params (string Name, string
 }
 
 /// <summary>What is asked, over and over.</summary>
-internal sealed record Scenario(string Name, string Title, int Clients, bool IsStrict = false)
+internal sealed record Scenario(string Name, string Title, int Clients, bool IsCnsa = false)
 {
     public static Scenario[] All { get; } =
     [
@@ -89,7 +89,7 @@ internal sealed record Scenario(string Name, string Title, int Clients, bool IsS
         new("large", "64 KiB, over a kept connection", 32),
         new("connect", "A connection and a small response, web", 64),
         new("resume", "The same, with a session of before", 64),
-        new("strict", "A connection and a small response, strict", 64, IsStrict: true),
+        new("cnsa", "A connection and a small response, by CNSA 2.0", 64, IsCnsa: true),
         new("http3", "1 MiB over HTTP/3", 8),
     ];
 }
@@ -103,10 +103,10 @@ internal static class Files
         Write(directory, "web", new CertificateRequest("CN=localhost", point, HashAlgorithmName.SHA384), point.ExportPkcs8PrivateKeyPem());
 #pragma warning disable SYSLIB5006 // to make certificates of ML-DSA is still experimental, to use them is not
         using MLDsa lattice = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa87);
-        Write(directory, "strict", new CertificateRequest(new X500DistinguishedName("CN=localhost"), lattice), lattice.ExportPkcs8PrivateKeyPem());
+        Write(directory, "cnsa", new CertificateRequest(new X500DistinguishedName("CN=localhost"), lattice), lattice.ExportPkcs8PrivateKeyPem());
 #pragma warning restore SYSLIB5006
         WriteGroups(directory, "web", "X25519MLKEM768");
-        WriteGroups(directory, "strict", "MLKEM1024");
+        WriteGroups(directory, "cnsa", "MLKEM1024");
     }
 
     private static void Write(string directory, string name, CertificateRequest request, string key)

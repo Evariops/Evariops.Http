@@ -32,7 +32,7 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
         });
         server.MapGet("/", static exchange => exchange.Response.Text($"[{exchange.Client} {(exchange.IsHttps ? "https" : "http")}]"));
         var any = new IPEndPoint(IPAddress.Loopback, 0);
-        server.ListenProxyProtocol(any, tls ?? []).Listen(any);
+        (tls is null ? server.ListenProxyProtocol(any) : server.ListenProxyProtocol(any, tls.Usual(), tls)).Listen(any);
         also?.Invoke(server);
         server.Start();
         return server;
@@ -108,8 +108,8 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
     [Fact]
     public async Task It_carries_the_TLS_of_its_client()
     {
-        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
-        using var identity = new TestIdentity(TlsProfile.Web);
+        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsSignature.EcdsaP384), "The cryptography below has not all of this.");
+        using var identity = new TestIdentity(TlsSignature.EcdsaP384);
         await using HttpServer server = Start([identity.ToCertificate()]);
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {
@@ -262,11 +262,11 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
     [Fact]
     public async Task HTTP3_is_not_beside_it()
     {
-        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
-        using var identity = new TestIdentity(TlsProfile.Web);
+        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsSignature.EcdsaP384), "The cryptography below has not all of this.");
+        using var identity = new TestIdentity(TlsSignature.EcdsaP384);
         TlsCertificate certificate = identity.ToCertificate();
         Assert.Throws<InvalidOperationException>(() => Start([certificate], also: static server => server.UseHttp3()));
-        await using HttpServer server = Start([certificate], also: server => server.Listen(new IPEndPoint(IPAddress.Loopback, 0), certificate).UseHttp3());
+        await using HttpServer server = Start([certificate], also: server => server.Listen(new IPEndPoint(IPAddress.Loopback, 0), identity.Exchanges, certificate).UseHttp3());
         Assert.Equal(4, server.Addresses.Count);
         Assert.Equal(server.Addresses[2].Port, server.Addresses[3].Port);
     }

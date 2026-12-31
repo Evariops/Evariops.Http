@@ -7,14 +7,14 @@ using static Evariops.Http.Conformance.QuicClient;
 namespace Evariops.Http.Conformance;
 
 /// <summary>Whole connections over paths that lose, delay and mix up what they carry: all of it comes, and as fast as the path would have it.</summary>
-public sealed class QuicPaths(StrictIdentity strict, ITestOutputHelper output) : IClassFixture<StrictIdentity>
+public sealed class QuicPaths(CnsaIdentity cnsa, ITestOutputHelper output) : IClassFixture<CnsaIdentity>
 {
     private static readonly QuicLimits s_limits = new(ConnectionWindow: 1 << 20, StreamWindow: 512 * 1024, OneWayStreamWindow: 64 * 1024, Streams: 100, OneWayStreams: 8, IdleTimeout: 30_000);
 
     private readonly WatchedCryptography _watched = new(); // no nonce comes twice under a key, though all may be told again (UsesOfKeys)
 
     private QuicClient NewClient(IPath? at = null, bool marks = false, TlsCryptography? cryptography = null, long updatesAfter = long.MaxValue) =>
-        new(strict.Identity, s_limits, Parameters(data: 1L << 40, streamData: 1L << 40), at: at, marks: marks, cryptography: cryptography) { UpdatesAfter = updatesAfter };
+        new(cnsa.Identity, s_limits, Parameters(data: 1L << 40, streamData: 1L << 40), at: at, marks: marks, cryptography: cryptography) { UpdatesAfter = updatesAfter };
 
     /// <summary>What comes on a stream goes back.</summary>
     private static async Task EchoAsync(QuicClient client)

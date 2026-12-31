@@ -171,7 +171,7 @@ internal sealed class OpenSslQuic : IAsyncDisposable
     /// <summary>Connects, and agrees on TLS and on the protocol.</summary>
     /// <param name="server">Where the server is.</param>
     /// <param name="certificateFile">The certificate that the client trusts.</param>
-    /// <param name="groups">Its groups, as OpenSSL names them: <c>MLKEM1024</c> for the strict profile, <c>X25519MLKEM768</c> for that of browsers.</param>
+    /// <param name="groups">Its groups, as OpenSSL names them: <c>MLKEM1024</c> for CNSA 2.0, <c>X25519MLKEM768</c> for that of browsers.</param>
     /// <param name="protocol">The protocol above.</param>
     /// <param name="host">The host that it asks for, and that the certificate has to be of.</param>
     public static async Task<OpenSslQuic> ConnectAsync(EndPoint server, string certificateFile, string groups = "MLKEM1024", string protocol = "h3", string host = "localhost")

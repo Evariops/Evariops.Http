@@ -3,17 +3,14 @@
 HTTP/3 for [Evariops.Http](https://github.com/Evariops/Evariops.Http): QUIC in C#, without a native library.
 
 ```csharp
-var strict = new TlsCertificate("strict.crt", "strict.key");
-var web = new TlsCertificate("web.crt", "web.key", TlsProfile.Web);
-
-app.Listen("https://*", strict, web);
+app.Listen("https://*", TlsKeyExchanges.X25519MLKem768, new TlsCertificate("site.crt", "site.key"));
 app.UseHttp3(); // the same port, of UDP
 
 await app.RunAsync();
 ```
 
-Handlers are those of the other versions of HTTP, and so are the profiles of TLS. A client that has none of those that the server was given is refused, and
-.NET's own is one of them by the `Strict` and `Web` profiles: `HttpClient` offers no post-quantum key exchange over HTTP/3.
+Handlers are those of the other versions of HTTP, and so are the key exchanges and the certificates. A client that has none of those that the endpoint names is refused, and
+.NET's own is one of them unless `X25519` is among them: `HttpClient` offers no post-quantum key exchange over HTTP/3.
 
 Browsers come to it once a response over TLS has told them where it is: `UseHttp3` has the first response of each connection do so, by `alt-svc: h3=":443"`. When clients reach the
 server by another port than the one that it listens to, as behind the ports of a container, say which: `UseHttp3(announcedPort: 443)`.

@@ -38,12 +38,10 @@ public sealed unsafe class AwsLcCryptography : TlsCryptography
     public static string? Version => s_version.Value;
 
     /// <inheritdoc/>
-    /// <remarks>.NET reads the certificates, and knows those of <see cref="TlsProfile.Strict"/> with OpenSSL 3.5 alone, or with an up-to-date Windows 11 or Server 2025. The others take neither that nor .NET 11.</remarks>
-    public override bool Supports(TlsProfile profile) => IsSupported && (profile != TlsProfile.Strict || MLDsa.IsSupported);
+    /// <remarks>It has them all, with .NET 10 too. The certificates are read by .NET, that knows those of ML-DSA with OpenSSL 3.5 alone, or with an up-to-date Windows 11 or Server 2025.</remarks>
+    public override bool Supports(TlsKeyExchanges keyExchanges) => IsSupported;
 
-    internal override string Lacks => IsSupported
-        ? "The strict profile has certificates of ML-DSA, which .NET reads with OpenSSL 3.5, or with an up-to-date Windows 11 or Server 2025."
-        : Version is null ? $"AWS-LC is not there for this system ({RuntimeInformation.RuntimeIdentifier})."
+    internal override string Lacks => Version is null ? $"AWS-LC is not there for this system ({RuntimeInformation.RuntimeIdentifier})."
         : $"The library that is there is {Version}, and this is for {s_wanted} alone.";
 
     internal override TlsCipher NewCipher(ReadOnlySpan<byte> key) => new AeadCipher(key);
@@ -52,7 +50,7 @@ public sealed unsafe class AwsLcCryptography : TlsCryptography
 
     internal override TlsHash NewHash(HashAlgorithmName hash) => new DigestHash(Digest.Of(hash));
 
-    internal override TlsSigner NewSigner(X509Certificate2 certificate, TlsProfile profile) => new KeySigner(certificate, profile);
+    internal override TlsSigner NewSigner(X509Certificate2 certificate, TlsSignature signature) => new KeySigner(certificate, signature);
 
     // ---- What keeps nothing -------------------------------------------------------------------------------------
 

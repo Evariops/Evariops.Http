@@ -5,25 +5,25 @@ using static Evariops.Http.Conformance.TlsWire;
 
 namespace Evariops.Http.Conformance;
 
-public sealed class StrictTlsHosts() : TlsHosts(isStrict: true);
+public sealed class CnsaTlsHosts() : TlsHosts(isCnsa: true);
 
-public sealed class WebTlsHosts() : TlsHosts(isStrict: false);
+public sealed class BrowserTlsHosts() : TlsHosts(isCnsa: false);
 
 /// <summary>Which certificate a client gets by the host that it asks for (RFC 6066, 3; RFC 9525, 6.3), and what it goes on with when that is renewed under its feet.</summary>
 public abstract class TlsHosts : IDisposable
 {
-    private readonly bool _isStrict;
+    private readonly bool _isCnsa;
     private readonly TestIdentity _first, _named, _star;
     private readonly List<TlsClient> _clients = [];
 
-    protected TlsHosts(bool isStrict)
+    protected TlsHosts(bool isCnsa)
     {
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        Assert.SkipUnless(profile.IsSupported, "The cryptography below has not all of the profile.");
-        _isStrict = isStrict;
-        _first = new TestIdentity(profile, hosts: ["first.example"]);
-        _star = new TestIdentity(profile, hosts: ["*.example", "*.deep.example"]);
-        _named = new TestIdentity(profile, hosts: ["a.example", "b.example"]);
+        TlsSignature kind = isCnsa ? TlsSignature.MLDsa87 : TlsSignature.EcdsaP384;
+        Assert.SkipUnless(TlsCryptography.OfSystem.Supports(kind), "The cryptography below has not all of this.");
+        _isCnsa = isCnsa;
+        _first = new TestIdentity(kind, hosts: ["first.example"]);
+        _star = new TestIdentity(kind, hosts: ["*.example", "*.deep.example"]);
+        _named = new TestIdentity(kind, hosts: ["a.example", "b.example"]);
     }
 
     public void Dispose()
@@ -42,7 +42,7 @@ public abstract class TlsHosts : IDisposable
 
     private TlsClient NewClient(string? host)
     {
-        var client = new TlsClient(_isStrict);
+        var client = new TlsClient(_isCnsa);
         _clients.Add(client);
         if (host is not null)
             client.Hello.Also(ServerName, Name(host));
@@ -177,7 +177,7 @@ public abstract class TlsHosts : IDisposable
     [Fact]
     public async Task A_renewed_certificate_is_chosen_by_its_own_hosts()
     {
-        using var other = new TestIdentity(_named.Server.Profile, hosts: ["new.example.org"]);
+        using var other = new TestIdentity(_named.Server.Signature, hosts: ["new.example.org"]);
         File.Copy(other.CertificateFile, _named.CertificateFile, overwrite: true);
         File.Copy(other.KeyFile, _named.KeyFile, overwrite: true);
         _named.Server.Renew();

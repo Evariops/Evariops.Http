@@ -20,16 +20,16 @@ public sealed class SignatureTests
     [MemberData(nameof(Forms))]
     public void A_key_signs_whatever_form_it_comes_in(string form)
     {
-        using X509Certificate2 certificate = Make(form, out TlsProfile profile, out string key);
-        using var identity = new ServerIdentity(certificate.ExportCertificatePem(), key, profile, TimeProvider.System);
+        using X509Certificate2 certificate = Make(form, out TlsSignature kind, out string key);
+        using var identity = new ServerIdentity(certificate.ExportCertificatePem(), key, kind, TimeProvider.System);
         for (int i = 0; i < 5; i++)
         {
-            byte[] content = RandomNumberGenerator.GetBytes(130), into = new byte[TlsProfile.MostSignature];
+            byte[] content = RandomNumberGenerator.GetBytes(130), into = new byte[TlsSignature.Most];
             Assert.True(IsRight(certificate, content, into.AsSpan(0, identity.Sign(_awsLc, content, into))));
         }
     }
 
-    private static X509Certificate2 Make(string form, out TlsProfile profile, out string pem)
+    private static X509Certificate2 Make(string form, out TlsSignature kind, out string pem)
     {
         CertificateRequest request;
         IDisposable made;
@@ -37,18 +37,18 @@ public sealed class SignatureTests
         {
             using MLDsa seed = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa87);
             MLDsa key = form.EndsWith("seed", StringComparison.Ordinal) ? MLDsa.ImportMLDsaPrivateSeed(MLDsaAlgorithm.MLDsa87, seed.ExportMLDsaPrivateSeed()) : MLDsa.ImportMLDsaPrivateKey(MLDsaAlgorithm.MLDsa87, seed.ExportMLDsaPrivateKey());
-            (profile, pem, request, made) = (TlsProfile.Strict, key.ExportPkcs8PrivateKeyPem(), new(new X500DistinguishedName("CN=localhost"), key), key);
+            (kind, pem, request, made) = (TlsSignature.MLDsa87, key.ExportPkcs8PrivateKeyPem(), new(new X500DistinguishedName("CN=localhost"), key), key);
         }
         else if (form.StartsWith('P'))
         {
             ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
-            (profile, pem, request, made) = (TlsProfile.Web, form.EndsWith("SEC 1", StringComparison.Ordinal) ? key.ExportECPrivateKeyPem() : key.ExportPkcs8PrivateKeyPem(), new("CN=localhost", key, HashAlgorithmName.SHA384), key);
+            (kind, pem, request, made) = (TlsSignature.EcdsaP384, form.EndsWith("SEC 1", StringComparison.Ordinal) ? key.ExportECPrivateKeyPem() : key.ExportPkcs8PrivateKeyPem(), new("CN=localhost", key, HashAlgorithmName.SHA384), key);
         }
         else
         {
             int bits = int.Parse(form.AsSpan(5, 4), System.Globalization.CultureInfo.InvariantCulture);
             RSA key = MakeRsa(bits, form.EndsWith("and 3", StringComparison.Ordinal) ? 3 : form.EndsWith("and 17", StringComparison.Ordinal) ? 17 : 65537);
-            (profile, pem, request, made) = (TlsProfile.Compatible, form.EndsWith("PKCS 1", StringComparison.Ordinal) ? key.ExportRSAPrivateKeyPem() : key.ExportPkcs8PrivateKeyPem(), new("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), key);
+            (kind, pem, request, made) = (TlsSignature.Rsa, form.EndsWith("PKCS 1", StringComparison.Ordinal) ? key.ExportRSAPrivateKeyPem() : key.ExportPkcs8PrivateKeyPem(), new("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), key);
         }
 
         using (made)
@@ -108,14 +108,14 @@ public sealed class SignatureTests
     public void No_two_signatures_of_ECDSA_are_by_the_same_chance()
     {
         const int Count = 3000;
-        using X509Certificate2 certificate = Make("P-384, PKCS 8", out TlsProfile profile, out string key);
-        using var identity = new ServerIdentity(certificate.ExportCertificatePem(), key, profile, TimeProvider.System);
+        using X509Certificate2 certificate = Make("P-384, PKCS 8", out TlsSignature kind, out string key);
+        using var identity = new ServerIdentity(certificate.ExportCertificatePem(), key, kind, TimeProvider.System);
         byte[] content = RandomNumberGenerator.GetBytes(130);
         var points = new System.Collections.Concurrent.ConcurrentDictionary<BigInteger, int>();
         var lengths = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
         Parallel.For(0, Count, i =>
         {
-            byte[] into = new byte[TlsProfile.MostSignature];
+            byte[] into = new byte[TlsSignature.Most];
             int length = identity.Sign(_awsLc, content, into);
             Assert.True(points.TryAdd(new AsnReader(into.AsMemory(0, length), AsnEncodingRules.DER).ReadSequence().ReadInteger(), i));
             lengths.TryAdd(length, i);
@@ -133,13 +133,13 @@ public sealed class SignatureTests
     [InlineData("ML-DSA-87, all of it")]
     public void No_two_signatures_are_the_same(string form)
     {
-        using X509Certificate2 certificate = Make(form, out TlsProfile profile, out string key);
-        using var identity = new ServerIdentity(certificate.ExportCertificatePem(), key, profile, TimeProvider.System);
+        using X509Certificate2 certificate = Make(form, out TlsSignature kind, out string key);
+        using var identity = new ServerIdentity(certificate.ExportCertificatePem(), key, kind, TimeProvider.System);
         byte[] content = RandomNumberGenerator.GetBytes(130);
         var all = new HashSet<string>();
         for (int i = 0; i < 100; i++)
         {
-            byte[] into = new byte[TlsProfile.MostSignature];
+            byte[] into = new byte[TlsSignature.Most];
             all.Add(Convert.ToHexString(into, 0, identity.Sign(_awsLc, content, into)));
         }
 
@@ -150,14 +150,14 @@ public sealed class SignatureTests
     [Fact]
     public async Task One_that_is_ended_while_it_signs()
     {
-        using X509Certificate2 certificate = Make("P-384, PKCS 8", out TlsProfile profile, out string key), whole = X509Certificate2.CreateFromPem(certificate.ExportCertificatePem(), key);
+        using X509Certificate2 certificate = Make("P-384, PKCS 8", out TlsSignature kind, out string key), whole = X509Certificate2.CreateFromPem(certificate.ExportCertificatePem(), key);
         for (int round = 0; round < 50; round++)
         {
-            TlsSigner signer = _awsLc.NewSigner(whole, profile);
+            TlsSigner signer = _awsLc.NewSigner(whole, kind);
             int signed = 0;
             Task[] all = [.. Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
             {
-                byte[] content = RandomNumberGenerator.GetBytes(130), into = new byte[TlsProfile.MostSignature];
+                byte[] content = RandomNumberGenerator.GetBytes(130), into = new byte[TlsSignature.Most];
                 while (true)
                 {
                     int length;

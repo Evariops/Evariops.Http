@@ -21,9 +21,9 @@ internal sealed class KeySchedule : IDisposable
             OfNothing = CryptographicOperations.HashData(hash, ReadOnlySpan<byte>.Empty);
             Span<byte> none = stackalloc byte[length], early = stackalloc byte[length];
             none.Clear();
-            TlsCryptography.DotNet.Extract(hash, none, none, early); // it is the same by any
+            TlsCryptography.OfSystem.Extract(hash, none, none, early); // it is the same by any
             Salt = new byte[length];
-            ExpandLabel(TlsCryptography.DotNet, hash, early, "derived"u8, OfNothing, Salt);
+            ExpandLabel(TlsCryptography.OfSystem, hash, early, "derived"u8, OfNothing, Salt);
         }
     }
 

@@ -7,7 +7,7 @@ using static Evariops.Http.Conformance.QuicClient;
 namespace Evariops.Http.Conformance;
 
 /// <summary>A certificate for all the tests of a class.</summary>
-public sealed class StrictIdentity : IDisposable
+public sealed class CnsaIdentity : IDisposable
 {
     internal TestIdentity Identity { get; } = new();
 
@@ -15,7 +15,7 @@ public sealed class StrictIdentity : IDisposable
 }
 
 /// <summary>What RFC 9000 wants of a connection, of its streams and of what they may send, over datagrams that a test makes one by one.</summary>
-public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<StrictIdentity>, IDisposable
+public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>, IDisposable
 {
     private readonly List<QuicClient> _clients = [];
 
@@ -23,7 +23,7 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
 
     private QuicClient Client(QuicLimits? limits = null, byte[]? parameters = null, byte[]? name = null)
     {
-        var client = new QuicClient(strict.Identity, limits, parameters, name);
+        var client = new QuicClient(cnsa.Identity, limits, parameters, name);
         _clients.Add(client);
         return client;
     }
@@ -44,11 +44,11 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void A_client_and_the_server_agree(bool isStrict)
+    public void A_client_and_the_server_agree(bool isCnsa)
     {
-        TlsProfile profile = isStrict ? TlsProfile.Strict : TlsProfile.Web;
-        Assert.SkipUnless(profile.IsSupported, "The cryptography below has not all of the profile.");
-        using var identity = new TestIdentity(profile);
+        TlsSignature kind = isCnsa ? TlsSignature.MLDsa87 : TlsSignature.EcdsaP384;
+        Assert.SkipUnless(TlsCryptography.OfSystem.Supports(kind), "The cryptography below has not all of this.");
+        using var identity = new TestIdentity(kind);
         using var client = new QuicClient(identity);
         client.Connect();
         Assert.All(client.Datagrams, static l => Assert.InRange(l, 1, 1200));
@@ -75,7 +75,7 @@ public sealed class QuicConnections(StrictIdentity strict) : IClassFixture<Stric
         Assert.True(client.Link.IsAgreed);
     }
 
-    /// <summary>8.1: until the client has shown that it is there, it is not sent more than three times what came: with a certificate of the strict profile, there is more.</summary>
+    /// <summary>8.1: until the client has shown that it is there, it is not sent more than three times what came: with a certificate of CNSA 2.0, there is more.</summary>
     [Fact]
     public void Who_is_not_known_to_be_there_is_not_sent_much()
     {

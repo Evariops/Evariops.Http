@@ -4,15 +4,30 @@ namespace Evariops.Http.Tls;
 internal sealed class TlsGroup
 {
     /// <summary>ML-KEM alone, at its largest.</summary>
-    public static TlsGroup MlKem1024 { get; } = new(0x0202, clientShare: 1568, serverShare: 1568, secret: 32);
+    public static TlsGroup MlKem1024 { get; } = new(TlsKeyExchanges.MLKem1024, "MLKEM1024", 0x0202, clientShare: 1568, serverShare: 1568, secret: 32);
 
     /// <summary>ML-KEM and X25519: the secret holds as long as one of the two does.</summary>
-    public static TlsGroup X25519MlKem768 { get; } = new(0x11EC, clientShare: 1184 + 32, serverShare: 1088 + 32, secret: 32 + 32);
+    public static TlsGroup X25519MlKem768 { get; } = new(TlsKeyExchanges.X25519MLKem768, "X25519MLKEM768", 0x11EC, clientShare: 1184 + 32, serverShare: 1088 + 32, secret: 32 + 32);
 
     /// <summary>X25519 alone. A quantum computer opens what was recorded of it.</summary>
-    public static TlsGroup X25519 { get; } = new(0x001D, clientShare: 32, serverShare: 32, secret: 32);
+    public static TlsGroup X25519 { get; } = new(TlsKeyExchanges.X25519, "X25519", 0x001D, clientShare: 32, serverShare: 32, secret: 32);
 
-    private TlsGroup(ushort number, int clientShare, int serverShare, int secret) => (Number, ClientShare, ServerShare, Secret) = (number, clientShare, serverShare, secret);
+    private TlsGroup(TlsKeyExchanges its, string name, ushort number, int clientShare, int serverShare, int secret) =>
+        (Its, Name, Number, ClientShare, ServerShare, Secret) = (its, name, number, clientShare, serverShare, secret);
+
+    private static readonly TlsGroup[] s_all = [MlKem1024, X25519MlKem768, X25519]; // the best first
+
+    /// <summary>All that an endpoint may name.</summary>
+    public const TlsKeyExchanges All = TlsKeyExchanges.MLKem1024 | TlsKeyExchanges.X25519MLKem768 | TlsKeyExchanges.X25519;
+
+    /// <summary>Those that it has named, the best first: a client that has it gets that one, and is asked for its key if it did not send it.</summary>
+    public static TlsGroup[] Of(TlsKeyExchanges named) => Array.FindAll(s_all, g => (named & g.Its) != 0);
+
+    /// <summary>As an application names it.</summary>
+    public TlsKeyExchanges Its { get; }
+
+    /// <summary>As the RFCs do, for the log.</summary>
+    public string Name { get; }
 
     public ushort Number { get; }
 

@@ -33,16 +33,16 @@ public sealed class HttpServerOptions
     /// </summary>
     /// <remarks>
     /// Those that speak HTTP say it by <c>X-Forwarded-For</c>, which each has to add to, and <c>X-Forwarded-Proto</c>, which it has to set: nginx and HAProxy do so once they are told, and leave them as the client wrote
-    /// them otherwise. Those that carry TCP say it by the PROXY protocol, at an endpoint of theirs (<see cref="HttpServer.ListenProxyProtocol(string, TlsCertificate[])"/>). One that carries TCP and does not is not to be
+    /// them otherwise. Those that carry TCP say it by the PROXY protocol, at an endpoint of theirs (<see cref="HttpServer.ListenProxyProtocol(string)"/>). One that carries TCP and does not is not to be
     /// named here: it does not see what its clients write in their requests.
     /// </remarks>
     public IReadOnlyList<IPNetwork> TrustedProxies { get; init; } = [];
 
     /// <summary>
-    /// By whose algorithms the TLS of the server is made, that of HTTP/3 too: those of .NET, unless it is told otherwise. Those of AWS-LC, of the library <c>Evariops.Http.AwsLc</c>, take a new connection
-    /// half as long, or less.
+    /// By whose algorithms the TLS of the server is made, that of HTTP/3 too. Null, the default: those of the system, its OpenSSL or those of Windows. Those of AWS-LC, of the library <c>Evariops.Http.AwsLc</c>, take a new
+    /// connection half as long, or less.
     /// </summary>
-    public TlsCryptography Cryptography { get; init; } = TlsCryptography.DotNet;
+    public TlsCryptography? Cryptography { get; init; }
 
     /// <summary>How long the requests that run have to end once the server stops: 30 seconds by default. What is left is cut then.</summary>
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(30);

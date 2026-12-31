@@ -4,7 +4,7 @@ using System.Net.Sockets;
 namespace Evariops.Http.Tests.Tls;
 
 /// <summary>
-/// A connection over TLS to a server that listens, by <see cref="OpenSslClient"/>: .NET's own client begins with none of the keys of the strict profile, and does not
+/// A connection over TLS to a server that listens, by <see cref="OpenSslClient"/>: .NET's own client begins with none of the keys of CNSA 2.0, and does not
 /// let itself be told to. An <see cref="HttpClient"/> takes this as if it were in clear.
 /// </summary>
 internal sealed class OpenSslStream : Stream
@@ -16,7 +16,7 @@ internal sealed class OpenSslStream : Stream
 
     private OpenSslStream(NetworkStream network, OpenSslClient client) => (_network, _client) = (network, client);
 
-    /// <summary>Connects, and agrees on TLS by the strict profile and on a protocol.</summary>
+    /// <summary>Connects, and agrees on TLS by CNSA 2.0 and on a protocol.</summary>
     public static async Task<OpenSslStream> ConnectAsync(EndPoint server, string certificateFile, string protocol, CancellationToken cancelled, string host = "localhost") =>
         await AgreeAsync(await ConnectAsync(server, cancelled), new OpenSslClient(certificateFile, protocols: [protocol], host: host), protocol, cancelled);
 
@@ -77,7 +77,7 @@ internal sealed class OpenSslStream : Stream
         new() { ConnectCallback = async (_, cancelled) => await ConnectAsync(server, certificateFile, protocol, cancelled, host) };
 
     /// <summary>
-    /// The same of the web profile, and what its addresses begin with. .NET has the TLS itself, but on Windows, whose own does not know the key exchange: it is OpenSSL's there, and the HTTP client takes that as in clear.
+    /// The same of browsers, and what its addresses begin with. .NET has the TLS itself, but on Windows, whose own does not know the key exchange: it is OpenSSL's there, and the HTTP client takes that as in clear.
     /// </summary>
     /// <param name="server">Where to.</param>
     /// <param name="certificateFile">The certificate of the server, made for the run.</param>

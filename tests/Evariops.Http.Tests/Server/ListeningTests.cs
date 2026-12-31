@@ -106,7 +106,7 @@ public abstract class ListeningTests
     {
         using var identity = new TestIdentity();
         Assert.Throws<ArgumentException>(() => NewServer().Listen(url));
-        Assert.Throws<ArgumentException>(() => NewServer().Listen(url, identity.Server));
+        Assert.Throws<ArgumentException>(() => NewServer().Listen(url, identity.Exchanges, identity.Server));
         Assert.Throws<ArgumentException>(() => NewServer().ListenHttp2(url));
     }
 
@@ -114,8 +114,10 @@ public abstract class ListeningTests
     public void Certificates_are_for_https_and_for_it_alone()
     {
         using var identity = new TestIdentity();
-        Assert.Throws<ArgumentException>(() => NewServer().Listen("https://localhost:8443"));
-        Assert.Throws<ArgumentException>(() => NewServer().Listen("http://localhost:8080", identity.Server));
+        Assert.Contains("TlsKeyExchanges.X25519MLKem768", Assert.Throws<ArgumentException>(() => NewServer().Listen("https://localhost:8443")).Message, StringComparison.Ordinal); // which says what to write
+        Assert.Throws<ArgumentException>(() => NewServer().Listen("https://localhost:8443", identity.Exchanges));
+        Assert.Throws<ArgumentOutOfRangeException>(() => NewServer().Listen("https://localhost:8443", 0, identity.Server));
+        Assert.Throws<ArgumentException>(() => NewServer().Listen("http://localhost:8080", identity.Exchanges, identity.Server));
         Assert.Throws<ArgumentException>(() => NewServer().ListenHttp2("https://localhost:8443"));
         Assert.Throws<ArgumentNullException>(() => NewServer().Listen((string)null!));
     }
@@ -205,7 +207,7 @@ public abstract class ListeningTests
     public async Task Clients_over_TLS_are_told_where_HTTP3_is(string protocol, string path)
     {
         using var identity = new TestIdentity();
-        await using HttpServer server = NewServer().UseHttp3().Listen("https://127.0.0.1:0", identity.Server).Listen("http://127.0.0.1:0")
+        await using HttpServer server = NewServer().UseHttp3().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).Listen("http://127.0.0.1:0")
             .MapGet("/pieces", static async exchange =>
             {
                 exchange.Response.Start("text/plain"u8, -1);
@@ -226,7 +228,7 @@ public abstract class ListeningTests
     public async Task They_are_told_the_port_that_they_reach_it_by()
     {
         using var identity = new TestIdentity();
-        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Server).UseHttp3(announcedPort: 443);
+        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).UseHttp3(announcedPort: 443);
         server.Start();
         Assert.Equal(("h3=\":443\"", null), await AltSvcAsync(server.Addresses[0], identity, "h2"));
         Assert.Throws<ArgumentOutOfRangeException>(() => server.UseHttp3(0));
@@ -240,7 +242,7 @@ public abstract class ListeningTests
         Assert.SkipUnless(Socket.OSSupportsIPv6, "There is no IPv6 here.");
         using var identity = new TestIdentity();
         int port = FreePort();
-        await using HttpServer server = NewServer().Listen($"https://localhost:{port}", identity.Server).UseHttp3();
+        await using HttpServer server = NewServer().Listen($"https://localhost:{port}", identity.Exchanges, identity.Server).UseHttp3();
         server.Start();
         Assert.Equal(4, server.Addresses.Count);
         await AssertHelloOverQuicAsync(new IPEndPoint(IPAddress.Loopback, port), identity);
@@ -253,7 +255,7 @@ public abstract class ListeningTests
     {
         using var identity = new TestIdentity();
         var asked = new List<int>();
-        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Server).UseHttp3((address, offer, context) =>
+        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).UseHttp3((address, offer, context) =>
         {
             asked.Add(address.Port);
             return asked.Count < 3 ? throw new SocketException((int)SocketError.AddressAlreadyInUse) : new Http.Quic.QuicEndpoint(address, offer, context);
@@ -272,7 +274,7 @@ public abstract class ListeningTests
         using var other = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         other.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var taken = (IPEndPoint)other.LocalEndPoint!;
-        await using HttpServer server = NewServer().Listen($"https://{taken}", identity.Server).UseHttp3();
+        await using HttpServer server = NewServer().Listen($"https://{taken}", identity.Exchanges, identity.Server).UseHttp3();
         Assert.Equal(SocketError.AddressAlreadyInUse, Assert.Throws<SocketException>(server.Start).SocketErrorCode);
         Assert.Empty(server.Addresses);
         using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -286,7 +288,7 @@ public abstract class ListeningTests
         using var identity = new TestIdentity();
         await using HttpServer inClear = NewServer().Listen("http://127.0.0.1:0").UseHttp3();
         Assert.Throws<InvalidOperationException>(inClear.Start);
-        await using HttpServer twice = NewServer().Listen("https://127.0.0.1:0", identity.Server).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), identity.Server).UseHttp3();
+        await using HttpServer twice = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).ListenHttp3(new IPEndPoint(IPAddress.Loopback, 0), identity.Exchanges, identity.Server).UseHttp3();
         Assert.Throws<InvalidOperationException>(twice.Start);
     }
 
@@ -298,7 +300,7 @@ public abstract class ListeningTests
         TlsCryptography awsLc = UnderTest.AwsLc;
         TlsCryptography? beside = null;
         await using HttpServer server = new HttpServer(new HttpServerOptions { Transport = _options.Transport, Cryptography = awsLc }).MapGet("/hello", static exchange => exchange.Response.Text("hello"u8))
-            .Listen("https://127.0.0.1:0", identity.Server)
+            .Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server)
             .UseHttp3((address, offer, context) =>
             {
                 beside = offer.Cryptography;
@@ -310,6 +312,6 @@ public abstract class ListeningTests
         using var client = new HttpClient(OpenSslStream.Handler(server.Addresses[0], identity.CertificateFile, "h2")) { DefaultRequestVersion = HttpVersion.Version20, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact };
         Assert.Equal("hello", await client.GetStringAsync("http://localhost/hello", TestContext.Current.CancellationToken));
         Assert.True(identity.Server.Identity.IsSignedBy(awsLc));
-        Assert.False(identity.Server.Identity.IsSignedBy(TlsCryptography.DotNet));
+        Assert.False(identity.Server.Identity.IsSignedBy(TlsCryptography.OfSystem));
     }
 }

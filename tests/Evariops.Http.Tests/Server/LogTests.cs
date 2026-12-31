@@ -40,16 +40,17 @@ public abstract class LogTests
     [Fact]
     public async Task It_says_where_it_listens_and_that_it_stops()
     {
-        using TestIdentity strict = new(), web = new(TlsProfile.Web);
-        await using HttpServer server = NewServer().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0").Listen("https://127.0.0.1:0", UnderTest.Cryptography.Supports(TlsProfile.Web) ? [web.Server, strict.Server] : [strict.Server]).UseHttp3();
+        using TestIdentity cnsa = new(), web = new(TlsSignature.EcdsaP384);
+        TlsKeyExchanges keyExchanges = TlsKeyExchanges.MLKem1024 | (UnderTest.Cryptography.Supports(TlsKeyExchanges.X25519MLKem768) ? TlsKeyExchanges.X25519MLKem768 : 0);
+        await using HttpServer server = NewServer().Listen("http://127.0.0.1:0").ListenHttp2("http://127.0.0.1:0").Listen("https://127.0.0.1:0", keyExchanges, web.Server, cnsa.Server).UseHttp3();
         server.Start();
-        string profiles = UnderTest.Cryptography.Supports(TlsProfile.Web) ? "strict and web" : "strict";
+        string tls = $"TLS by MLKEM1024{(keyExchanges == TlsKeyExchanges.MLKem1024 ? "" : " or X25519MLKEM768")}, certificate of ML-DSA-87 or ECDSA P-384";
         Assert.Equal(
         [
             $"Listening at http://{server.Addresses[0]} (HTTP/1.1, HTTP/2)",
             $"Listening at http://{server.Addresses[1]} (HTTP/2)",
-            $"Listening at https://{server.Addresses[2]} (HTTP/1.1, HTTP/2, TLS {profiles})",
-            $"Listening at https://{server.Addresses[3]} (HTTP/3, TLS {profiles})",
+            $"Listening at https://{server.Addresses[2]} (HTTP/1.1, HTTP/2, {tls})",
+            $"Listening at https://{server.Addresses[3]} (HTTP/3, {tls})",
         ], _book.Lines.Select(static l => l.Message));
         await server.StopAsync(Cancelled);
         Assert.Equal(["Stopping, with 0 connections open. Last orders, please", "Stopped. It was a pleasure to serve"], _book.Lines[4..].Select(static l => l.Message));
@@ -104,7 +105,7 @@ public abstract class LogTests
 
     private async Task<string> ReasonAsync(Func<HttpServer, Task> connect, TestIdentity identity)
     {
-        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Server).UseHttp3();
+        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server).UseHttp3();
         server.Start();
         await Assert.ThrowsAnyAsync<Exception>(() => connect(server));
         Logbook.Line told = await _book.WaitAsync(30);
@@ -122,7 +123,7 @@ public abstract class LogTests
         await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost", EnabledSslProtocols = protocols, RemoteCertificateValidationCallback = static (_, _, _, _) => true }, Cancelled);
     }
 
-    /// <summary>Those of .NET have no MLKEM1024, which is all that the strict profile takes: no more than browsers.</summary>
+    /// <summary>Those of .NET have no MLKEM1024, which is all that CNSA 2.0 takes: no more than browsers.</summary>
     [Fact]
     public async Task A_client_without_the_key_exchange_is_told_of()
     {
@@ -158,7 +159,7 @@ public abstract class LogTests
     public async Task One_that_leaves_without_a_word_is_not()
     {
         using var identity = new TestIdentity();
-        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Server);
+        await using HttpServer server = NewServer().Listen("https://127.0.0.1:0", identity.Exchanges, identity.Server);
         server.Start();
         for (int i = 0; i < 5; i++)
         {

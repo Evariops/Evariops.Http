@@ -7,7 +7,7 @@ namespace Evariops.Http.Tests.Tls;
 /// <summary>What others know to be right, and to be wrong: vectors of Wycheproof, of NIST and of the RFC. By .NET too, for then a mistake that is in how they are read here is seen.</summary>
 public sealed class VectorTests
 {
-    private static TlsCryptography Of(bool isAwsLc) => isAwsLc ? UnderTest.AwsLc : TlsCryptography.DotNet;
+    private static TlsCryptography Of(bool isAwsLc) => isAwsLc ? UnderTest.AwsLc : TlsCryptography.OfSystem;
 
     /// <summary>Whether something is refused as what nobody should have asked for: it does not even come to the library.</summary>
     private static bool IsRefused(Action asks)
@@ -109,7 +109,7 @@ public sealed class VectorTests
     [InlineData(false)]
     public async Task X25519_refuses_what_makes_no_secret(bool isAwsLc)
     {
-        Assert.SkipUnless(isAwsLc || TlsProfile.Web.IsSupported, "X25519 comes with .NET 11.");
+        Assert.SkipUnless(isAwsLc || TlsKeyExchanges.X25519MLKem768.IsSupported, "X25519 comes with .NET 11.");
         TlsCryptography cryptography = Of(isAwsLc);
         await Wycheproof.TryAllAsync("x25519", 518, one => cryptography.TryAgreeX25519(one["public"], new byte[32], new byte[32]) != one.Has("ZeroSharedSecret"));
     }
@@ -158,7 +158,7 @@ public sealed class VectorTests
     [InlineData("603DEB1015CA71BE2B73AEF0857D77811F352C073B6108D72D9810A30914DFF4", "6BC1BEE22E409F96E93D7E117393172A", "F3EED1BDB5D2A03C064B5A7E3DB181F8")]
     public void AES_of_a_block(string key, string text, string expected)
     {
-        foreach (TlsCryptography cryptography in (TlsCryptography[])[UnderTest.AwsLc, TlsCryptography.DotNet])
+        foreach (TlsCryptography cryptography in (TlsCryptography[])[UnderTest.AwsLc, TlsCryptography.OfSystem])
         {
             using TlsBlock block = cryptography.NewBlock(Convert.FromHexString(key));
             byte[] made = new byte[TlsBlock.Length];
@@ -173,7 +173,7 @@ public sealed class VectorTests
     [InlineData("", "", "19EF24A32C717B167F33A91D6F648BDF96596776AFDB6377AC434C1C293CCB04", "8DA4E775A563C18F715F802A063C5A31B8A11F5C5EE1879EC3454E5F3C738D2D9D201395FAA4B61A96C8")]
     public void HKDF_step_by_step(string salt, string info, string secret, string expected)
     {
-        foreach (TlsCryptography cryptography in (TlsCryptography[])[UnderTest.AwsLc, TlsCryptography.DotNet])
+        foreach (TlsCryptography cryptography in (TlsCryptography[])[UnderTest.AwsLc, TlsCryptography.OfSystem])
         {
             byte[] extracted = new byte[32], made = new byte[42];
             cryptography.Extract(HashAlgorithmName.SHA256, Enumerable.Repeat((byte)0x0B, 22).ToArray(), Convert.FromHexString(salt), extracted);

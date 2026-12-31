@@ -122,12 +122,16 @@ Evariops.Http.HttpServer.HttpServer() -> void
 Evariops.Http.HttpServer.HttpServer(Evariops.Http.HttpServerOptions! options) -> void
 Evariops.Http.HttpServer.HttpServer(Evariops.Http.Router! router, Evariops.Http.HttpServerOptions? options = null) -> void
 Evariops.Http.HttpServer.IsOnRings.get -> bool
-Evariops.Http.HttpServer.Listen(System.Net.IPEndPoint! address, params Evariops.Http.Tls.TlsCertificate![]! tls) -> Evariops.Http.HttpServer!
-Evariops.Http.HttpServer.Listen(string! url, params Evariops.Http.Tls.TlsCertificate![]! tls) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.Listen(System.Net.IPEndPoint! address) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.Listen(System.Net.IPEndPoint! address, Evariops.Http.Tls.TlsKeyExchanges keyExchanges, params Evariops.Http.Tls.TlsCertificate![]! certificates) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.Listen(string! url) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.Listen(string! url, Evariops.Http.Tls.TlsKeyExchanges keyExchanges, params Evariops.Http.Tls.TlsCertificate![]! certificates) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.ListenHttp2(System.Net.IPEndPoint! address) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.ListenHttp2(string! url) -> Evariops.Http.HttpServer!
-Evariops.Http.HttpServer.ListenProxyProtocol(System.Net.IPEndPoint! address, params Evariops.Http.Tls.TlsCertificate![]! tls) -> Evariops.Http.HttpServer!
-Evariops.Http.HttpServer.ListenProxyProtocol(string! url, params Evariops.Http.Tls.TlsCertificate![]! tls) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.ListenProxyProtocol(System.Net.IPEndPoint! address) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.ListenProxyProtocol(System.Net.IPEndPoint! address, Evariops.Http.Tls.TlsKeyExchanges keyExchanges, params Evariops.Http.Tls.TlsCertificate![]! certificates) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.ListenProxyProtocol(string! url) -> Evariops.Http.HttpServer!
+Evariops.Http.HttpServer.ListenProxyProtocol(string! url, Evariops.Http.Tls.TlsKeyExchanges keyExchanges, params Evariops.Http.Tls.TlsCertificate![]! certificates) -> Evariops.Http.HttpServer!
 Evariops.Http.HttpServer.RunAsync() -> System.Threading.Tasks.Task!
 Evariops.Http.HttpServer.RunAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
 Evariops.Http.HttpServer.RunAsync(string! url) -> System.Threading.Tasks.Task!
@@ -154,7 +158,7 @@ Evariops.Http.HttpServerOptions.Backlog.get -> int
 Evariops.Http.HttpServerOptions.Backlog.init -> void
 Evariops.Http.HttpServerOptions.CompressesResponses.get -> bool
 Evariops.Http.HttpServerOptions.CompressesResponses.init -> void
-Evariops.Http.HttpServerOptions.Cryptography.get -> Evariops.Http.Tls.TlsCryptography!
+Evariops.Http.HttpServerOptions.Cryptography.get -> Evariops.Http.Tls.TlsCryptography?
 Evariops.Http.HttpServerOptions.Cryptography.init -> void
 Evariops.Http.HttpServerOptions.HandlersMayBlock.get -> bool
 Evariops.Http.HttpServerOptions.HandlersMayBlock.init -> void
@@ -212,12 +216,16 @@ Evariops.Http.SameSiteMode.Strict = 2 -> Evariops.Http.SameSiteMode
 Evariops.Http.ServedHandler
 Evariops.Http.Tls.TlsCertificate
 Evariops.Http.Tls.TlsCertificate.NotAfter.get -> System.DateTimeOffset
-Evariops.Http.Tls.TlsCertificate.Profile.get -> Evariops.Http.Tls.TlsProfile!
 Evariops.Http.Tls.TlsCertificate.Renew() -> void
-Evariops.Http.Tls.TlsCertificate.TlsCertificate(string! certificate, string! key, Evariops.Http.Tls.TlsProfile? profile = null, bool offersHttp2 = true) -> void
+Evariops.Http.Tls.TlsCertificate.TlsCertificate(string! certificate, string! key, bool offersHttp2 = true) -> void
 Evariops.Http.Tls.TlsCryptography
-Evariops.Http.Tls.TlsProfile
-Evariops.Http.Tls.TlsProfile.IsSupported.get -> bool
+Evariops.Http.Tls.TlsKeyExchanges
+Evariops.Http.Tls.TlsKeyExchanges.MLKem1024 = 1 -> Evariops.Http.Tls.TlsKeyExchanges
+Evariops.Http.Tls.TlsKeyExchanges.X25519 = 4 -> Evariops.Http.Tls.TlsKeyExchanges
+Evariops.Http.Tls.TlsKeyExchanges.X25519MLKem768 = 2 -> Evariops.Http.Tls.TlsKeyExchanges
+Evariops.Http.Tls.TlsKeyExchangesExtensions
+Evariops.Http.Tls.TlsKeyExchangesExtensions.extension(Evariops.Http.Tls.TlsKeyExchanges)
+Evariops.Http.Tls.TlsKeyExchangesExtensions.extension(Evariops.Http.Tls.TlsKeyExchanges).IsSupported.get -> bool
 Evariops.Http.Verb
 Evariops.Http.Verb.Connect = 8 -> Evariops.Http.Verb
 Evariops.Http.Verb.Delete = 5 -> Evariops.Http.Verb
@@ -248,11 +256,11 @@ Evariops.Http.WebSockets.WebSocketLink.TryRead(out Evariops.Http.WebSockets.Mess
 Evariops.Http.WebSockets.WebSocketLink.WaitAsync() -> System.Threading.Tasks.ValueTask<bool>
 Evariops.Http.WebSockets.WebSocketLink.Write(Evariops.Http.WebSockets.MessageKind kind, System.ReadOnlySpan<byte> message) -> void
 abstract Evariops.Http.Hosting.ConnectionWatch.Abort(string! reason) -> void
-abstract Evariops.Http.Tls.TlsCryptography.Supports(Evariops.Http.Tls.TlsProfile! profile) -> bool
+abstract Evariops.Http.Tls.TlsCryptography.Supports(Evariops.Http.Tls.TlsKeyExchanges keyExchanges) -> bool
 override Evariops.Http.Reply.GetHashCode() -> int
 override Evariops.Http.Reply<T>.GetHashCode() -> int
 static Evariops.Http.Files.StaticFiles.Of(string! directory, Evariops.Http.Files.FileCache? cache = null, string? cacheControl = "no-cache") -> Evariops.Http.Handler!
-static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, System.Collections.Generic.IReadOnlyList<Evariops.Http.Tls.TlsCertificate!>! tls, Evariops.Http.Tls.TlsCryptography? cryptography = null) -> System.Threading.Tasks.Task!
+static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, Evariops.Http.Tls.TlsKeyExchanges keyExchanges, System.Collections.Generic.IReadOnlyList<Evariops.Http.Tls.TlsCertificate!>! certificates, Evariops.Http.Tls.TlsCryptography? cryptography = null) -> System.Threading.Tasks.Task!
 static Evariops.Http.Hosting.HttpEngine.ServeAsync(System.IO.Pipelines.IDuplexPipe! transport, Evariops.Http.Router! router, Evariops.Http.Hosting.ConnectionWatch! watch, bool isHttp2) -> System.Threading.Tasks.Task!
 static Evariops.Http.Reply.Created(string! location) -> Evariops.Http.Reply
 static Evariops.Http.Reply.Created<T>(string! location, T value) -> Evariops.Http.Reply<T>
@@ -295,10 +303,7 @@ static Evariops.Http.Routes.MapPut<T>(this T routes, string! path, System.Delega
 static Evariops.Http.Routes.MapWebSocket<T>(this T routes, string! path, System.Delegate! handler, Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> T
 static Evariops.Http.Routes.MapWebSocket<T>(this T routes, string! path, System.Func<Evariops.Http.WebSockets.WebSocketLink!, System.Threading.Tasks.ValueTask>! handler, Evariops.Http.WebSockets.WebSocketAcceptContext? context = null) -> T
 static Evariops.Http.Tls.TlsCertificate.ForDevelopment(string? directory = null) -> Evariops.Http.Tls.TlsCertificate!
-static Evariops.Http.Tls.TlsCryptography.DotNet.get -> Evariops.Http.Tls.TlsCryptography!
-static Evariops.Http.Tls.TlsProfile.Compatible.get -> Evariops.Http.Tls.TlsProfile!
-static Evariops.Http.Tls.TlsProfile.Strict.get -> Evariops.Http.Tls.TlsProfile!
-static Evariops.Http.Tls.TlsProfile.Web.get -> Evariops.Http.Tls.TlsProfile!
+static Evariops.Http.Tls.TlsKeyExchangesExtensions.get_IsSupported(Evariops.Http.Tls.TlsKeyExchanges keyExchanges) -> bool
 virtual Evariops.Http.Handler.Invoke(Evariops.Http.Exchange exchange) -> System.Threading.Tasks.ValueTask
 virtual Evariops.Http.Hosting.ConnectionWatch.Client.get -> System.Net.IPEndPoint?
 virtual Evariops.Http.Hosting.ConnectionWatch.ClientLeft.get -> System.Threading.CancellationToken

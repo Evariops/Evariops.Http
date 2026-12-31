@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Evariops.Http.Tls;
 
 namespace Evariops.Http.Tests.Tls;
@@ -12,7 +13,7 @@ internal static class UnderTest
 
     public static TlsCryptography Cryptography { get; } = s_told switch
     {
-        null or "" or "dotnet" => TlsCryptography.DotNet,
+        null or "" or "dotnet" => TlsCryptography.OfSystem,
         "aws-lc" => AwsLcCryptography.IsSupported ? AwsLcCryptography.Instance : throw new PlatformNotSupportedException("AWS-LC is not there: src/Evariops.Http.AwsLc/AwsLc.targets says how to make it."),
         string other => throw new NotSupportedException($"There is no cryptography named {other}."),
     };
@@ -27,4 +28,20 @@ internal static class UnderTest
             return AwsLcCryptography.Instance;
         }
     }
+}
+
+/// <summary>For tests of something else than what goes with what: any key exchange goes with any signature.</summary>
+internal static class UsualTls
+{
+    extension(TlsSignature signature)
+    {
+        /// <summary>The key exchanges that the clients have which take such a signature, for most of them.</summary>
+        public TlsKeyExchanges Exchanges => signature == TlsSignature.MLDsa87 ? TlsKeyExchanges.MLKem1024 : signature == TlsSignature.EcdsaP384 ? TlsKeyExchanges.X25519MLKem768 : TlsKeyExchanges.X25519MLKem768 | TlsKeyExchanges.X25519;
+    }
+
+    /// <summary>Those that go with several certificates.</summary>
+    public static TlsKeyExchanges Usual(this TlsCertificate[] certificates) => certificates.Aggregate(default(TlsKeyExchanges), static (all, c) => all | c.Signature.Exchanges);
+
+    /// <summary>Whether a server can have such a certificate here, and those key exchanges.</summary>
+    public static bool Supports(this TlsCryptography cryptography, TlsSignature signature) => cryptography.Supports(signature.Exchanges) && (signature != TlsSignature.MLDsa87 || MLDsa.IsSupported);
 }

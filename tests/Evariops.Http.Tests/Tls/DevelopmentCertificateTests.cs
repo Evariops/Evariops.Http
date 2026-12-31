@@ -28,7 +28,7 @@ public sealed class DevelopmentCertificateTests : IDisposable
     public void It_is_of_this_machine_and_signs_for_nobody_else()
     {
         TlsCertificate made = TlsCertificate.ForDevelopment(_directory);
-        Assert.Same(TlsProfile.Web, made.Profile);
+        Assert.Same(TlsSignature.EcdsaP384, made.Signature);
         Assert.InRange(made.NotAfter - DateTimeOffset.UtcNow, TimeSpan.FromDays(364), TimeSpan.FromDays(366));
         using X509Certificate2 certificate = X509CertificateLoader.LoadCertificateFromFile(CertificateFile);
         Assert.True(certificate.MatchesHostname("localhost"));
@@ -80,9 +80,9 @@ public sealed class DevelopmentCertificateTests : IDisposable
     [Fact]
     public async Task A_client_that_trusts_it_is_served()
     {
-        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsProfile.Web), "The cryptography below has not all of the profile.");
+        Assert.SkipUnless(UnderTest.Cryptography.Supports(TlsSignature.EcdsaP384), "The cryptography below has not all of this.");
         await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = UnderTest.Cryptography, Logger = null })
-            .Listen(new IPEndPoint(IPAddress.Loopback, 0), TlsCertificate.ForDevelopment(_directory)).MapGet("/", static x => x.Response.Text("hello"u8));
+            .Listen(new IPEndPoint(IPAddress.Loopback, 0), TlsKeyExchanges.X25519MLKem768, TlsCertificate.ForDevelopment(_directory)).MapGet("/", static x => x.Response.Text("hello"u8));
         server.Start();
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {

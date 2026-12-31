@@ -34,7 +34,7 @@ internal static class TlsWire
 /// <summary>A hello that is right, for a test to make it wrong in one thing.</summary>
 internal sealed class Hello : IDisposable
 {
-    /// <summary>The group of the profile, one that it has not, and the bytes of the key that are numbers of ML-KEM.</summary>
+    /// <summary>Its group, one that it has not, and the bytes of the key that are numbers of ML-KEM.</summary>
     public readonly int Group, OtherGroup, Numbers;
     public int Version = 0x0303;
     public byte[] Session = [], Suites = [0x13, 0x02], Compressions = [0], Behind = [];
@@ -42,19 +42,19 @@ internal sealed class Hello : IDisposable
     public readonly byte[] Key;
     public List<(int Type, byte[] Data)>? Extensions;
     private readonly MLKem _key;
-    private readonly bool _isStrict;
+    private readonly bool _isCnsa;
 
-    public Hello(bool isStrict)
+    public Hello(bool isCnsa)
     {
-        (Group, OtherGroup, Numbers) = isStrict ? (0x0202, 0x11EC, 1536) : (0x11EC, 0x0202, 1152);
-        _isStrict = isStrict;
-        _key = MLKem.GenerateKey(isStrict ? MLKemAlgorithm.MLKem1024 : MLKemAlgorithm.MLKem768);
-        Key = isStrict ? _key.ExportEncapsulationKey() : [.. _key.ExportEncapsulationKey(), 9, .. new byte[31]]; // RFC 7748: the key of a secret that is 1
+        (Group, OtherGroup, Numbers) = isCnsa ? (0x0202, 0x11EC, 1536) : (0x11EC, 0x0202, 1152);
+        _isCnsa = isCnsa;
+        _key = MLKem.GenerateKey(isCnsa ? MLKemAlgorithm.MLKem1024 : MLKemAlgorithm.MLKem768);
+        Key = isCnsa ? _key.ExportEncapsulationKey() : [.. _key.ExportEncapsulationKey(), 9, .. new byte[31]]; // RFC 7748: the key of a secret that is 1
         Extensions =
         [
             (Versions, ShortVector(3, 4)),
             (Groups, Vector(Short(Group))),
-            (Schemes, isStrict ? Vector(9, 4, 9, 5, 9, 6) : Vector(4, 3, 8, 4, 5, 3)),
+            (Schemes, isCnsa ? Vector(9, 4, 9, 5, 9, 6) : Vector(4, 3, 8, 4, 5, 3)),
             (Shares, Vector(TlsWire.Share(Group, Key))),
         ];
     }
@@ -83,7 +83,7 @@ internal sealed class Hello : IDisposable
             .. Extensions is null ? [] : Vector([.. Extensions.SelectMany(static e => (byte[])[.. Short(e.Type), .. Vector(e.Data)])]), .. Behind]);
 
     /// <summary>The secret that the server's answer makes with <see cref="Key"/>. That of X25519 is the server's own key: the secret of the client is 1.</summary>
-    public byte[] Share(byte[] answer) => _isStrict ? _key.Decapsulate(answer) : [.. _key.Decapsulate(answer[..^32]), .. answer[^32..]];
+    public byte[] Share(byte[] answer) => _isCnsa ? _key.Decapsulate(answer) : [.. _key.Decapsulate(answer[..^32]), .. answer[^32..]];
 
     public void Dispose() => _key.Dispose();
 }
@@ -92,7 +92,7 @@ internal sealed class Hello : IDisposable
 /// A client that says what a test wants, right or wrong, under the keys that it agrees on with the server: it has the key schedule of the server, that another
 /// client is there to check (the tests of the server), and records of its own.
 /// </summary>
-internal sealed class TlsClient(bool isStrict) : IDisposable
+internal sealed class TlsClient(bool isCnsa) : IDisposable
 {
     /// <summary>One way of the connection.</summary>
     private sealed class Protection(byte[] secret)
@@ -103,7 +103,7 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
         private byte[] Expand(string label, int length)
         {
             var bytes = new byte[length];
-            KeySchedule.ExpandLabel(TlsCryptography.DotNet, HashAlgorithmName.SHA384, _secret, System.Text.Encoding.ASCII.GetBytes(label), default, bytes);
+            KeySchedule.ExpandLabel(TlsCryptography.OfSystem, HashAlgorithmName.SHA384, _secret, System.Text.Encoding.ASCII.GetBytes(label), default, bytes);
             return bytes;
         }
 
@@ -142,7 +142,7 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
         }
     }
 
-    private readonly KeySchedule _keys = new(TlsCryptography.DotNet, HashAlgorithmName.SHA384);
+    private readonly KeySchedule _keys = new(TlsCryptography.OfSystem, HashAlgorithmName.SHA384);
     private readonly byte[] _application = new byte[48];
     private Protection? _ours, _theirs;
     private byte[] _finish = [], _handshake = [];
@@ -165,7 +165,7 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
     /// <summary>The message by which the server showed its certificate, if it did.</summary>
     public byte[] Certificate { get; private set; } = [];
 
-    public Hello Hello { get; } = new(isStrict);
+    public Hello Hello { get; } = new(isCnsa);
 
     /// <summary>The records of the server, in their order, but for those that give a session.</summary>
     public List<(byte Type, byte[] Text)> Heard { get; } = [];
@@ -290,7 +290,7 @@ internal sealed class TlsClient(bool isStrict) : IDisposable
                 }
 
                 HearHello(message);
-                _keys.EnterHandshake(Hello.Share(message[^(isStrict ? 1568 : 1120)..]), client, server); // its key is the last of its extensions
+                _keys.EnterHandshake(Hello.Share(message[^(isCnsa ? 1568 : 1120)..]), client, server); // its key is the last of its extensions
                 (_ours, _theirs, _handshake) = (new Protection(client), new Protection(server), client);
                 HandshakeSecrets = (client, server);
                 continue;
