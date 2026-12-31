@@ -11,7 +11,7 @@ public sealed class MemoryClientTests : IAsyncDisposable
     private readonly Logbook _book = new();
     private readonly HttpServer _app;
     private readonly HttpClient _client;
-    private readonly TaskCompletionSource _left = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _waits = new(TaskCreationOptions.RunContinuationsAsynchronously), _left = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public MemoryClientTests()
     {
@@ -29,6 +29,7 @@ public sealed class MemoryClientTests : IAsyncDisposable
             {
                 try
                 {
+                    _waits.TrySetResult();
                     await Task.Delay(Timeout.Infinite, x.ClientLeft);
                 }
                 finally
@@ -114,7 +115,7 @@ public sealed class MemoryClientTests : IAsyncDisposable
     {
         using var enough = CancellationTokenSource.CreateLinkedTokenSource(Cancelled);
         Task<string> asked = _client.GetStringAsync("/waits", enough.Token);
-        await Task.Delay(50, Cancelled);
+        await _waits.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancelled); // or nobody would be there to be left
         await enough.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asked);
         await _left.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancelled);
