@@ -1,6 +1,7 @@
 using Evariops.Http.Buffers;
 using Evariops.Http.Http3;
 using Evariops.Http.Quic;
+using Evariops.Http.Tests.Http3;
 using static Evariops.Http.Conformance.QuicClient;
 
 namespace Evariops.Http.Conformance;
@@ -44,6 +45,23 @@ public sealed class QuicMemory(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>,
         Assert.Equal(1000, await other.ReadAsync(new byte[1000]));
     }
 
+    /// <summary>What nobody changes takes no memory, and its writer waits all the same once the client has too much to take.</summary>
+    [Fact]
+    public async Task What_stays_as_it_is_counts_for_nothing()
+    {
+        using QuicClient client = Client();
+        client.Say(Stream(0, 0, [1]));
+        IQuicStream stream = (await client.Link.AcceptAsync())!;
+        long before = HeldBytes.Now;
+        byte[] bytes = new byte[2 * Room];
+        Assert.True(stream.WriteAsync(new QuicPiece(bytes)).IsCompletedSuccessfully);
+        Assert.Equal(before, HeldBytes.Now);
+        ValueTask room = stream.WriteAsync(new QuicPiece(bytes));
+        Assert.False(room.IsCompleted);
+        client.Dispose();
+        await Assert.ThrowsAnyAsync<IOException>(async () => await room);
+    }
+
     /// <summary>A copy is counted for the memory that it takes, and not for its bytes alone. One of nothing takes none, and nothing is left once the client has it all.</summary>
     [Theory]
     [InlineData(0, 0)]
@@ -62,19 +80,19 @@ public sealed class QuicMemory(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>,
         Assert.InRange(HeldBytes.Now - before, cost, 2 * cost); // by steps
     }
 
-    /// <summary>What is written is copied for as long as there is room, and lent then: its writer waits for the client.</summary>
+    /// <summary>What is written is kept for as long as there is room for it. Past that, its writer waits for the client.</summary>
     [Fact]
     public async Task What_is_written_waits_with_its_writer_when_there_is_no_room()
     {
         using QuicClient client = Client();
         client.Say(Stream(0, 0, [1]));
         IQuicStream stream = (await client.Link.AcceptAsync())!;
-        ValueTask copied = stream.WriteAsync(new byte[Room / 2], isLast: false);
-        Assert.True(copied.IsCompletedSuccessfully);
-        ValueTask lent = stream.WriteAsync(new byte[Room], isLast: false);
-        Assert.False(lent.IsCompleted);
+        ValueTask kept = stream.WriteAsync(new byte[Room / 2], isLast: false);
+        Assert.True(kept.IsCompletedSuccessfully);
+        ValueTask waits = stream.WriteAsync(new byte[Room], isLast: false);
+        Assert.False(waits.IsCompleted);
         client.Dispose();
-        await Assert.ThrowsAnyAsync<IOException>(async () => await lent);
+        await Assert.ThrowsAnyAsync<IOException>(async () => await waits);
     }
 }
 

@@ -1,6 +1,6 @@
 using System.Buffers;
 using System.Runtime.InteropServices;
-using Evariops.Http.Http2;
+using Evariops.Http.Buffers;
 using static Evariops.Http.Tests.Http2.FrameClient;
 
 namespace Evariops.Http.Tests.Http2;
@@ -121,7 +121,7 @@ public sealed class LentBodyTests
         taker.TakeAll();
         await connection.SendAsync(Get(1, "/static"));
         long from = taker.Held.Sum(static piece => MemoryMarshal.TryGetArray(piece, out ArraySegment<byte> array) && array.Array == s_static ? piece.Length : 0L);
-        Assert.InRange(from, s_static.Length - Outbox.WorthShowing, s_static.Length);
+        Assert.InRange(from, s_static.Length - Unsent.WorthShowing, s_static.Length);
         Assert.Equal(s_static, BodyOf(taker.TakeAll(), 1));
     }
 

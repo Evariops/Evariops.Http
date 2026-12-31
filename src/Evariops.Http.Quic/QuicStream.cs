@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using Evariops.Http.Http3;
 using Evariops.Http.Protocol;
@@ -95,32 +96,50 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         return true;
     }
 
-    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool isLast)
+    private const int MostAhead = 512 * 1024; // of what the client has not, before the next is waited for
+    private const int WorthKeeping = 1024;    // of what lies in an array: that of a smaller piece would be empty for the most part, for as long as the client has not said that it came
+
+    public ValueTask WriteAsync(in QuicPiece piece)
     {
-        ValueTask written = default;
+        (ReadOnlyMemory<byte> bytes, byte[]? array, bool isLast, bool isFollowed) = piece;
+        ValueTask room = default;
         lock (link.Hold)
         {
-            if (_writeError is not null)
-                throw new IOException(_writeError.Message, _writeError);
-            if (_ends)
-                throw new InvalidOperationException("The stream has ended.");
-            if (link.TryCopy(bytes.Length))
+            if (_writeError is not null || _ends)
+            {
+                if (array is not null)
+                    ArrayPool<byte>.Shared.Return(array);
+                throw _writeError is null ? new InvalidOperationException("The stream has ended.") : new IOException(_writeError.Message, _writeError);
+            }
+
+            if (bytes.Length <= WorthKeeping && link.TryKeep(Outgoing.CostOf(bytes.Length)))
             {
                 _out.Write(bytes.Span);
+                if (array is not null)
+                    ArrayPool<byte>.Shared.Return(array);
             }
-            else if (!bytes.IsEmpty)
+            else
             {
-                written = _written.Wait();
-                _out.Lend(bytes, () => _written.Set(_writeError));
+                bool isCounted = array is not null && link.TryKeep(array.Length);
+                _out.Add(bytes, array, isCounted ? array!.Length : 0);
+                if (array is null ? _out.Written - _out.Acknowledged > MostAhead : !isCounted) // there is no more memory for it: its writer, which counts it too, waits until the client has all
+                {
+                    _goesOnAt = array is null ? _out.Written - MostAhead / 2 : _out.Written;
+                    room = _written.Wait();
+                    isFollowed = false;
+                }
             }
 
             _ends = isLast;
             link.Queue(this);
         }
 
-        link.Wake();
-        return written;
+        if (!isFollowed)
+            link.Wake();
+        return room;
     }
+
+    private long _goesOnAt; // once the client has all up to there, whoever waits writes on
 
     public void AbortRead(long error)
     {
@@ -258,9 +277,9 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
 
     private void ReleaseOut()
     {
-        int copied = _out.Copied;
+        int cost = _out.Cost;
         _out.Release();
-        link.Uncopy(copied);
+        link.KeepsNoMore(cost);
         _written.Set(_writeError);
     }
 
@@ -355,9 +374,11 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         switch (told.What)
         {
             case Told.StreamData when !_isReset:
-                int copied = _out.Copied;
+                int cost = _out.Cost;
                 _out.Acknowledge(told.Start, told.End);
-                link.Uncopy(copied - _out.Copied);
+                link.KeepsNoMore(cost - _out.Cost);
+                if (_out.Acknowledged >= _goesOnAt)
+                    _written.Set();
                 _hasEndArrived |= told.IsLast;
                 _hasSentEnd |= told.IsLast; // though it was taken for lost
                 break;

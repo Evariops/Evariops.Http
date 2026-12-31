@@ -207,7 +207,7 @@ internal sealed class Http3Connection
         try
         {
             _control ??= await _quic.OpenAsync().ConfigureAwait(false);
-            await _control.WriteAsync(bytes, isLast: false).ConfigureAwait(false);
+            await _control.WriteAsync(new QuicPiece(bytes)).ConfigureAwait(false);
         }
         catch (Exception e) when (HttpEngine.IsEnd(e))
         {

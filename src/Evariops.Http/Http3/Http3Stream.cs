@@ -18,8 +18,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 {
     private const int LeastBlock = 64 * 1024;   // of headers, that may come: twice what they may be, if that is more
     private const int MostWaiting = 64 * 1024;  // of what is written before its writer waits
-    private const int MostAtOnce = 256 * 1024;  // of a body that is lent: a client has that long to take each
-    private const int MostWithHead = 15 * 1024; // of the same, that leaves with the head: both fit in an array of 16 KB
+    private const int MostAtOnce = 256 * 1024;  // of a body that stays where it is: a client has that long to take each
     private const int MostDrained = 256 * 1024; // of a body that nobody read
     private const int LeastRoom = 2048, MostRoom = 64 * 1024; // to read into
 
@@ -46,7 +45,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         public bool HasStarted, HasEnded, HasSentEnd, IsAborted, IsLeaving;
         public long ToWrite;
         public long Kept;                       // of the bytes below, as the connection counts them
-        public ReadOnlyMemory<byte> Lent;       // behind _out, from memory that stays as it is
+        public long Leaving;                    // of those, the ones that leave now
         public TaskCompletionSource? AllLeft;
         public Patience Writes;
     }
@@ -58,7 +57,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private readonly PooledBuffer _in = new(); // came, and not used yet
     private PooledBuffer? _whole;              // which the connection counts
     private PooledBuffer? _fields, _trailers;
-    private PooledBuffer _out = new(), _leaving = new();
+    private readonly Unsent _out = new();
     private readonly Signal _writable = new(goesOnElsewhere: true);
 
     public long Id => _turn.Quic.Id;
@@ -525,7 +524,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
     internal override void RespondWith(ReadOnlySpan<byte> contentType, ReadOnlyMemory<byte> body)
     {
-        if (body.Length <= MostWithHead || Verb == Verb.Head)
+        if (body.Length < Unsent.WorthShowing || Verb == Verb.Head)
         {
             Respond(contentType, body.Span);
             return;
@@ -537,8 +536,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 return;
             Check(contentType, hasBody: true, _turn.HasStarted);
             WriteHead(contentType, body.Length, hasBody: true);
-            Write(body.Span[..MostWithHead]);
-            _turn.Lent = body[MostWithHead..];
+            _out.Show(body, null);
             _turn.HasEnded = true;
         }
 
@@ -579,7 +577,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 header[0] = (byte)Http3Frame.Data;
                 Write(header[..(1 + Varint.Write(header[1..], piece.Length))]);
                 _out.Write(piece);
-                if (_out.Length >= MostWaiting)
+                if (_out.Held >= MostWaiting)
                     room = _writable.Wait();
             }
         }
@@ -713,9 +711,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         _whole?.Release();
         _fields?.Release();
         _trailers?.Release();
-        _out.Release();
-        _leaving.Release();
-        _turn.Lent = default;
+        _out.GiveUp();
         connection.HoldsNoMore(_turn.Kept);
         _turn.Kept = 0;
         _turn.Quic = null!;
@@ -731,7 +727,6 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
             if (_turn.IsAborted)
                 return;
             _turn.IsAborted = true;
-            _turn.Lent = default;
             _writable.Set(Aborted());
         }
 
@@ -762,7 +757,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         lock (_hold)
         {
-            if (_turn.IsLeaving || (_out.Length == 0 && _turn.Lent.IsEmpty && (!_turn.HasEnded || _turn.HasSentEnd)))
+            if (_turn.IsLeaving || (_out.Length == 0 && (!_turn.HasEnded || _turn.HasSentEnd)))
                 return;
             _turn.IsLeaving = true;
         }
@@ -774,10 +769,10 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         try
         {
-            while (Next(out ReadOnlyMemory<byte> next, out bool isLast))
+            while (Next(out QuicPiece next))
             {
                 _turn.Writes.Waits(For.Room);
-                await _turn.Quic.WriteAsync(next, isLast).ConfigureAwait(false);
+                await _turn.Quic.WriteAsync(next).ConfigureAwait(false);
                 _turn.Writes.Waits(For.Nothing);
             }
 
@@ -796,35 +791,31 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         }
 
         _turn.Writes.Waits(For.Nothing);
-        Next(out _, out _); // which finds that it is over
+        Next(out _); // which finds that it is over
     }
 
     /// <summary>What is to leave next. False: nothing is.</summary>
-    private bool Next(out ReadOnlyMemory<byte> next, out bool isLast)
+    private bool Next(out QuicPiece next)
     {
         next = default;
-        isLast = false;
         TaskCompletionSource? allLeft;
         lock (_hold)
         {
-            connection.HoldsNoMore(_leaving.Length);
-            _turn.Kept -= _leaving.Length;
-            _leaving.Release();
-            if (!_turn.IsAborted && (_out.Length > 0 || !_turn.Lent.IsEmpty || (_turn.HasEnded && !_turn.HasSentEnd)))
+            connection.HoldsNoMore(_turn.Leaving);
+            _turn.Kept -= _turn.Leaving;
+            _turn.Leaving = 0;
+            if (!_turn.IsAborted && (_out.Length > 0 || (_turn.HasEnded && !_turn.HasSentEnd)))
             {
+                ReadOnlyMemory<byte> bytes = default;
+                byte[]? array = null;
                 if (_out.Length > 0)
-                {
-                    (_out, _leaving) = (_leaving, _out);
-                    next = _leaving.WrittenMemory;
+                    bytes = _out.Take(MostAtOnce, out array);
+                if (array is not null)
+                    _turn.Leaving = bytes.Length;
+                if (_out.Held < MostWaiting)
                     _writable.Set(); // whoever waits for room writes more while this leaves
-                }
-                else if (!_turn.Lent.IsEmpty)
-                {
-                    next = _turn.Lent[..Math.Min(_turn.Lent.Length, MostAtOnce)];
-                    _turn.Lent = _turn.Lent[next.Length..];
-                }
-
-                _turn.HasSentEnd = isLast = _turn.HasEnded && _turn.Lent.IsEmpty;
+                _turn.HasSentEnd = _turn.HasEnded && _out.Length == 0;
+                next = new QuicPiece(bytes, array, _turn.HasSentEnd, IsFollowed: _out.Length > 0);
                 return true;
             }
 

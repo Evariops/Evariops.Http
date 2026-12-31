@@ -4,16 +4,16 @@ using System.Numerics;
 namespace Evariops.Http.Quic;
 
 /// <summary>
-/// Bytes that are sent until the client has said that it has them: each may leave more than once, from wherever it was written from. Pieces are either a copy or the memory
-/// of who wrote them, who is told when it is needed no more.
+/// Bytes that are sent until the client has said that it has them: each may leave more than once, from where it lies. That is an array of the pool, which goes back there then, or memory that stays as it is.
 /// </summary>
-internal sealed class Outgoing
+internal sealed class Outgoing(ArrayPool<byte>? pool = null)
 {
-    private readonly record struct Piece(long Start, ReadOnlyMemory<byte> Bytes, byte[]? Copy, Action? IsOver)
+    private readonly record struct Piece(long Start, ReadOnlyMemory<byte> Bytes, byte[]? Array, int Cost)
     {
         public long End => Start + Bytes.Length;
     }
 
+    private readonly ArrayPool<byte> _pool = pool ?? ArrayPool<byte>.Shared;
     private readonly Queue<Piece> _pieces = new();
     private readonly Ranges _acknowledged = new(), _lost = new();
 
@@ -24,8 +24,8 @@ internal sealed class Outgoing
 
     public long Acknowledged { get; private set; }
 
-    /// <summary>The memory that the copies take (<see cref="CostOf"/>).</summary>
-    public int Copied { get; private set; }
+    /// <summary>The memory that the arrays take, those that count.</summary>
+    public int Cost { get; private set; }
 
     /// <summary>What a copy of so many bytes takes: arrays of the pool are of a power of 2.</summary>
     public static int CostOf(int bytes) => bytes == 0 ? 0 : (int)BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(bytes, 16, 1 << 30));
@@ -38,20 +38,20 @@ internal sealed class Outgoing
     {
         if (bytes.IsEmpty)
             return;
-        byte[] copy = ArrayPool<byte>.Shared.Rent(bytes.Length);
+        byte[] copy = _pool.Rent(bytes.Length);
         bytes.CopyTo(copy);
-        _pieces.Enqueue(new Piece(Written, copy.AsMemory(0, bytes.Length), copy, null));
-        Written += bytes.Length;
-        Copied += CostOf(bytes.Length);
+        Add(copy.AsMemory(0, bytes.Length), copy, CostOf(bytes.Length));
     }
 
-    /// <summary>Adds the bytes from where they are.</summary>
-    /// <param name="bytes">The bytes. They stay as they are until <paramref name="isOver"/>.</param>
-    /// <param name="isOver">Called once they are needed no more: the client has them, or they will not be sent.</param>
-    public void Lend(ReadOnlyMemory<byte> bytes, Action isOver)
+    /// <summary>Adds the bytes from where they are, which nobody changes any more.</summary>
+    /// <param name="bytes">The bytes.</param>
+    /// <param name="array">What they lie in, when that is of the pool: it goes back there once the client has them, or they will not be sent.</param>
+    /// <param name="cost">What that counts for (<see cref="Cost"/>).</param>
+    public void Add(ReadOnlyMemory<byte> bytes, byte[]? array, int cost)
     {
-        _pieces.Enqueue(new Piece(Written, bytes, null, isOver));
+        _pieces.Enqueue(new Piece(Written, bytes, array, cost));
         Written += bytes.Length;
+        Cost += cost;
     }
 
     /// <summary>The next to send: what was lost first, else what was never sent, as many as there is room for. Gives where they begin and how many they are.</summary>
@@ -120,13 +120,9 @@ internal sealed class Outgoing
 
     private void End(in Piece piece)
     {
-        if (piece.Copy is not null)
-        {
-            ArrayPool<byte>.Shared.Return(piece.Copy);
-            Copied -= CostOf(piece.Bytes.Length);
-        }
-
-        piece.IsOver?.Invoke();
+        Cost -= piece.Cost;
+        if (piece.Array is not null)
+            _pool.Return(piece.Array);
     }
 
     /// <summary>Nothing more of it is sent.</summary>

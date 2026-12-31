@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using Evariops.Http.Http3;
 using Evariops.Http.Quic;
+using Evariops.Http.Tests.Http3;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
 using static Evariops.Http.Conformance.QuicClient;

@@ -24,7 +24,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     private const int LeastPacket = 100;               // worth to be begun behind another
     private const int LeastNumber = 2;                 // bytes: with one, a packet that 128 others overtake is taken for another
     private const int MostCrypto = 64 * 1024;          // of TLS, that came before what goes first
-    private const int MostCopied = 512 * 1024;         // of what is written: past that, who writes lends it, and waits until the client has it
+    private const int MostKept = 512 * 1024;           // of the arrays that what is written lies in: past that, who writes waits until the client has it
     private const int MostRanges = 32;                 // of numbers that came, with holes between them
     private const int AckDelay = 25_000;               // microseconds, which is what a client expects unless it is told otherwise
     private const int MostSilent = 32;                 // packets that only acknowledge, before the client is made to say that it has them
@@ -111,7 +111,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     private long _requestsAllowed, _othersAllowed, _oursAllowed;
     private long _came, _consumed, _allowed;      // bytes of the client, on all of them
     private long _sent, _maySend;                 // and of the server
-    private int _copied;
+    private int _kept;
     private HeldShare _share;                     // of what is copied, and of what came and was not read
     private bool _tellsRoom, _tellsRequests, _tellsOthers, _tellsAgreed;
 
@@ -716,20 +716,19 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             Queue(stream);
     }
 
-    /// <summary>Whether so many bytes that are written may be copied, for their writer to go on.</summary>
-    public bool TryCopy(int bytes)
+    /// <summary>Whether an array of so many bytes may be kept until the client has what lies in it, for its writer to go on.</summary>
+    public bool TryKeep(int bytes)
     {
-        int cost = Outgoing.CostOf(bytes);
-        if (_copied + cost > MostCopied || !Holds(cost))
+        if (_kept + bytes > MostKept || !Holds(bytes))
             return false;
-        _copied += cost;
+        _kept += bytes;
         return true;
     }
 
-    /// <summary>So much of what the copies cost is there no more.</summary>
-    public void Uncopy(int cost)
+    /// <summary>So many bytes of the arrays are there no more.</summary>
+    public void KeepsNoMore(int bytes)
     {
-        _copied -= cost;
+        _kept -= bytes;
         Holds(0);
     }
 
@@ -737,7 +736,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     public bool MayKeep => Holds(0);
 
     /// <summary>Counts what the connection holds, and so many bytes more. Once it is over it holds nothing.</summary>
-    private bool Holds(long more) => _state != State.Open || _share.TryHold(_copied + _came - _consumed + more);
+    private bool Holds(long more) => _state != State.Open || _share.TryHold(_kept + _came - _consumed + more);
 
     /// <summary>The stream may have something to send. It has its turn behind the others.</summary>
     public void Queue(QuicStream stream)

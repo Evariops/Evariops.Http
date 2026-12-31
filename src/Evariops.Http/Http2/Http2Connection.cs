@@ -1035,7 +1035,7 @@ internal sealed class Http2Connection
     /// <summary>A piece of a body, that stays where it is until it has left. A small one is copied: gives whether it was not.</summary>
     public bool ShowData(Http2Stream stream, ReadOnlyMemory<byte> data, bool isHeld, bool isLast)
     {
-        if (data.Length < Outbox.WorthShowing)
+        if (data.Length < Unsent.WorthShowing)
         {
             WriteData(stream, data.Span, isLast);
             return false;

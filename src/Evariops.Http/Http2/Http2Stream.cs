@@ -361,7 +361,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
                 return;
             }
 
-            _rest.Show(body);
+            _rest.Show(body, null);
             connection.Queue(this);
         }
         finally

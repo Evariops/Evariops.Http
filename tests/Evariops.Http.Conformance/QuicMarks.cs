@@ -1,5 +1,6 @@
 using Evariops.Http.Http3;
 using Evariops.Http.Quic;
+using Evariops.Http.Tests.Http3;
 using static Evariops.Http.Conformance.QuicClient;
 
 namespace Evariops.Http.Conformance;

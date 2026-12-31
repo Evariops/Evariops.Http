@@ -139,7 +139,7 @@ public abstract class WebSocketFrames(int overHttp)
             taking = null;
             got.AddRange(piece);
             bool isOver = piece.Length == 0;
-            byte[] body = Http3Client.BodyOf(Http3Client.Read([.. got]).Where(static f => f.Type == Http3Client.Data));
+            byte[] body = Http3Client.BodyOf(Http3Client.Read([.. got], isAll: isOver).Where(static f => f.Type == Http3Client.Data));
             if (isOver)
                 return (true, Read(body));
             if (body.AsSpan().EndsWith(mark))

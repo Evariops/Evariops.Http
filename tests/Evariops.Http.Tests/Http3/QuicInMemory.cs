@@ -248,16 +248,16 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
         return count;
     }
 
-    ValueTask IQuicStream.WriteAsync(ReadOnlyMemory<byte> bytes, bool isLast)
+    ValueTask IQuicStream.WriteAsync(in QuicPiece piece)
     {
         Interlocked.Increment(ref _writes);
-        return new(new Writing(this, bytes, isLast), 0);
+        return new(new Writing(this, piece), 0);
     }
 
     /// <summary>
     /// What the server writes. That begins once the server waits for it, and the server goes on inside of what ends it: a test knows when it has, and does not have a minute pass between the end and that.
     /// </summary>
-    private sealed class Writing(QuicInMemoryStream stream, ReadOnlyMemory<byte> bytes, bool isLast) : IValueTaskSource
+    private sealed class Writing(QuicInMemoryStream stream, QuicPiece piece) : IValueTaskSource
     {
         private Exception? _error;
 
@@ -276,12 +276,15 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding); // the server is still on its way out of its call
             try
             {
-                await stream.WriteAsync(bytes, isLast).ConfigureAwait(false);
+                await stream.WriteAsync(piece.Bytes, piece.IsLast).ConfigureAwait(false);
             }
             catch (Exception e)
             {
                 _error = e;
             }
+
+            if (piece.Array is not null)
+                ArrayPool<byte>.Shared.Return(piece.Array); // the stream's to give back, once
 
             goesOn(state);
             Interlocked.Decrement(ref stream._writes);
@@ -393,11 +396,14 @@ internal static class Http3Client
 
     public static byte[] Get(string path = "/") => Block(Request("GET", path));
 
-    public static List<(long Type, byte[] Payload)> Read(byte[] bytes)
+    /// <summary>The frames that there are. While more comes, the last may be cut anywhere: it is left out then.</summary>
+    public static List<(long Type, byte[] Payload)> Read(byte[] bytes, bool isAll = true)
     {
         var frames = new List<(long, byte[])>();
         for (int at = 0; at < bytes.Length;)
         {
+            if (!isAll && !(Varint.TryRead(bytes.AsSpan(at), out _, out int one) && Varint.TryRead(bytes.AsSpan(at + one), out long told, out int other) && at + one + other + told <= bytes.Length))
+                break;
             Assert.True(Varint.TryRead(bytes.AsSpan(at), out long type, out int first) && Varint.TryRead(bytes.AsSpan(at + first), out _, out _));
             Varint.TryRead(bytes.AsSpan(at + first), out long length, out int second);
             at += first + second;
@@ -418,4 +424,18 @@ internal static class Http3Client
 
     /// <summary>The body of a response, of all its frames.</summary>
     public static byte[] BodyOf(IEnumerable<(long Type, byte[] Payload)> frames) => [.. frames.Where(static f => f.Type == Data).SelectMany(static f => f.Payload)];
+}
+
+/// <summary>For a test that writes to a stream itself.</summary>
+internal static class QuicPieces
+{
+    /// <summary>The bytes are copied, as those of a response are that waits for its client.</summary>
+    public static ValueTask WriteAsync(this IQuicStream stream, ReadOnlyMemory<byte> bytes, bool isLast)
+    {
+        if (bytes.IsEmpty)
+            return stream.WriteAsync(new QuicPiece(default, IsLast: isLast));
+        byte[] array = ArrayPool<byte>.Shared.Rent(bytes.Length);
+        bytes.CopyTo(array);
+        return stream.WriteAsync(new QuicPiece(array.AsMemory(0, bytes.Length), array, isLast));
+    }
 }

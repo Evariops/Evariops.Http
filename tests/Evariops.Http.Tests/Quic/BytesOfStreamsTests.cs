@@ -1,3 +1,4 @@
+using System.Buffers;
 using Evariops.Http.Quic;
 
 namespace Evariops.Http.Tests.Quic;
@@ -110,33 +111,36 @@ public sealed class BytesOfStreamsTests
         var random = new Random(seed);
         var text = new byte[300_000];
         random.NextBytes(text);
-        var outgoing = new Outgoing();
+        var pool = new WatchedPool();
+        var outgoing = new Outgoing(pool);
         var had = new bool[text.Length];
         var flying = new List<(long Offset, int Length)>();
-        var lent = new List<(long End, bool IsOver)>();
-        int written = 0, copied = 0;
+        var given = new List<(long End, byte[] Array)>();
+        int written = 0, cost = 0;
         long most = 0;
         while (outgoing.Acknowledged < text.Length)
         {
             if (written < text.Length && random.Next(3) == 0)
             {
                 int length = Math.Min(random.Next(8000), text.Length - written);
-                if (random.Next(2) == 0 || length == 0)
+                int how = length == 0 ? 0 : random.Next(3);
+                if (how == 0)
                 {
                     outgoing.Write(text.AsSpan(written, length));
                 }
+                else if (how == 1)
+                {
+                    outgoing.Add(text.AsMemory(written, length), null, 0);
+                }
                 else
                 {
-                    int at = lent.Count;
-                    lent.Add((written + length, false));
-                    outgoing.Lend(text.AsMemory(written, length), () =>
-                    {
-                        Assert.False(lent[at].IsOver);
-                        lent[at] = (lent[at].End, true);
-                    });
+                    byte[] array = pool.Rent(length + 7);
+                    text.AsSpan(written, length).CopyTo(array.AsSpan(7));
+                    outgoing.Add(array.AsMemory(7, length), array, array.Length);
+                    given.Add((written + length, array));
                 }
 
-                copied = Math.Max(copied, outgoing.Copied);
+                cost = Math.Max(cost, outgoing.Cost);
                 written += length;
                 Assert.Equal(written, outgoing.Written);
             }
@@ -172,11 +176,34 @@ public sealed class BytesOfStreamsTests
 
             int all = Array.IndexOf(had, false) is >= 0 and int hole ? hole : had.Length;
             Assert.Equal(all, outgoing.Acknowledged);
-            Assert.All(lent, l => Assert.Equal(l.End <= all, l.IsOver));
+            Assert.All(given, g => Assert.Equal(g.End <= all, !pool.IsRented(g.Array)));
         }
 
-        Assert.True(copied > 0);
-        Assert.Equal(0, outgoing.Copied);
+        Assert.True(cost > 0);
+        Assert.Equal((0, 0), (outgoing.Cost, pool.Rented));
+    }
+
+    /// <summary>A pool that knows which of its arrays are not back, and takes none that is not one of these.</summary>
+    private sealed class WatchedPool : ArrayPool<byte>
+    {
+        private readonly HashSet<byte[]> _rented = [];
+
+        public int Rented => _rented.Count;
+
+        public bool IsRented(byte[] array) => _rented.Contains(array);
+
+        public override byte[] Rent(int minimumLength)
+        {
+            var array = new byte[Outgoing.CostOf(minimumLength)];
+            _rented.Add(array);
+            return array;
+        }
+
+        public override void Return(byte[] array, bool clearArray = false)
+        {
+            Assert.True(_rented.Remove(array));
+            array.AsSpan().Fill(0xEE);
+        }
     }
 
     /// <summary>What the client has already does not leave again, though a packet that held it is lost.</summary>
@@ -209,21 +236,22 @@ public sealed class BytesOfStreamsTests
         outgoing.Lose(60, 100);
         outgoing.Acknowledge(60, 100);
         Assert.False(outgoing.HasToSend(100));
-        Assert.Equal(0, outgoing.Copied);
+        Assert.Equal(0, outgoing.Cost);
     }
 
-    /// <summary>What is given up is given back: whoever lent it goes on, and nothing more leaves.</summary>
+    /// <summary>What is given up is given back, and nothing more leaves.</summary>
     [Fact]
     public void What_is_given_up_is_given_back()
     {
-        int over = 0;
-        var outgoing = new Outgoing();
+        var pool = new WatchedPool();
+        var outgoing = new Outgoing(pool);
         outgoing.Write(new byte[10]);
-        outgoing.Lend(new byte[10], () => over++);
+        byte[] array = pool.Rent(10);
+        outgoing.Add(array.AsMemory(0, 10), array, array.Length);
         outgoing.Next(15, 100);
         outgoing.Lose(0, 5);
         outgoing.Release();
-        Assert.Equal((1, 0, false), (over, outgoing.Copied, outgoing.HasToSend(100)));
+        Assert.Equal((0, 0, false), (pool.Rented, outgoing.Cost, outgoing.HasToSend(100)));
         Assert.Equal(15, outgoing.Written);
     }
 

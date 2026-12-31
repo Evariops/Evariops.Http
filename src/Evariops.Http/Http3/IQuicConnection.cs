@@ -16,6 +16,13 @@ internal interface IQuicConnection
     ValueTask CloseAsync(long error);
 }
 
+/// <summary>What is written to a stream.</summary>
+/// <param name="Bytes">The bytes, that nobody changes any more.</param>
+/// <param name="Array">What they lie in, when that is of the pool: it is the stream's to give back, whatever becomes of it.</param>
+/// <param name="IsLast">Whether the stream ends behind them.</param>
+/// <param name="IsFollowed">Whether others come at once: there is no hurry for these to leave.</param>
+internal readonly record struct QuicPiece(ReadOnlyMemory<byte> Bytes, byte[]? Array = null, bool IsLast = false, bool IsFollowed = false);
+
 /// <summary>A stream of QUIC. Each side of it is used by one at a time.</summary>
 internal interface IQuicStream : IAsyncDisposable
 {
@@ -33,8 +40,8 @@ internal interface IQuicStream : IAsyncDisposable
     /// <summary>Bytes that came, or 0: the client has ended its side.</summary>
     ValueTask<int> ReadAsync(Memory<byte> into);
 
-    /// <summary>Over once the transport needs the bytes no more.</summary>
-    ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool isLast);
+    /// <summary>Over once there is room for more. The bytes stay as they are, though this is over, for as long as the client may miss them.</summary>
+    ValueTask WriteAsync(in QuicPiece piece);
 
     /// <summary>What still comes is not wanted. A read that waits fails.</summary>
     void AbortRead(long error);

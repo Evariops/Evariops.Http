@@ -8,11 +8,8 @@ namespace Evariops.Http.Http2;
 /// What a connection has to send: its frames, but for the larger bodies, which stay where they are and leave from there, each behind the head of its frame. A connection has two of these: one is
 /// written while the other leaves.
 /// </summary>
-internal sealed class Outbox
+internal sealed class Outbox : IKeepsArrays
 {
-    /// <summary>From so many bytes on, a body stays where it is. The kernel takes one piece more slower than fewer than that are copied.</summary>
-    public const int WorthShowing = 4 * 1024;
-
     private readonly PooledBuffer _frames = new();
     private readonly List<(int At, ReadOnlyMemory<byte> Bytes)> _shown = []; // bodies, and how much of the frames is before each
     private readonly List<byte[]> _arrays = []; // of the pool: something here lies in them, or in what leaves, and nobody else needs them
