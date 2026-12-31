@@ -19,46 +19,51 @@ internal abstract class StreamExchange : Exchange, IFieldSink
         Protocol = 32,
     }
 
-    private Seen _seen;
-    private bool _malformed, _isTrailer;
-    private bool _asksForSocket; // an extended CONNECT (RFC 8441, RFC 9220)
-    private StreamPipe? _socket; // that was accepted
-    private WebSocketLink? _link;
-    private int _mostListSize, _listSize, _path, _pathSize;
-    private long _length;        // of the body, -1: not told
+    /// <summary>What is of one request, as in each other version (<see cref="Exchange"/>): made anew as the next one begins on the same stream object.</summary>
+    private struct Turn
+    {
+        public Seen Seen;
+        public bool IsMalformed, IsTrailer, IsTooLarge, HasRemoteEnded;
+        public bool AsksForSocket;     // an extended CONNECT (RFC 8441, RFC 9220)
+        public StreamPipe? Socket;     // that was accepted
+        public WebSocketLink? Link;
+        public int MostListSize, ListSize, Path, PathSize;
+        public long Length;            // of the body, -1: not told
+        public int ToAsk, ToAnswer;    // seconds
+        public bool IsInsideMessage, IsToldToStop;
+    }
+
+    private Turn _turn;
 
     /// <summary>The client has ended its side, and all that it sent has come.</summary>
-    public bool RemoteEnded;
+    public ref bool RemoteEnded => ref _turn.HasRemoteEnded;
 
-    public bool TooLarge { get; private set; }
+    public bool TooLarge => _turn.IsTooLarge;
 
     /// <summary>The head is larger than is read: what it asks is not known.</summary>
-    protected void GiveHeadUp() => TooLarge = true;
+    protected void GiveHeadUp() => _turn.IsTooLarge = true;
 
     /// <summary>The length that the client gave to the body, or -1.</summary>
-    protected long Length => _length;
+    protected long Length => _turn.Length;
 
     protected void BeginHead(bool isEnded)
     {
-        RemoteEnded = isEnded;
         Head = Head.Rent();
-        ResetRequest();
-        Verb = Verb.Other;
-        _seen = 0;
-        _malformed = _isTrailer = TooLarge = _asksForSocket = IsToldToStop = IsInsideMessage = false;
-        _listSize = 0;
-        _mostListSize = Watch.Limits.MaxRequestHeadersTotalSize;
-        _length = -1;
+        BeginTurn();
+        _turn = default;
+        _turn.HasRemoteEnded = isEnded;
+        _turn.MostListSize = Watch.Limits.MaxRequestHeadersTotalSize;
+        _turn.Length = -1;
     }
 
     protected void ReleaseHead()
     {
         Head?.Return();
         Head = null!;
-        _link?.Dispose(); // if whoever served it did not
-        _link = null;
-        _socket?.Release();
-        _socket = null;
+        _turn.Link?.Dispose(); // if whoever served it did not
+        _turn.Link = null;
+        _turn.Socket?.Release();
+        _turn.Socket = null;
     }
 
     /// <summary>What ends the connection of a client that sends headers without end.</summary>
@@ -68,47 +73,47 @@ internal abstract class StreamExchange : Exchange, IFieldSink
 
     public void ExpectTrailers()
     {
-        _isTrailer = true;
-        _listSize = 0;
+        _turn.IsTrailer = true;
+        _turn.ListSize = 0;
     }
 
     /// <summary>For whoever comes to the end of the body: what is behind it is not whole when there was too much of it.</summary>
     protected void CheckTrailers()
     {
-        if (_isTrailer && TooLarge)
+        if (_turn.IsTrailer && TooLarge)
             RequestException.Throw(431, "The trailers are too large.");
     }
 
     public bool Counts(int length)
     {
-        if ((_listSize += length + 32) <= _mostListSize)
+        if ((_turn.ListSize += length + 32) <= _turn.MostListSize)
             return true;
-        TooLarge = true;
-        return _listSize <= _mostListSize * 4 ? false : throw TooMuch();
+        _turn.IsTooLarge = true;
+        return _turn.ListSize <= _turn.MostListSize * 4 ? false : throw TooMuch();
     }
 
     public void Add(FieldKind kind, int name, int nameLength, int value, int valueLength, bool isValueValid)
     {
-        if (!isValueValid || (_isTrailer && kind is > FieldKind.Other and < FieldKind.ContentLength))
+        if (!isValueValid || (_turn.IsTrailer && kind is > FieldKind.Other and < FieldKind.ContentLength))
         {
-            _malformed = true;
+            _turn.IsMalformed = true;
             return;
         }
 
         if (kind is FieldKind.Other or FieldKind.Cookie)
         {
-            _seen |= Seen.Regular;
-            if (_isTrailer)
+            _turn.Seen |= Seen.Regular;
+            if (_turn.IsTrailer)
             {
                 if (Head.TrailerCount >= Head.MostFields)
-                    TooLarge = true;
+                    _turn.IsTooLarge = true;
                 else
                     Head.AddTrailer(name, nameLength, value, valueLength);
                 return;
             }
 
             if (Head.CameCount >= Head.MostFields)
-                TooLarge = true;
+                _turn.IsTooLarge = true;
             else if (kind == FieldKind.Cookie)
                 Head.AddCookies(name, nameLength, value, valueLength);
             else
@@ -122,66 +127,66 @@ internal abstract class StreamExchange : Exchange, IFieldSink
             case FieldKind.Method:
                 Once(Seen.Method);
                 SetVerb(text);
-                _malformed |= !Grammar.IsToken(text);
+                _turn.IsMalformed |= !Grammar.IsToken(text);
                 break;
             case FieldKind.Path:
                 Once(Seen.Path);
-                _path = value;
-                _pathSize = valueLength;
+                _turn.Path = value;
+                _turn.PathSize = valueLength;
                 break;
             case FieldKind.Scheme:
                 Once(Seen.Scheme);
-                _malformed |= !Grammar.IsScheme(text);
+                _turn.IsMalformed |= !Grammar.IsScheme(text);
                 break;
             case FieldKind.Authority:
                 Once(Seen.Authority);
-                _malformed |= !Grammar.IsAuthority(text);
+                _turn.IsMalformed |= !Grammar.IsAuthority(text);
                 SetAuthority(value, valueLength);
                 break;
             case FieldKind.Protocol:
                 Once(Seen.Protocol);
-                _asksForSocket = text.SequenceEqual("websocket"u8);
+                _turn.AsksForSocket = text.SequenceEqual("websocket"u8);
                 break;
             case FieldKind.ContentLength:
-                _seen |= Seen.Regular;
-                _malformed |= _isTrailer || !Grammar.TryParseLength(text, out long length) || (_length >= 0 && _length != length);
-                if (!_malformed)
+                _turn.Seen |= Seen.Regular;
+                _turn.IsMalformed |= _turn.IsTrailer || !Grammar.TryParseLength(text, out long length) || (_turn.Length >= 0 && _turn.Length != length);
+                if (!_turn.IsMalformed)
                 {
-                    Grammar.TryParseLength(text, out _length);
+                    Grammar.TryParseLength(text, out _turn.Length);
                     Head.Add(name, nameLength, value, valueLength);
                 }
 
                 break;
             case FieldKind.Te when text.SequenceEqual("trailers"u8):
-                _seen |= Seen.Regular;
+                _turn.Seen |= Seen.Regular;
                 break;
             default:
-                _malformed = true;
+                _turn.IsMalformed = true;
                 break;
         }
     }
 
     private void Once(Seen what)
     {
-        _malformed |= (_seen & (what | Seen.Regular)) != 0;
-        _seen |= what;
+        _turn.IsMalformed |= (_turn.Seen & (what | Seen.Regular)) != 0;
+        _turn.Seen |= what;
     }
 
     /// <summary>Whether what came is a request (RFC 9113, 8.3).</summary>
     public bool IsValid()
     {
-        if (_malformed)
+        if (_turn.IsMalformed)
             return false;
-        if (_isTrailer)
+        if (_turn.IsTrailer)
             return true;
         const Seen Needed = Seen.Method | Seen.Path | Seen.Scheme;
-        if ((_seen & Needed) != Needed || (RemoteEnded && _length > 0))
+        if ((_turn.Seen & Needed) != Needed || (RemoteEnded && _turn.Length > 0))
             return false;
-        if ((_seen & Seen.Protocol) != 0)
+        if ((_turn.Seen & Seen.Protocol) != 0)
         {
-            if (Verb != Verb.Connect || (_seen & Seen.Authority) == 0)
+            if (Verb != Verb.Connect || (_turn.Seen & Seen.Authority) == 0)
                 return false;
-            if (_asksForSocket)
+            if (_turn.AsksForSocket)
                 Verb = Verb.Get; // that of the same request over HTTP/1.1
         }
         else if (Verb == Verb.Connect)
@@ -189,48 +194,46 @@ internal abstract class StreamExchange : Exchange, IFieldSink
             return false; // one of a tunnel says no path
         }
 
-        ReadOnlySpan<byte> target = Head.Bytes.AsSpan(_path, _pathSize);
-        if (_pathSize == 0 || !Grammar.IsTarget(target) || (target[0] != '/' && !(Verb == Verb.Options && _pathSize == 1 && target[0] == '*')))
+        ReadOnlySpan<byte> target = Head.Bytes.AsSpan(_turn.Path, _turn.PathSize);
+        if (_turn.PathSize == 0 || !Grammar.IsTarget(target) || (target[0] != '/' && !(Verb == Verb.Options && _turn.PathSize == 1 && target[0] == '*')))
             return false;
-        SetTarget(_path, _pathSize);
+        SetTarget(_turn.Path, _turn.PathSize);
         return true;
     }
 
-    public bool IsTargetTooLong => _pathSize > Watch.Limits.MaxRequestLineSize;
+    public bool IsTargetTooLong => _turn.PathSize > Watch.Limits.MaxRequestLineSize;
 
     /// <summary>Whether the client waits to be told before it sends its body.</summary>
     protected bool AsksWhetherToSend => TryGetHeader("expect"u8, out ReadOnlySpan<byte> expected) && System.Text.Ascii.EqualsIgnoreCase(expected, "100-continue"u8);
 
     /// <summary>To a CONNECT, any 2xx says that it is open: a page that knows nothing of WebSockets does not say that.</summary>
-    protected int StatusToTell => _asksForSocket && _socket is null && Status < 300 ? 400 : Status;
+    protected int StatusToTell => _turn.AsksForSocket && _turn.Socket is null && Status < 300 ? 400 : Status;
 
     // ---- As a WebSocket ---------------------------------------------------------------------------------------
 
-    public bool IsSocket => _socket is not null;
-
-    private int _toAsk, _toAnswer; // seconds
+    public bool IsSocket => _turn.Socket is not null;
 
     /// <summary>Whether a client that has been silent for so many seconds is asked now whether it is there.</summary>
-    protected bool IsToBeAsked(int silent) => silent == _toAsk;
+    protected bool IsToBeAsked(int silent) => silent == _turn.ToAsk;
 
     /// <summary>Whether it was asked, and has not answered in time.</summary>
-    protected bool IsGone(int silent) => silent - _toAsk >= _toAnswer;
+    protected bool IsGone(int silent) => silent - _turn.ToAsk >= _turn.ToAnswer;
 
     /// <summary>Whether the WebSocket waits for the rest of a message that is large already: unlike the next one, that has to come.</summary>
-    public bool IsInsideMessage { get; private set; }
+    public bool IsInsideMessage => _turn.IsInsideMessage;
 
     /// <summary>For the WebSocket: it waits for the rest of a large message, or no longer does.</summary>
-    public virtual void WaitsForRestOfMessage(bool isWaited) => IsInsideMessage = isWaited;
+    public virtual void WaitsForRestOfMessage(bool isWaited) => _turn.IsInsideMessage = isWaited;
 
     /// <summary>Whether the WebSocket is to end, for the server stops: its reads give nothing more.</summary>
-    public bool IsToldToStop { get; private set; }
+    public bool IsToldToStop => _turn.IsToldToStop;
 
     /// <summary>The server stops. A request is answered; a WebSocket would last.</summary>
     public void TellStop()
     {
-        if (_socket is null || IsToldToStop)
+        if (_turn.Socket is null || IsToldToStop)
             return;
-        IsToldToStop = true;
+        _turn.IsToldToStop = true;
         WakeReader();
     }
 
@@ -240,7 +243,7 @@ internal abstract class StreamExchange : Exchange, IFieldSink
     public override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
     {
         context ??= WebSocketAcceptContext.Default;
-        if (!_asksForSocket || HasStarted)
+        if (!_turn.AsksForSocket || HasStarted)
             return null;
         if (TryGetHeader("sec-websocket-version"u8, out ReadOnlySpan<byte> version) && !version.SequenceEqual("13"u8))
         {
@@ -256,11 +259,11 @@ internal abstract class StreamExchange : Exchange, IFieldSink
             WriteField("sec-websocket-extensions"u8, answer[..MessageDeflate.WriteAnswer(answer, window)]);
         }
 
-        (_toAsk, _toAnswer) = (context.SecondsToAsk, context.SecondsToAnswer);
-        _socket = new StreamPipe(this);
+        (_turn.ToAsk, _turn.ToAnswer) = (context.SecondsToAsk, context.SecondsToAnswer);
+        _turn.Socket = new StreamPipe(this);
         Status = 200;
         Start(default, -1);
         FlushAsync(); // the client waits for it before anything else: this waits for nobody
-        return _link = new WebSocketLink(_socket, _socket.Output, default, watch: null, stream: this, window, context);
+        return _turn.Link = new WebSocketLink(_turn.Socket, _turn.Socket.Output, default, watch: null, stream: this, window, context);
     }
 }

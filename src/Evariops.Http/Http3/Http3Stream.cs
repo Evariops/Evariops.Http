@@ -23,99 +23,101 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private const int MostDrained = 256 * 1024; // of a body that nobody read
     private const int LeastRoom = 2048, MostRoom = 64 * 1024; // to read into
 
-    private IQuicStream _quic = null!;
+    /// <summary>What is of one request, beside what each version has of them: made anew by <see cref="Begin"/>.</summary>
+    private struct Turn
+    {
+        public IQuicStream Quic;
 
-    // The request
+        // The request
+        public int Given;                       // of what came, to whoever reads the body, until the next read
+        public long Left;                       // of the frame that is being read
+        public long Skips;                      // of one that is not known
+        public long BodyReceived, GivenInAll;
+        public int Room;                        // that the next read is given
+        public bool HasClientEnded;             // what is left is in _in
+        public bool HasTrailers, HasTold;
+        public Patience Reads;
+        public int Silent;                      // seconds
+        public TaskCompletionSource? Told;       // whoever reads is to look again
+        public Task<int>? Pending;              // the read of a WebSocket
+
+        // The response. Whoever serves the request writes, and what sends takes it from there
+        public bool HasStarted, HasEnded, HasSentEnd, IsAborted, IsLeaving;
+        public long ToWrite;
+        public long Kept;                       // of the bytes below, as the connection counts them
+        public ReadOnlyMemory<byte> Lent;       // behind _out, from memory that stays as it is
+        public TaskCompletionSource? AllLeft;
+        public Patience Writes;
+    }
+
+    private Turn _turn;
+    private readonly Lock _hold = new(); // of the response
+
+    // Memory that serves again, and is empty between two requests
     private readonly PooledBuffer _in = new(); // came, and not used yet
-    private int _given;                        // of these, to whoever reads the body, until the next read
-    private long _left;                        // of the frame that is being read
-    private long _skips;                       // of one that is not known
-    private long _bodyReceived, _givenInAll;
-    private int _room;                         // that the next read is given
-    private bool _hasEnded;                    // the client has: what is left is in _in
-    private bool _hasTrailers, _hasTold;
-    private PooledBuffer? _whole; // which the connection counts
-    private Patience _reads;
-
-    // The response. Whoever serves the request writes, and what sends takes it from there
-    private readonly Lock _hold = new();
-    private bool _started, _ended, _hasSentEnd, _isAborted, _isLeaving;
-    private long _toWrite;
-    private long _kept;                        // of the bytes below, as the connection counts them
+    private PooledBuffer? _whole;              // which the connection counts
     private PooledBuffer? _fields, _trailers;
     private PooledBuffer _out = new(), _leaving = new();
-    private ReadOnlyMemory<byte> _lent;        // behind _out, from memory that stays as it is
     private readonly Signal _writable = new(goesOnElsewhere: true);
-    private TaskCompletionSource? _allLeft;
-    private Patience _writes;
 
-    public long Id => _quic.Id;
+    public long Id => _turn.Quic.Id;
 
     /// <summary>What its head takes of memory.</summary>
     public int HeadSize => Head.Bytes.Length;
 
-    public bool IsAborted => _isAborted;
+    public bool IsAborted => _turn.IsAborted;
 
-    internal override bool HasStarted => _started;
+    internal override bool HasStarted => _turn.HasStarted;
 
-    internal override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _bodyReceived == 0 ? 0 : null;
+    internal override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _turn.BodyReceived == 0 ? 0 : null;
 
     public void Begin(IQuicStream quic)
     {
-        _quic = quic;
         BeginHead(isEnded: false);
-        _given = 0;
-        _room = LeastRoom;
-        _left = _skips = _bodyReceived = _givenInAll = _kept = 0;
-        _hasEnded = _hasTrailers = _hasTold = false;
-        _started = _ended = _hasSentEnd = _isAborted = _isLeaving = false;
-        _toWrite = -1;
-        _allLeft = null;
-        _told = null;
-        _pending = null;
-        _reads = _writes = default;
+        _turn = default;
+        _turn.Quic = quic;
+        _turn.Room = LeastRoom;
+        _turn.ToWrite = -1;
     }
 
     internal override ConnectionWatch Watch => connection.Watch;
 
     private int MostBlock => Math.Max(LeastBlock, 2 * Watch.Limits.MaxRequestHeadersTotalSize);
 
-    private protected override CancellationToken Leaving => _quic.ClientLeft;
+    private protected override CancellationToken Leaving => _turn.Quic.ClientLeft;
 
     public override Version Version => HttpVersion.Version30;
 
     /// <summary>Once a second, by the connection's timer: a client that is waited for too long loses this request, and no other.</summary>
     public void Look()
     {
-        int reads = _reads.Pass(), writes = _writes.Pass();
-        if (_reads.IsLate(_reads.What, reads))
+        int reads = _turn.Reads.Pass(), writes = _turn.Writes.Pass();
+        if (_turn.Reads.IsLate(_turn.Reads.What, reads))
         {
-            if (_reads.What == For.Rest)
-                _quic.AbortRead((long)Http3Error.None); // it has its response, and the rest is not wanted (RFC 9114, 4.1)
+            if (_turn.Reads.What == For.Rest)
+                _turn.Quic.AbortRead((long)Http3Error.None); // it has its response, and the rest is not wanted (RFC 9114, 4.1)
             else
                 Reset(Http3Error.RequestCancelled);
         }
-        else if (_writes.IsLate(_writes.What, writes))
+        else if (_turn.Writes.IsLate(_turn.Writes.What, writes))
         {
             Reset(Http3Error.RequestCancelled);
         }
-        else if (_reads.What == For.Message && _writes.What == For.Nothing)
+        else if (_turn.Reads.What == For.Message && _turn.Writes.What == For.Nothing)
         {
             // A WebSocket that is silent for long is asked whether it is there, as over HTTP/2
-            if (IsToBeAsked(++_silent))
+            if (IsToBeAsked(++_turn.Silent))
                 Ping();
-            else if (IsGone(_silent))
+            else if (IsGone(_turn.Silent))
                 Reset(Http3Error.RequestCancelled);
         }
     }
-
-    private int _silent; // seconds
 
     private void Ping()
     {
         lock (_hold)
         {
-            if (_isAborted || _ended || !_started)
+            if (_turn.IsAborted || _turn.HasEnded || !_turn.HasStarted)
                 return;
             Write([(byte)Http3Frame.Data, (byte)WebSocketLink.PingFrame.Length, .. WebSocketLink.PingFrame]);
         }
@@ -129,7 +131,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<bool> ReadHeadAsync()
     {
-        _reads.Waits(For.Head);
+        _turn.Reads.Waits(For.Head);
         try
         {
             long type = await NextFrameAsync().ConfigureAwait(false);
@@ -141,14 +143,14 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 return false;
             }
 
-            if (_left > MostBlock)
+            if (_turn.Left > MostBlock)
             {
                 GiveHeadUp();
                 return true;
             }
 
             await TakeBlockAsync().ConfigureAwait(false);
-            RemoteEnded = _hasEnded && _in.Length == 0;
+            RemoteEnded = _turn.HasClientEnded && _in.Length == 0;
             if (IsValid() && HasOneAuthority())
                 return true;
             Reset(Http3Error.Message);
@@ -161,7 +163,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         }
         finally
         {
-            _reads.Waits(For.Nothing);
+            _turn.Reads.Waits(For.Nothing);
         }
     }
 
@@ -184,7 +186,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
             connection.Fail(wrong.Error);
         else if (e is HeaderBlockException)
             connection.Fail(Http3Error.QpackDecompression);
-        else if (!_isAborted)
+        else if (!_turn.IsAborted)
             connection.GivenUp();
         Reset(error);
     }
@@ -199,12 +201,12 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         while (true)
         {
-            if (_skips > 0)
+            if (_turn.Skips > 0)
             {
-                int skipped = (int)Math.Min(_skips, _in.Length);
+                int skipped = (int)Math.Min(_turn.Skips, _in.Length);
                 _in.Consume(skipped);
-                _skips -= skipped;
-                if (_skips == 0)
+                _turn.Skips -= skipped;
+                if (_turn.Skips == 0)
                     continue;
             }
             else if (Varint.TryRead(_in.Written, out long type, out int first) && Varint.TryRead(_in.Written[first..], out long length, out int second))
@@ -212,20 +214,20 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 _in.Consume(first + second);
                 if (type is Http3Frame.Data or Http3Frame.Headers)
                 {
-                    _left = length;
+                    _turn.Left = length;
                     return type;
                 }
 
                 if (Http3Frame.IsKnown(type))
                     throw Unexpected();
                 connection.Noise(1);
-                _skips = length;
+                _turn.Skips = length;
                 continue;
             }
 
             if (await PullAsync().ConfigureAwait(false))
                 continue;
-            if (!IsToldToStop && (_in.Length > 0 || _skips > 0))
+            if (!IsToldToStop && (_in.Length > 0 || _turn.Skips > 0))
                 throw Cut();
             return -1;
         }
@@ -235,52 +237,49 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask TakeBlockAsync()
     {
-        while (_in.Length < _left)
+        while (_in.Length < _turn.Left)
         {
             if (!await PullAsync().ConfigureAwait(false))
                 throw Cut();
         }
 
-        QpackDecoder.Decode(_in.Written[..(int)_left], this);
-        _in.Consume((int)_left);
-        _left = 0;
+        QpackDecoder.Decode(_in.Written[..(int)_turn.Left], this);
+        _in.Consume((int)_turn.Left);
+        _turn.Left = 0;
     }
 
     /// <summary>Takes what came since. False: the client has ended its side, or a WebSocket is told to stop.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> PullAsync()
     {
-        if (_hasEnded)
+        if (_turn.HasClientEnded)
             return false;
-        if (_started)
+        if (_turn.HasStarted)
             Leave(); // the client may wait for the head of the response, to go on
         int count;
-        Memory<byte> room = _in.GetMemory(_room);
+        Memory<byte> room = _in.GetMemory(_turn.Room);
         if (IsSocket)
         {
-            Task<int> reading = _pending ??= _quic.ReadAsync(room).AsTask();
+            Task<int> reading = _turn.Pending ??= _turn.Quic.ReadAsync(room).AsTask();
             if (!reading.IsCompleted && await Task.WhenAny(reading, Told.Task).ConfigureAwait(false) != reading)
                 return false; // the read goes on, and what it reads into is its own until the end
-            _pending = null;
+            _turn.Pending = null;
             count = await reading.ConfigureAwait(false);
         }
         else
         {
-            count = await _quic.ReadAsync(room).ConfigureAwait(false);
+            count = await _turn.Quic.ReadAsync(room).ConfigureAwait(false);
         }
 
-        if (count == room.Length && _room < MostRoom)
-            _room *= 2; // more came than there was room for
+        if (count == room.Length && _turn.Room < MostRoom)
+            _turn.Room *= 2; // more came than there was room for
         _in.Advance(count);
-        _hasEnded = count == 0 || _quic.IsEnded;
+        _turn.HasClientEnded = count == 0 || _turn.Quic.IsEnded;
         return count > 0;
     }
 
-    private Task<int>? _pending; // the read of a WebSocket
-    private TaskCompletionSource? _told;
-
     /// <summary>Done once a WebSocket is told to stop: its reader, or whoever tells it, makes it.</summary>
-    private TaskCompletionSource Told => _told ?? Interlocked.CompareExchange(ref _told, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), null) ?? _told;
+    private TaskCompletionSource Told => _turn.Told ?? Interlocked.CompareExchange(ref _turn.Told, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), null) ?? _turn.Told;
 
     private protected override void WakeReader() => Told.TrySetResult();
 
@@ -297,7 +296,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private async ValueTask<ReadOnlySequence<byte>> ReadWhole(int most)
     {
         PooledBuffer whole = _whole ??= new PooledBuffer();
-        _reads.BodyBegins();
+        _turn.Reads.BodyBegins();
         while (await ReadAsync(For.Body).ConfigureAwait(false) is { IsEmpty: false } piece)
         {
             if (whole.Length + piece.Length > most)
@@ -325,7 +324,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     public override void WaitsForRestOfMessage(bool isWaited)
     {
         base.WaitsForRestOfMessage(isWaited);
-        _reads.BodyBegins();
+        _turn.Reads.BodyBegins();
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -333,18 +332,18 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         if (IsToldToStop)
             return default; // before anything else: a read may still be going on
-        _in.Consume(_given);
-        _given = 0;
+        _in.Consume(_turn.Given);
+        _turn.Given = 0;
         if (RemoteEnded)
             return default;
-        if (_isAborted)
+        if (_turn.IsAborted)
             throw Aborted();
         TellToSend();
-        _silent = 0;
-        _reads.Waits(what);
+        _turn.Silent = 0;
+        _turn.Reads.Waits(what);
         try
         {
-            _given = await NextPieceAsync().ConfigureAwait(false);
+            _turn.Given = await NextPieceAsync().ConfigureAwait(false);
         }
         catch (Exception e) when (IsOfClient(e))
         {
@@ -353,13 +352,13 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         }
         finally
         {
-            _reads.Waits(For.Nothing);
+            _turn.Reads.Waits(For.Nothing);
         }
 
-        _reads.Received(_given);
-        if (what == For.More && (_givenInAll += _given) > MostOfBody)
+        _turn.Reads.Received(_turn.Given);
+        if (what == For.More && (_turn.GivenInAll += _turn.Given) > MostOfBody)
             RequestException.ThrowTooLarge(MostOfBody); // the others are bounded by the length that they told, or by who reads them whole
-        return _given == 0 ? default : new ReadOnlySequence<byte>(_in.WrittenMemory[.._given]);
+        return _turn.Given == 0 ? default : new ReadOnlySequence<byte>(_in.WrittenMemory[.._turn.Given]);
     }
 
     /// <summary>How many of the first bytes that wait are of the body, or 0: it is over.</summary>
@@ -368,12 +367,12 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         while (true)
         {
-            if (_left > 0)
+            if (_turn.Left > 0)
             {
                 if (_in.Length > 0)
                 {
-                    int count = (int)Math.Min(_left, _in.Length);
-                    _left -= count;
+                    int count = (int)Math.Min(_turn.Left, _in.Length);
+                    _turn.Left -= count;
                     return count;
                 }
 
@@ -384,19 +383,19 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
             switch (await NextFrameAsync().ConfigureAwait(false))
             {
-                case Http3Frame.Data when _hasTrailers:
-                case Http3Frame.Headers when _hasTrailers || IsSocket:
+                case Http3Frame.Data when _turn.HasTrailers:
+                case Http3Frame.Headers when _turn.HasTrailers || IsSocket:
                     throw Unexpected();
                 case Http3Frame.Data:
-                    if (_left == 0)
+                    if (_turn.Left == 0)
                         connection.Noise(1);
-                    if ((_bodyReceived += _left) > Length && Length >= 0)
+                    if ((_turn.BodyReceived += _turn.Left) > Length && Length >= 0)
                         throw Malformed();
                     break;
                 case Http3Frame.Headers:
-                    if (_left > MostBlock)
+                    if (_turn.Left > MostBlock)
                         throw TooMuch();
-                    _hasTrailers = true;
+                    _turn.HasTrailers = true;
                     ExpectTrailers();
                     await TakeBlockAsync().ConfigureAwait(false);
                     CheckTrailers();
@@ -406,7 +405,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 default:
                     if (IsToldToStop)
                         return 0;
-                    if (Length >= 0 && _bodyReceived != Length)
+                    if (Length >= 0 && _turn.BodyReceived != Length)
                         throw Malformed();
                     RemoteEnded = true;
                     return 0;
@@ -423,10 +422,10 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     /// <summary>The body is waited for: a client that asked whether to send it is told to (RFC 9110, 10.1.1).</summary>
     private void TellToSend()
     {
-        if (_hasTold)
+        if (_turn.HasTold)
             return;
-        _hasTold = true;
-        if (_started || _in.Length > 0 || _hasEnded || !AsksWhetherToSend)
+        _turn.HasTold = true;
+        if (_turn.HasStarted || _in.Length > 0 || _turn.HasClientEnded || !AsksWhetherToSend)
             return;
         lock (_hold)
             Write([(byte)Http3Frame.Headers, 4, 0, 0, 0xFF, 0]);
@@ -466,7 +465,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         _out.Advance(size);
         Keep(size);
         _fields?.Release();
-        _started = true;
+        _turn.HasStarted = true;
     }
 
     private void Write(ReadOnlySpan<byte> bytes)
@@ -479,9 +478,9 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         lock (_hold)
         {
-            if (_isAborted)
+            if (_turn.IsAborted)
                 return;
-            Check(contentType, !body.IsEmpty, _started);
+            Check(contentType, !body.IsEmpty, _turn.HasStarted);
             bool hasBody = !body.IsEmpty && Verb != Verb.Head;
             if (hasBody && !TryKeep(body.Length))
             {
@@ -494,7 +493,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
             WriteHead(contentType, body.Length, hasBody);
             if (hasBody)
                 _out.Write(body);
-            _ended = true;
+            _turn.HasEnded = true;
         }
 
         Leave();
@@ -510,13 +509,13 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
         lock (_hold)
         {
-            if (_isAborted)
+            if (_turn.IsAborted)
                 return;
-            Check(contentType, hasBody: true, _started);
+            Check(contentType, hasBody: true, _turn.HasStarted);
             WriteHead(contentType, body.Length, hasBody: true);
             Write(body.Span[..MostWithHead]);
-            _lent = body[MostWithHead..];
-            _ended = true;
+            _turn.Lent = body[MostWithHead..];
+            _turn.HasEnded = true;
         }
 
         Leave();
@@ -524,30 +523,30 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
     internal override void Start(ReadOnlySpan<byte> contentType, long length)
     {
-        Check(contentType, hasBody: false, _started);
+        Check(contentType, hasBody: false, _turn.HasStarted);
         if (HasNoBody)
             length = 0;
         lock (_hold)
         {
-            if (!_isAborted)
+            if (!_turn.IsAborted)
                 WriteHead(contentType, length, hasBody: false);
-            _started = true;
-            _toWrite = length;
+            _turn.HasStarted = true;
+            _turn.ToWrite = length;
         }
     }
 
     internal override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
     {
-        CheckPiece(_started && !_ended);
+        CheckPiece(_turn.HasStarted && !_turn.HasEnded);
         if (piece.IsEmpty || Verb == Verb.Head)
             return default;
         ValueTask room = default;
         bool isRefused;
         lock (_hold)
         {
-            if (_isAborted)
+            if (_turn.IsAborted)
                 throw Aborted();
-            if (_toWrite >= 0 && (_toWrite -= piece.Length) < 0)
+            if (_turn.ToWrite >= 0 && (_turn.ToWrite -= piece.Length) < 0)
                 throw new InvalidOperationException("The response is longer than was told.");
             isRefused = !TryKeep(piece.Length);
             if (!isRefused)
@@ -580,17 +579,17 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     /// <summary>The handler is done. Over once the client has all of the response, or none of it can reach it any more, and the stream is over.</summary>
     public async ValueTask EndAsync(Exception? error)
     {
-        if (!_isAborted)
+        if (!_turn.IsAborted)
         {
-            if (!_started)
+            if (!_turn.HasStarted)
             {
                 if (error is not null)
                     _fields?.Release();
                 RespondTo(error);
             }
-            else if (!_ended)
+            else if (!_turn.HasEnded)
             {
-                if (error is not null || (_toWrite > 0 && Verb != Verb.Head))
+                if (error is not null || (_turn.ToWrite > 0 && Verb != Verb.Head))
                     Reset(Http3Error.InternalError); // it is not whole, and the client has to see that
                 else
                     EndBody();
@@ -600,8 +599,8 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         Task? leaving = null;
         lock (_hold)
         {
-            if (_isLeaving)
-                leaving = (_allLeft = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            if (_turn.IsLeaving)
+                leaving = (_turn.AllLeft = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         }
 
         if (leaving is not null)
@@ -617,7 +616,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
 
         try
         {
-            await _quic.DisposeAsync().ConfigureAwait(false);
+            await _turn.Quic.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception e) when (HttpEngine.IsEnd(e))
         {
@@ -637,7 +636,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 Write(_trailers.Written);
             }
 
-            _ended = true;
+            _turn.HasEnded = true;
         }
 
         Leave();
@@ -649,29 +648,29 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     /// </summary>
     private async ValueTask DrainAsync()
     {
-        _reads.Waits(For.Rest);
+        _turn.Reads.Waits(For.Rest);
         try
         {
-            if (_pending is { } reading)
+            if (_turn.Pending is { } reading)
             {
-                _pending = null;
-                _hasEnded = await reading.ConfigureAwait(false) == 0;
+                _turn.Pending = null;
+                _turn.HasClientEnded = await reading.ConfigureAwait(false) == 0;
             }
 
-            for (long drained = 0; !_hasEnded && !_isAborted;)
+            for (long drained = 0; !_turn.HasClientEnded && !_turn.IsAborted;)
             {
                 _in.Clear();
-                int count = await _quic.ReadAsync(_in.GetMemory(LeastRoom)).ConfigureAwait(false);
-                _hasEnded = count == 0;
+                int count = await _turn.Quic.ReadAsync(_in.GetMemory(LeastRoom)).ConfigureAwait(false);
+                _turn.HasClientEnded = count == 0;
                 if ((drained += count) <= MostDrained)
                     continue;
-                _quic.AbortRead((long)Http3Error.None);
+                _turn.Quic.AbortRead((long)Http3Error.None);
                 return;
             }
         }
         finally
         {
-            _reads.Waits(For.Nothing);
+            _turn.Reads.Waits(For.Nothing);
         }
     }
 
@@ -686,10 +685,10 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         _trailers?.Release();
         _out.Release();
         _leaving.Release();
-        _lent = default;
-        connection.HoldsNoMore(_kept);
-        _kept = 0;
-        _quic = null!;
+        _turn.Lent = default;
+        connection.HoldsNoMore(_turn.Kept);
+        _turn.Kept = 0;
+        _turn.Quic = null!;
     }
 
     private static ClientGoneException Aborted() => new("The stream was reset.");
@@ -699,15 +698,15 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         lock (_hold)
         {
-            if (_isAborted)
+            if (_turn.IsAborted)
                 return;
-            _isAborted = true;
-            _lent = default;
+            _turn.IsAborted = true;
+            _turn.Lent = default;
             _writable.Set(Aborted());
         }
 
-        _quic.AbortWrite((long)error);
-        _quic.AbortRead((long)error);
+        _turn.Quic.AbortWrite((long)error);
+        _turn.Quic.AbortRead((long)error);
     }
 
     // ---- What sends -----------------------------------------------------------------------------------------
@@ -717,7 +716,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         if (!connection.TryHold(bytes))
             return false;
-        _kept += bytes;
+        _turn.Kept += bytes;
         return true;
     }
 
@@ -725,7 +724,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     private void Keep(long bytes)
     {
         connection.Holds(bytes);
-        _kept += bytes;
+        _turn.Kept += bytes;
     }
 
     /// <summary>Has what was written leave, unless something leaves already: that takes it along.</summary>
@@ -733,9 +732,9 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
     {
         lock (_hold)
         {
-            if (_isLeaving || (_out.Length == 0 && _lent.IsEmpty && (!_ended || _hasSentEnd)))
+            if (_turn.IsLeaving || (_out.Length == 0 && _turn.Lent.IsEmpty && (!_turn.HasEnded || _turn.HasSentEnd)))
                 return;
-            _isLeaving = true;
+            _turn.IsLeaving = true;
         }
 
         _ = LeaveAsync();
@@ -747,16 +746,16 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         {
             while (Next(out ReadOnlyMemory<byte> next, out bool isLast))
             {
-                _writes.Waits(For.Room);
-                await _quic.WriteAsync(next, isLast).ConfigureAwait(false);
-                _writes.Waits(For.Nothing);
+                _turn.Writes.Waits(For.Room);
+                await _turn.Quic.WriteAsync(next, isLast).ConfigureAwait(false);
+                _turn.Writes.Waits(For.Nothing);
             }
 
             return;
         }
         catch (Exception e) when (HttpEngine.IsEnd(e))
         {
-            if (!_isAborted)
+            if (!_turn.IsAborted)
                 connection.GivenUp();
             Reset(Http3Error.RequestCancelled); // the client is gone, or wants no more of it
         }
@@ -766,7 +765,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
             connection.Break(e);
         }
 
-        _writes.Waits(For.Nothing);
+        _turn.Writes.Waits(For.Nothing);
         Next(out _, out _); // which finds that it is over
     }
 
@@ -779,9 +778,9 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         lock (_hold)
         {
             connection.HoldsNoMore(_leaving.Length);
-            _kept -= _leaving.Length;
+            _turn.Kept -= _leaving.Length;
             _leaving.Release();
-            if (!_isAborted && (_out.Length > 0 || !_lent.IsEmpty || (_ended && !_hasSentEnd)))
+            if (!_turn.IsAborted && (_out.Length > 0 || !_turn.Lent.IsEmpty || (_turn.HasEnded && !_turn.HasSentEnd)))
             {
                 if (_out.Length > 0)
                 {
@@ -789,18 +788,18 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                     next = _leaving.WrittenMemory;
                     _writable.Set(); // whoever waits for room writes more while this leaves
                 }
-                else if (!_lent.IsEmpty)
+                else if (!_turn.Lent.IsEmpty)
                 {
-                    next = _lent[..Math.Min(_lent.Length, MostAtOnce)];
-                    _lent = _lent[next.Length..];
+                    next = _turn.Lent[..Math.Min(_turn.Lent.Length, MostAtOnce)];
+                    _turn.Lent = _turn.Lent[next.Length..];
                 }
 
-                _hasSentEnd = isLast = _ended && _lent.IsEmpty;
+                _turn.HasSentEnd = isLast = _turn.HasEnded && _turn.Lent.IsEmpty;
                 return true;
             }
 
-            _isLeaving = false;
-            allLeft = _allLeft;
+            _turn.IsLeaving = false;
+            allLeft = _turn.AllLeft;
         }
 
         allLeft?.TrySetResult();

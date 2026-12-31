@@ -38,33 +38,55 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         Upgraded,
     }
 
+    // What is of the connection, whatever its requests are
     private ReadOnlySequence<byte> _buffer; // received, and not used yet
     private bool _inputEnded;
     private long _scanned;                  // of the head that has not come whole
-
-    // The request
-    private long _length;        // of its body, -1: not given
-    private long _bodyLeft;
-    private bool _isChunked, _isCoded, _keepsAlive, _awaitsContinue, _isOld, _hasWaitedForBody;
-    private Chunks _chunks;
-    private PooledBuffer? _body; // out of its chunks
-    private long _held;          // of the buffer, what the last read gave to the handler
-    private long _given;         // of a body in chunks, piece by piece
     private HeldShare _share;    // of a body that has not come whole, and of what the client does not take
     private long _copied;        // of a large response, since what was written last left
     private bool _isCounted;     // it has its share already
-    private WebSocketLink? _link;
-
-    // The response
-    private Stage _stage;
-    private Exception? _failure; // of its handler: the connection ends with it
-    private long _toWrite;       // of a response whose length was told
-    private PooledBuffer? _fields, _trailers;
     private bool _unflushed;
 
-    internal override long? ContentLength => _isChunked ? null : _length < 0 ? 0 : _length;
+    /// <summary>What is of one request and of its response, beside what each version has of them: made anew as the next one begins (<see cref="BeginRequest"/>), as that is.</summary>
+    private struct Turn
+    {
+        // The request
+        public long Length;          // of its body, -1: not given
+        public long BodyLeft;
+        public bool IsChunked, IsCoded, AwaitsContinue, IsOld, HasWaitedForBody;
+        public bool KeepsAlive;
+        public Chunks Chunks;
+        public long Held;            // of the buffer, what the last read gave to the handler
+        public long Given;           // of a body in chunks, piece by piece
 
-    internal override bool HasStarted => _stage != Stage.Nothing;
+        // The response
+        public Stage Stage;
+        public Exception? Failure;   // of its handler: the connection ends with it
+        public long ToWrite;         // of a response whose length was told
+        public WebSocketLink? Link;
+    }
+
+    private Turn _turn;
+
+    // Memory that serves again, and is empty between two requests
+    private PooledBuffer? _body; // out of its chunks
+    private PooledBuffer? _fields, _trailers;
+
+    /// <summary>Another request begins. Nothing of the one before is there any more, whatever its handler did: the next may be somebody else's, behind a proxy.</summary>
+    private void BeginRequest()
+    {
+        BeginTurn();
+        _turn = default;
+        _turn.Length = -1;
+        _turn.KeepsAlive = true;
+        _body?.Release();
+        _fields?.Release();
+        _trailers?.Release();
+    }
+
+    internal override long? ContentLength => _turn.IsChunked ? null : _turn.Length < 0 ? 0 : _turn.Length;
+
+    internal override bool HasStarted => _turn.Stage != Stage.Nothing;
 
     public async Task RunAsync()
     {
@@ -104,7 +126,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                     {
                         // A handler that waits: what was answered before it leaves meanwhile. Awaited here, where the connection has its state
                         // already, rather than in a method of its own, which would allocate one for each request that waits
-                        if (!served.IsCompleted && _unflushed && _stage == Stage.Nothing)
+                        if (!served.IsCompleted && _unflushed && _turn.Stage == Stage.Nothing)
                         {
                             await Flush().ConfigureAwait(false);
                         }
@@ -115,29 +137,29 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                         }
                         catch (Exception e) when (e is not RequestException)
                         {
-                            _failure = CauseOf(e);
-                            if (_stage == Stage.Upgraded)
-                                watch.Observer.Failed(_failure, null, watch.Client); // the request that began the WebSocket is forgotten
+                            _turn.Failure = CauseOf(e);
+                            if (_turn.Stage == Stage.Upgraded)
+                                watch.Observer.Failed(_turn.Failure, null, watch.Client); // the request that began the WebSocket is forgotten
                             else
-                                watch.Observer.Failed(_failure, this, Client);
+                                watch.Observer.Failed(_turn.Failure, this, Client);
                             watch.Told = e;
-                            if (_stage != Stage.Nothing)
+                            if (_turn.Stage != Stage.Nothing)
                                 throw; // the client sees that its response is not whole
-                            _keepsAlive = false;
+                            _turn.KeepsAlive = false;
                             _fields?.Release(); // they were of the response that did not come
                             Respond(500);
                         }
                     }
 
                     ForgetClient();
-                    if (_stage == Stage.Upgraded)
+                    if (_turn.Stage == Stage.Upgraded)
                         return;
-                    if (_stage == Stage.Whole && !_isChunked && _bodyLeft == _held)
+                    if (_turn.Stage == Stage.Whole && !_turn.IsChunked && _turn.BodyLeft == _turn.Held)
                         TakeHeld(); // the usual end
                     else
                         await End().ConfigureAwait(false);
                     ReturnHead();
-                    if (!_keepsAlive)
+                    if (!_turn.KeepsAlive)
                     {
                         watch.ClientStillSends = BodyIsLeft || !_buffer.IsEmpty;
                         await Flush().ConfigureAwait(false);
@@ -168,11 +190,11 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
         finally
         {
-            _link?.Dispose(); // if its handler did not
+            _turn.Link?.Dispose(); // if its handler did not
             ForgetClient();
             _share.TryHold(0);
             watch.Waits(ConnectionWatch.For.Nothing);
-            if (_stage != Stage.Upgraded)
+            if (_turn.Stage != Stage.Upgraded)
                 ReturnHead();
         }
     }
@@ -194,26 +216,26 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask End()
     {
-        if (_stage == Stage.Nothing)
+        if (_turn.Stage == Stage.Nothing)
             Respond(StatusOfNothing);
 
-        if (_stage == Stage.StartedInChunks && Verb != Verb.Head)
+        if (_turn.Stage == Stage.StartedInChunks && Verb != Verb.Head)
             WriteLastChunk();
-        else if (_stage == Stage.Started && _toWrite > 0 && Verb != Verb.Head)
-            _keepsAlive = false; // shorter than was told: the client sees it by the end of the connection
+        else if (_turn.Stage == Stage.Started && _turn.ToWrite > 0 && Verb != Verb.Head)
+            _turn.KeepsAlive = false; // shorter than was told: the client sees it by the end of the connection
         long drained = 0;
-        if (_awaitsContinue && BodyIsLeft)
-            _keepsAlive = false; // it was not told to send it
-        if (_keepsAlive && BodyIsLeft)
+        if (_turn.AwaitsContinue && BodyIsLeft)
+            _turn.KeepsAlive = false; // it was not told to send it
+        if (_turn.KeepsAlive && BodyIsLeft)
             MaxRequestBodySize = null; // what nobody has read has a bound of its own
-        while (_keepsAlive && BodyIsLeft)
+        while (_turn.KeepsAlive && BodyIsLeft)
         {
             ReadOnlySequence<byte> piece = await ReadAsync().ConfigureAwait(false);
             if ((drained += piece.Length) > MostDrained)
-                _keepsAlive = false;
+                _turn.KeepsAlive = false;
         }
 
-        if (_keepsAlive)
+        if (_turn.KeepsAlive)
             await ReadAsync().ConfigureAwait(false); // gives the last piece back
         _body?.Release();
     }
@@ -236,14 +258,14 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private protected override CancellationToken Leaving => watch.ClientLeft;
 
-    public override Version Version => _isOld ? HttpVersion.Version10 : HttpVersion.Version11;
+    public override Version Version => _turn.IsOld ? HttpVersion.Version10 : HttpVersion.Version11;
 
-    private bool BodyIsLeft => _isChunked ? !_chunks.IsOver : _bodyLeft > 0;
+    private bool BodyIsLeft => _turn.IsChunked ? !_turn.Chunks.IsOver : _turn.BodyLeft > 0;
 
     private void ReturnHead()
     {
         if (IsWatched)
-            watch.Observer.End(this, _failure);
+            watch.Observer.End(this, _turn.Failure);
         Head?.Return();
         Head = null!;
         if (!_isCounted) // otherwise its response is still here: once that has left
@@ -252,11 +274,11 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private void TakeHeld()
     {
-        if (_held == 0)
+        if (_turn.Held == 0)
             return;
-        _buffer = _buffer.Slice(_held);
-        _bodyLeft -= _held;
-        _held = 0;
+        _buffer = _buffer.Slice(_turn.Held);
+        _turn.BodyLeft -= _turn.Held;
+        _turn.Held = 0;
     }
 
     // ---- The head of a request ------------------------------------------------------------------------------
@@ -367,15 +389,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private void Parse(ReadOnlySpan<byte> text)
     {
-        ResetRequest();
-        _stage = Stage.Nothing;
-        if (_fields is { Length: > 0 } late)
-            late.Release(); // that a second response would have had, had there been one: they are of no other request
-        _given = 0;
-        _length = -1;
-        _bodyLeft = _held = 0;
-        _isChunked = _isCoded = _awaitsContinue = _isOld = _hasWaitedForBody = false;
-        _keepsAlive = true;
+        BeginRequest();
 
         int line = text.IndexOf((byte)'\r');
         ReadOnlySpan<byte> request = text[..line];
@@ -411,23 +425,23 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             at += end + 2;
         }
 
-        if (hosts != 1 && !(_isOld && hosts == 0))
+        if (hosts != 1 && !(_turn.IsOld && hosts == 0))
             RequestException.Throw(400, "A request names one host.");
-        if (_isChunked)
+        if (_turn.IsChunked)
         {
-            if (_length >= 0 || _isOld)
+            if (_turn.Length >= 0 || _turn.IsOld)
                 RequestException.Throw(400, "The length of the body is told twice.");
-            if (_isCoded)
+            if (_turn.IsCoded)
                 RequestException.Throw(501, "The body has a coding that is not known.");
-            _chunks = default;
+            _turn.Chunks = default;
         }
-        else if (_isCoded)
+        else if (_turn.IsCoded)
         {
             RequestException.Throw(400, "Nobody can tell where the body ends.");
         }
-        else if (_length > 0)
+        else if (_turn.Length > 0)
         {
-            _bodyLeft = _length;
+            _turn.BodyLeft = _turn.Length;
         }
     }
 
@@ -457,8 +471,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         if (version.SequenceEqual("HTTP/1.0"u8))
         {
-            _isOld = true;
-            _keepsAlive = false;
+            _turn.IsOld = true;
+            _turn.KeepsAlive = false;
             return;
         }
 
@@ -535,23 +549,23 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             case 6 when Ascii.EqualsIgnoreCase(name, "expect"u8):
                 if (!Ascii.EqualsIgnoreCase(value, "100-continue"u8))
                     RequestException.Throw(417, "This expectation is not met.");
-                _awaitsContinue = !_isOld;
+                _turn.AwaitsContinue = !_turn.IsOld;
                 break;
             case 10 when Ascii.EqualsIgnoreCase(name, "connection"u8):
                 if (Grammar.Has(value, "close"u8))
-                    _keepsAlive = false;
-                else if (_isOld && Grammar.Has(value, "keep-alive"u8))
-                    _keepsAlive = true;
+                    _turn.KeepsAlive = false;
+                else if (_turn.IsOld && Grammar.Has(value, "keep-alive"u8))
+                    _turn.KeepsAlive = true;
                 break;
             case 14 when Ascii.EqualsIgnoreCase(name, "content-length"u8):
-                if (_length >= 0 || !Grammar.TryParseLength(value, out _length))
+                if (_turn.Length >= 0 || !Grammar.TryParseLength(value, out _turn.Length))
                     RequestException.Throw(400, "The length of the body is not valid.");
                 break;
             case 17 when Ascii.EqualsIgnoreCase(name, "transfer-encoding"u8):
-                if (_isChunked)
+                if (_turn.IsChunked)
                     RequestException.Throw(400, "Something was done to the chunks.");
                 if (Ascii.EqualsIgnoreCase(value, "chunked"u8))
-                    _isChunked = true;
+                    _turn.IsChunked = true;
                 else
                     TakeCodings(value);
                 break;
@@ -564,38 +578,38 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         int last = value.LastIndexOf((byte)',');
         ReadOnlySpan<byte> before = last < 0 ? default : Grammar.Trim(value[..last]);
-        _isCoded = true;
-        _isChunked = !before.IsEmpty && !Grammar.Has(before, "chunked"u8) && Ascii.EqualsIgnoreCase(Grammar.Trim(value[(last + 1)..]), "chunked"u8);
+        _turn.IsCoded = true;
+        _turn.IsChunked = !before.IsEmpty && !Grammar.Has(before, "chunked"u8) && Ascii.EqualsIgnoreCase(Grammar.Trim(value[(last + 1)..]), "chunked"u8);
     }
 
     // ---- The body of a request ------------------------------------------------------------------------------
 
     internal override ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most)
     {
-        if (_isChunked)
+        if (_turn.IsChunked)
             return ReadWholeChunked(most);
-        if (_bodyLeft > most)
+        if (_turn.BodyLeft > most)
             RequestException.ThrowTooLarge(most);
-        if (_buffer.Length < _bodyLeft)
+        if (_buffer.Length < _turn.BodyLeft)
             return ReadWholeSlowly();
-        _held = _bodyLeft;
-        return new ValueTask<ReadOnlySequence<byte>>(_buffer.Slice(0, _held));
+        _turn.Held = _turn.BodyLeft;
+        return new ValueTask<ReadOnlySequence<byte>>(_buffer.Slice(0, _turn.Held));
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<ReadOnlySequence<byte>> ReadWholeSlowly()
     {
-        while (_buffer.Length < _bodyLeft)
+        while (_buffer.Length < _turn.BodyLeft)
             await ReadMore().ConfigureAwait(false);
-        _held = _bodyLeft;
-        return _buffer.Slice(0, _held);
+        _turn.Held = _turn.BodyLeft;
+        return _buffer.Slice(0, _turn.Held);
     }
 
     private ValueTask<ReadOnlySequence<byte>> ReadWholeChunked(int most)
     {
         _body ??= new PooledBuffer();
         Unchunk(most + 1L - _body.Length);
-        if (!_chunks.IsOver)
+        if (!_turn.Chunks.IsOver)
             return ReadWholeChunkedSlowly(most);
         if (_body.Length > most)
             RequestException.ThrowTooLarge(most);
@@ -609,7 +623,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         {
             if (_body!.Length > most)
                 RequestException.ThrowTooLarge(most);
-            if (_chunks.IsOver)
+            if (_turn.Chunks.IsOver)
                 return new ReadOnlySequence<byte>(_body.WrittenMemory);
             await ReadMore().ConfigureAwait(false);
             Unchunk(most + 1L - _body.Length);
@@ -618,18 +632,18 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private void Unchunk(long room)
     {
-        while (!_buffer.IsEmpty && !_chunks.IsOver)
+        while (!_buffer.IsEmpty && !_turn.Chunks.IsOver)
         {
             ReadOnlySpan<byte> piece = _buffer.FirstSpan;
             int before = _body!.Length;
-            int used = _chunks.Read(piece, _body, room);
+            int used = _turn.Chunks.Read(piece, _body, room);
             room -= _body.Length - before;
             _buffer = _buffer.Slice(used);
             if (used < piece.Length)
                 break; // no more room, or over
         }
 
-        if (_chunks.IsOver && _chunks.Trailers is { Length: > 0 } trailers)
+        if (_turn.Chunks.IsOver && _turn.Chunks.Trailers is { Length: > 0 } trailers)
             TakeTrailers(trailers);
     }
 
@@ -656,25 +670,25 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     internal override ValueTask<ReadOnlySequence<byte>> ReadAsync()
     {
         const int Piece = 64 * 1024;
-        if (_isChunked)
+        if (_turn.IsChunked)
         {
             _body ??= new PooledBuffer();
             _body.Clear();
             Unchunk(Piece);
-            if (_body.Length > 0 && (_given += _body.Length) > MostOfBody)
+            if (_body.Length > 0 && (_turn.Given += _body.Length) > MostOfBody)
                 RequestException.ThrowTooLarge(MostOfBody);
-            return _body.Length > 0 || _chunks.IsOver ? new ValueTask<ReadOnlySequence<byte>>(new ReadOnlySequence<byte>(_body.WrittenMemory)) : ReadSlowly();
+            return _body.Length > 0 || _turn.Chunks.IsOver ? new ValueTask<ReadOnlySequence<byte>>(new ReadOnlySequence<byte>(_body.WrittenMemory)) : ReadSlowly();
         }
 
         TakeHeld();
-        if (_bodyLeft == 0)
+        if (_turn.BodyLeft == 0)
             return default;
-        if (_length > MostOfBody)
+        if (_turn.Length > MostOfBody)
             RequestException.ThrowTooLarge(MostOfBody);
         if (_buffer.IsEmpty)
             return ReadSlowly();
-        _held = Math.Min(_buffer.Length, _bodyLeft);
-        return new ValueTask<ReadOnlySequence<byte>>(_buffer.Slice(0, _held));
+        _turn.Held = Math.Min(_buffer.Length, _turn.BodyLeft);
+        return new ValueTask<ReadOnlySequence<byte>>(_buffer.Slice(0, _turn.Held));
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -687,9 +701,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask ReadMore()
     {
-        if (_awaitsContinue && _stage == Stage.Nothing)
+        if (_turn.AwaitsContinue && _turn.Stage == Stage.Nothing)
         {
-            _awaitsContinue = false;
+            _turn.AwaitsContinue = false;
             Write("HTTP/1.1 100 Continue\r\n\r\n"u8);
         }
 
@@ -710,9 +724,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             }
             else
             {
-                if (!_hasWaitedForBody)
+                if (!_turn.HasWaitedForBody)
                     watch.BodyBegins();
-                _hasWaitedForBody = true;
+                _turn.HasWaitedForBody = true;
                 watch.Waits(ConnectionWatch.For.Body);
                 read = await reading.ConfigureAwait(false);
                 watch.Waits(ConnectionWatch.For.Nothing); // from here on, the handler takes the time it likes
@@ -727,7 +741,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         watch.Received(_buffer.Length - had);
         if (read.IsCompleted && _buffer.Length <= had) // one that is cancelled, by a stop that came just before this request, reads again
         {
-            _keepsAlive = false;
+            _turn.KeepsAlive = false;
             throw new ClientGoneException("The body ended before its end.");
         }
     }
@@ -738,7 +752,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     internal override void WriteTrailer(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
-        if (_stage == Stage.StartedInChunks)
+        if (_turn.Stage == Stage.StartedInChunks)
             WriteField(_trailers ??= new PooledBuffer(), name, value);
     }
 
@@ -757,12 +771,12 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
-        Check(contentType, !body.IsEmpty, _stage != Stage.Nothing);
+        Check(contentType, !body.IsEmpty, _turn.Stage != Stage.Nothing);
         if (Verb != Verb.Head && !MayCopy(body.Length))
         {
             _fields?.Release();
             Status = 503; // there is no memory left for it to wait in
-            _keepsAlive = false; // nor for others that this client would ask for: another takes its place
+            _turn.KeepsAlive = false; // nor for others that this client would ask for: another takes its place
             contentType = body = default;
         }
 
@@ -779,7 +793,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         output.Advance(at);
         if (!inOne && Verb != Verb.Head)
             WriteLarge(body);
-        _stage = Stage.Whole;
+        _turn.Stage = Stage.Whole;
         _unflushed = true;
     }
 
@@ -831,21 +845,21 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 at = Put(span, at, "\r\n"u8);
             }
         }
-        else if (_isOld)
+        else if (_turn.IsOld)
         {
-            _keepsAlive = false;
+            _turn.KeepsAlive = false;
         }
         else
         {
             at = Put(span, at, "Transfer-Encoding: chunked\r\n"u8);
         }
 
-        if (!_keepsAlive || watch.IsStopping)
+        if (!_turn.KeepsAlive || watch.IsStopping)
         {
-            _keepsAlive = false;
+            _turn.KeepsAlive = false;
             at = Put(span, at, "Connection: close\r\n"u8);
         }
-        else if (_isOld)
+        else if (_turn.IsOld)
         {
             at = Put(span, at, "Connection: keep-alive\r\n"u8);
         }
@@ -889,20 +903,20 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     internal override void Start(ReadOnlySpan<byte> contentType, long length)
     {
-        Check(contentType, hasBody: false, _stage != Stage.Nothing);
+        Check(contentType, hasBody: false, _turn.Stage != Stage.Nothing);
         if (HasNoBody)
             length = 0;
         Announce(watch);
         Span<byte> span = output.GetSpan(MostHead + contentType.Length + (_fields?.Length ?? 0));
         output.Advance(WriteHead(span, contentType, length));
-        _toWrite = length;
-        _stage = length < 0 && !_isOld ? Stage.StartedInChunks : Stage.Started;
+        _turn.ToWrite = length;
+        _turn.Stage = length < 0 && !_turn.IsOld ? Stage.StartedInChunks : Stage.Started;
         _unflushed = true;
     }
 
     internal override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
     {
-        CheckPiece(_stage is Stage.Started or Stage.StartedInChunks);
+        CheckPiece(_turn.Stage is Stage.Started or Stage.StartedInChunks);
         if (piece.IsEmpty || Verb == Verb.Head)
             return default;
         if (!MayCopy(piece.Length))
@@ -911,14 +925,14 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             throw new ClientGoneException(CutReasons.NoMemory);
         }
 
-        if (_stage == Stage.StartedInChunks)
+        if (_turn.Stage == Stage.StartedInChunks)
         {
             Span<byte> size = output.GetSpan(20);
             Utf8Formatter.TryFormat(piece.Length, size, out int digits, 'X');
             "\r\n"u8.CopyTo(size[digits..]);
             output.Advance(digits + 2);
         }
-        else if (_toWrite >= 0 && (_toWrite -= piece.Length) < 0)
+        else if (_turn.ToWrite >= 0 && (_turn.ToWrite -= piece.Length) < 0)
         {
             throw new InvalidOperationException("The response is longer than was told.");
         }
@@ -931,7 +945,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 output.Write(one.Span);
         }
 
-        if (_stage == Stage.StartedInChunks)
+        if (_turn.Stage == Stage.StartedInChunks)
             output.Write("\r\n"u8);
         _unflushed = true;
         return output.UnflushedBytes < 32 * 1024 ? default : FlushOrThrow();
@@ -946,7 +960,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         // Nothing of it is in our memory, or 64 KB at the most, once a disk has brought them: that is not counted. But a client that takes nothing is given a minute, for each piece
         const int Longest = 128 * 1024;
-        Debug.Assert(_stage == Stage.Started && count <= _toWrite && Verb != Verb.Head);
+        Debug.Assert(_turn.Stage == Stage.Started && count <= _turn.ToWrite && Verb != Verb.Head);
         int length;
         try
         {
@@ -957,7 +971,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             return 0;
         }
 
-        _toWrite -= length;
+        _turn.ToWrite -= length;
         _unflushed = true;
         await FlushOrThrow().ConfigureAwait(false);
         return length;
@@ -1016,12 +1030,17 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask Refuse(RequestException refused)
     {
-        _keepsAlive = false;
+        _turn.KeepsAlive = false;
         watch.ClientStillSends = true;
-        if (_stage == Stage.Upgraded || (_stage != Stage.Nothing && Head is not null))
+        if (_turn.Stage == Stage.Upgraded || (_turn.Stage != Stage.Nothing && Head is not null))
             return; // this request has its response, or the beginning of it: another would be taken for that of the next
-        _stage = Stage.Nothing; // that was of the request before
-        Head ??= Head.Rent();
+        if (Head is null) // what came is no request, and has nothing of the one before
+        {
+            Head = Head.Rent();
+            BeginRequest();
+            _turn.KeepsAlive = false;
+        }
+
         _fields?.Release();
         if (Verb == Verb.Head && refused.Detail is null)
             Verb = Verb.Get;
@@ -1034,7 +1053,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     public override WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null)
     {
         context ??= WebSocketAcceptContext.Default;
-        if (Verb != Verb.Get || _isOld || _isChunked || _length > 0 || _stage != Stage.Nothing
+        if (Verb != Verb.Get || _turn.IsOld || _turn.IsChunked || _turn.Length > 0 || _turn.Stage != Stage.Nothing
             || !TryGetHeader("upgrade"u8, out ReadOnlySpan<byte> upgrade) || !Grammar.Has(upgrade, "websocket"u8)
             || !TryGetHeader("connection"u8, out ReadOnlySpan<byte> connection) || !Grammar.Has(connection, "upgrade"u8)
             || !TryGetHeader("sec-websocket-key"u8, out ReadOnlySpan<byte> key) || !WebSocketLink.IsKey(key))
@@ -1062,9 +1081,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
 
         output.Advance(Put(span, at, "\r\n\r\n"u8));
-        _stage = Stage.Upgraded;
+        _turn.Stage = Stage.Upgraded;
         Status = 101;
         ReturnHead(); // a connection of WebSockets lasts: it holds nothing of the request that began it
-        return _link = new WebSocketLink(input, output, _buffer, watch, stream: null, window, context);
+        return _turn.Link = new WebSocketLink(input, output, _buffer, watch, stream: null, window, context);
     }
 }

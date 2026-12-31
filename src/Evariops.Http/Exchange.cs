@@ -22,7 +22,39 @@ namespace Evariops.Http;
 public abstract class Exchange
 {
     private protected Head Head = null!;
-    private int _target, _targetLength, _path, _pathLength, _queryLength; // in the head
+
+    /// <summary>
+    /// What is of one request and of its response. An exchange serves one after the other, and the next may be somebody else's: all of this is made anew as it begins (<see cref="BeginTurn"/>), so that nothing has to be
+    /// remembered to be cleared. A field that is of a request goes here, or in the like of it of each version, and nowhere else: <c>IsolationTests</c> looks at all of them.
+    /// </summary>
+    private struct Turn
+    {
+        public int Target, TargetLength, Path, PathLength, QueryLength, Authority, AuthorityLength, RestAt; // in the head
+        public bool HasWrongPath;
+        public Verb Verb;
+        public string? UnknownVerb;
+        public Route? Route;
+        public RouteValues Values;
+        public long MostBody;
+        public int Status;
+        public bool? MayBeCompressed;
+
+        // For who watches over the server (Observer)
+        public bool IsWatched, IsActive, IsWatchedAsHttps;
+        public long BeganAt;
+        public System.Diagnostics.Activity? Activity;
+        public Hosting.RequestLog? Log;
+    }
+
+    private Turn _turn;
+
+    /// <summary>Another request begins: there is nothing left of the one before. All of it is cleared where it is, which takes no longer than to clear some of it.</summary>
+    private protected void BeginTurn()
+    {
+        _turn = default;
+        _turn.MostBody = OfServer;
+        _turn.Status = 200;
+    }
 
     private protected Exchange()
     {
@@ -36,11 +68,12 @@ public abstract class Exchange
     /// <summary>What it gets: the status, the fields, and a body that is written piece by piece.</summary>
     public HttpResponse Response { get; }
 
-    // For who watches over the server (Observer)
-    internal bool IsWatched, IsActive, IsWatchedAsHttps;
-    internal long BeganAt;
-    internal System.Diagnostics.Activity? Activity;
-    internal Hosting.RequestLog? Log;
+    internal ref bool IsWatched => ref _turn.IsWatched;
+    internal ref bool IsActive => ref _turn.IsActive;
+    internal ref bool IsWatchedAsHttps => ref _turn.IsWatchedAsHttps;
+    internal ref long BeganAt => ref _turn.BeganAt;
+    internal ref System.Diagnostics.Activity? Activity => ref _turn.Activity;
+    internal ref Hosting.RequestLog? Log => ref _turn.Log;
 
     /// <summary>The connection that the request came by.</summary>
     internal abstract Hosting.ConnectionWatch Watch { get; }
@@ -112,63 +145,65 @@ public abstract class Exchange
     // ---- The request, as the server has it ------------------------------------------------------------------
 
     /// <inheritdoc cref="HttpRequest.Verb"/>
-    internal Verb Verb { get; private protected set; }
+    internal Verb Verb
+    {
+        get => _turn.Verb;
+        private protected set => _turn.Verb = value;
+    }
 
     /// <summary>The method of a request whose <see cref="Verb"/> is <see cref="Verb.Other"/>.</summary>
-    internal string? UnknownVerb;
+    internal string? UnknownVerb => _turn.UnknownVerb;
 
     private protected void SetVerb(ReadOnlySpan<byte> method)
     {
         Verb = Verbs.Parse(method);
-        UnknownVerb = Verb == Verb.Other ? Encoding.ASCII.GetString(method) : null;
+        _turn.UnknownVerb = Verb == Verb.Other ? Encoding.ASCII.GetString(method) : null;
     }
 
     /// <inheritdoc cref="HttpRequest.Path"/>
-    internal ReadOnlySpan<byte> Path => Head.Bytes.AsSpan(_path, _pathLength);
+    internal ReadOnlySpan<byte> Path => Head.Bytes.AsSpan(_turn.Path, _turn.PathLength);
 
     /// <inheritdoc cref="HttpRequest.Target"/>
-    internal ReadOnlySpan<byte> Target => Head.Bytes.AsSpan(_target, _targetLength);
+    internal ReadOnlySpan<byte> Target => Head.Bytes.AsSpan(_turn.Target, _turn.TargetLength);
 
     /// <inheritdoc cref="HttpRequest.Query"/>
-    internal ReadOnlySpan<byte> Query => _queryLength == 0 ? default : Head.Bytes.AsSpan(_target + _targetLength - _queryLength, _queryLength);
+    internal ReadOnlySpan<byte> Query => _turn.QueryLength == 0 ? default : Head.Bytes.AsSpan(_turn.Target + _turn.TargetLength - _turn.QueryLength, _turn.QueryLength);
 
     /// <inheritdoc cref="HttpRequest.Authority"/>
-    internal ReadOnlySpan<byte> Authority => _authorityLength > 0 ? Head.Bytes.AsSpan(_authority, _authorityLength) : TryGetHeader("host"u8, out ReadOnlySpan<byte> host) ? host : default;
-
-    private int _authority, _authorityLength;
+    internal ReadOnlySpan<byte> Authority => _turn.AuthorityLength > 0 ? Head.Bytes.AsSpan(_turn.Authority, _turn.AuthorityLength) : TryGetHeader("host"u8, out ReadOnlySpan<byte> host) ? host : default;
 
     private protected void SetAuthority(int at, int length)
     {
-        _authority = at;
-        _authorityLength = length;
+        _turn.Authority = at;
+        _turn.AuthorityLength = length;
     }
 
     /// <inheritdoc cref="HttpRequest.Rest"/>
     internal ReadOnlySpan<byte> Rest => Path[RestAt..];
 
-    internal int RestAt;
+    internal ref int RestAt => ref _turn.RestAt;
 
     /// <summary>What serves the request, once it was found: if it has parameters, or if somebody watches over the server.</summary>
-    internal Route? Route;
+    internal ref Route? Route => ref _turn.Route;
 
-    internal RouteValues Values;
+    internal ref RouteValues Values => ref _turn.Values;
 
     /// <summary>Whether an escape of the path is not whole: it is as it was sent, and is that of nothing.</summary>
-    internal bool HasWrongPath { get; private set; }
+    internal bool HasWrongPath => _turn.HasWrongPath;
 
     /// <summary>Whether the path is not written as it was sent, for it had another form.</summary>
-    internal bool HasOtherPath => _path != _target;
+    internal bool HasOtherPath => _turn.Path != _turn.Target;
 
     private protected void SetTarget(int at, int length)
     {
         ReadOnlySpan<byte> target = Head.Bytes.AsSpan(at, length);
         int question = target.IndexOf((byte)'?');
-        (_target, _targetLength) = (at, length);
-        _path = at;
-        _pathLength = question < 0 ? length : question;
-        _queryLength = question < 0 ? 0 : length - question - 1;
-        HasWrongPath = false;
-        if (UriText.MayNotBeNormal(target[.._pathLength]))
+        (_turn.Target, _turn.TargetLength) = (at, length);
+        _turn.Path = at;
+        _turn.PathLength = question < 0 ? length : question;
+        _turn.QueryLength = question < 0 ? 0 : length - question - 1;
+        _turn.HasWrongPath = false;
+        if (UriText.MayNotBeNormal(target[.._turn.PathLength]))
             NormalizePath();
     }
 
@@ -176,15 +211,15 @@ public abstract class Exchange
     private void NormalizePath()
     {
         Head head = Head;
-        if (_pathLength > Watch.Limits.MaxRequestLineSize)
+        if (_turn.PathLength > Watch.Limits.MaxRequestLineSize)
             return; // it is refused for that
         int at = head.Used;
-        head.Ensure(at + _pathLength);
-        HasWrongPath = !UriText.TryNormalize(Path, head.Bytes.AsSpan(at, _pathLength), out int length);
+        head.Ensure(at + _turn.PathLength);
+        _turn.HasWrongPath = !UriText.TryNormalize(Path, head.Bytes.AsSpan(at, _turn.PathLength), out int length);
         if (HasWrongPath)
             return;
         head.Used = at + length;
-        (_path, _pathLength) = (at, length);
+        (_turn.Path, _turn.PathLength) = (at, length);
     }
 
     /// <summary>All of its fields, for who looks for several.</summary>
@@ -197,21 +232,20 @@ public abstract class Exchange
     internal abstract long? ContentLength { get; }
 
     private const long OfServer = -1;
-    private long _mostBody = OfServer;
 
     /// <inheritdoc cref="HttpRequest.MaxRequestBodySize"/>
     internal long? MaxRequestBodySize
     {
-        get => _mostBody == OfServer ? Watch.Limits.MaxRequestBodySize : _mostBody == long.MaxValue ? null : _mostBody;
+        get => _turn.MostBody == OfServer ? Watch.Limits.MaxRequestBodySize : _turn.MostBody == long.MaxValue ? null : _turn.MostBody;
         set
         {
             ArgumentOutOfRangeException.ThrowIfNegative(value ?? 0, nameof(value));
-            _mostBody = value ?? long.MaxValue;
+            _turn.MostBody = value ?? long.MaxValue;
         }
     }
 
     /// <summary>The same, where no bound is a number too.</summary>
-    internal long MostOfBody => _mostBody == OfServer ? Watch.Limits.MaxRequestBodySize ?? long.MaxValue : _mostBody;
+    internal long MostOfBody => _turn.MostBody == OfServer ? Watch.Limits.MaxRequestBodySize ?? long.MaxValue : _turn.MostBody;
 
     /// <inheritdoc cref="HttpRequest.ReadWholeAsync(int)"/>
     internal abstract ValueTask<ReadOnlySequence<byte>> ReadWholeAsync(int most);
@@ -222,15 +256,13 @@ public abstract class Exchange
     // ---- The response, as the server has it -----------------------------------------------------------------
 
     /// <inheritdoc cref="HttpResponse.Status"/>
-    internal int Status { get; set; } = 200;
-
-    private bool? _mayBeCompressed;
+    internal ref int Status => ref _turn.Status;
 
     /// <inheritdoc cref="HttpResponse.MayBeCompressed"/>
     internal bool MayBeCompressed
     {
-        get => _mayBeCompressed ?? Watch.CompressesResponses;
-        set => _mayBeCompressed = value;
+        get => _turn.MayBeCompressed ?? Watch.CompressesResponses;
+        set => _turn.MayBeCompressed = value;
     }
 
     /// <summary>One more field, of a part of the server that has made sure of it already (<see cref="HttpResponse.AddHeader(ReadOnlySpan{byte}, ReadOnlySpan{byte})"/>).</summary>
@@ -475,15 +507,4 @@ public abstract class Exchange
     /// </summary>
     /// <param name="context">How large its messages may be, when its client is asked whether it is there, and whether messages are compressed. Nothing: as it is by default.</param>
     public virtual WebSocketLink? AcceptWebSocket(WebSocketAcceptContext? context = null) => null;
-
-    private protected void ResetRequest()
-    {
-        Status = 200;
-        RestAt = 0;
-        _mayBeCompressed = null;
-        Route = null;
-        UnknownVerb = null;
-        _mostBody = OfServer;
-        _authorityLength = 0;
-    }
 }

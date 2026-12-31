@@ -13,41 +13,63 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 {
     private const int MostWaiting = 64 * 1024; // of what is written before its writer waits
 
-    public int Id;
-    public long SendWindow;
-    public long ReceiveWindow;
-    public int Credit;             // received and read, not told to the client yet
-    public int Uncredited;         // received, and not read
-    public bool IsAborted, IsQueued, IsKept, IsServed;
-    public int Counted;            // of what it costs, by its connection
+    /// <summary>What is of one request, beside what each version has of them: made anew by <see cref="Begin"/>.</summary>
+    private struct Turn
+    {
+        public int Id;
+        public long SendWindow, ReceiveWindow;
+        public int Credit;             // received and read, not told to the client yet
+        public int Uncredited;         // received, and not read
+        public bool IsAborted, IsQueued, IsKept, IsServed;
+        public int Counted;            // of what it costs, by its connection
+        public int Lingered, Silent;   // seconds
+
+        // The request
+        public long BodyReceived, Before, Given;
+        public bool WantsWhole, HasTold;
+        public int Most;
+        public int Waited, Stuck;      // seconds, for the body and for room
+
+        // The response
+        public bool HasStarted, HasEnded;
+        public long ToWrite;
+        public ReadOnlyMemory<byte> Lent; // written and not sent yet, from memory that stays as it is. Before the rest
+    }
+
+    private Turn _turn;
+
+    // Memory that serves again, and is empty between two requests
+    private PooledBuffer _receiving = new(), _reading = new();
+    private PooledBuffer? _fields, _trailers;
+    private readonly PooledBuffer _rest = new(); // written, and not sent yet
+    private readonly Signal _readable = new(), _writable = new();
+
+    public int Id => _turn.Id;
+    public ref long SendWindow => ref _turn.SendWindow;
+    public ref long ReceiveWindow => ref _turn.ReceiveWindow;
+    public ref int Credit => ref _turn.Credit;
+    public ref int Uncredited => ref _turn.Uncredited;
+    public ref bool IsQueued => ref _turn.IsQueued;
+    public ref bool IsKept => ref _turn.IsKept;
+    public ref bool IsServed => ref _turn.IsServed;
+    public ref int Counted => ref _turn.Counted;
+    public bool IsAborted => _turn.IsAborted;
+
+    /// <summary>The seconds since all of its response left, while its client has not ended its side.</summary>
+    public ref int Lingered => ref _turn.Lingered;
 
     /// <summary>What it takes of memory by itself, its head included.</summary>
     public int Cost => 2 * 1024 + Head.Bytes.Length;
 
-    // The request
-    private long _bodyReceived;
-    private PooledBuffer _receiving = new(), _reading = new();
-    private bool _wantsWhole;
-    private int _most;
-    private int _waited, _stuck; // seconds, for the body and for room
-    private readonly Signal _readable = new(), _writable = new();
+    internal override bool HasStarted => _turn.HasStarted;
 
-    // The response
-    private bool _started, _ended;
-    private long _toWrite;
-    private PooledBuffer? _fields, _trailers;
-    private readonly PooledBuffer _rest = new(); // written, and not sent yet
-    private ReadOnlyMemory<byte> _lent;          // the same, from memory that stays as it is. Before the rest
-
-    internal override bool HasStarted => _started;
-
-    internal override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _bodyReceived == 0 ? 0 : null;
+    internal override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _turn.BodyReceived == 0 ? 0 : null;
 
     /// <summary>Whether all that the response is made of has left: the stream is over.</summary>
-    public bool IsSent => _ended && Waiting == 0;
+    public bool IsSent => _turn.HasEnded && Waiting == 0;
 
     /// <summary>Whether more of its body came than is read for nothing.</summary>
-    public bool IsBodyLarge => _bodyReceived > 256 * 1024;
+    public bool IsBodyLarge => _turn.BodyReceived > 256 * 1024;
 
     internal override ConnectionWatch Watch => connection.Watch;
 
@@ -62,10 +84,10 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     /// </summary>
     public bool IsLate()
     {
-        if (_readable.IsAwaited && (IsSocket ? IsInsideMessage : _wantsWhole || Length >= 0) && (Patience.IsBodyLate(++_waited, _bodyReceived - _before) || Patience.IsStuck(++_silent)))
+        if (_readable.IsAwaited && (IsSocket ? IsInsideMessage : _turn.WantsWhole || Length >= 0) && (Patience.IsBodyLate(++_turn.Waited, _turn.BodyReceived - _turn.Before) || Patience.IsStuck(++_turn.Silent)))
             return true;
-        _stuck = Waiting > 0 && SendWindow <= 0 ? _stuck + 1 : 0;
-        return HeldBytes.IsShort && Patience.IsStuck(_stuck);
+        _turn.Stuck = Waiting > 0 && SendWindow <= 0 ? _turn.Stuck + 1 : 0;
+        return HeldBytes.IsShort && Patience.IsStuck(_turn.Stuck);
     }
 
     /// <summary>
@@ -76,47 +98,33 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     {
         if (!IsSocket || !_readable.IsAwaited || IsInsideMessage || Waiting > 0)
             return false;
-        if (IsToBeAsked(++_silent) && connection.TryHold(WebSocketLink.PingFrame.Length))
+        if (IsToBeAsked(++_turn.Silent) && connection.TryHold(WebSocketLink.PingFrame.Length))
         {
             _rest.Write(WebSocketLink.PingFrame);
             connection.Queue(this);
         }
 
-        return IsGone(_silent);
+        return IsGone(_turn.Silent);
     }
-
-    private int _silent; // seconds without a byte of its client, while it is waited for
 
     /// <summary>The message counts from here on, and not what came before it.</summary>
     public override void WaitsForRestOfMessage(bool isWaited)
     {
         base.WaitsForRestOfMessage(isWaited);
-        _waited = 0;
-        _before = _bodyReceived;
+        _turn.Waited = 0;
+        _turn.Before = _turn.BodyReceived;
     }
 
-    private long _before;
-    private long _given; // of the body, piece by piece
-
-    /// <summary>The seconds since all of its response left, while its client has not ended its side.</summary>
-    public int Lingered;
-
-    public long Waiting => _lent.Length + _rest.Length;
+    public long Waiting => _turn.Lent.Length + _rest.Length;
 
     public void Begin(int id, long sendWindow, int receiveWindow, bool isEnded)
     {
-        Id = id;
-        SendWindow = sendWindow;
-        ReceiveWindow = receiveWindow;
-        Credit = Uncredited = 0;
-        IsAborted = IsQueued = IsKept = IsServed = false;
         ForgetClient();
         BeginHead(isEnded);
-        _wantsWhole = _hasTold = false;
-        Lingered = _waited = _stuck = _silent = 0;
-        _bodyReceived = _before = _given = 0;
-        _started = _ended = false;
-        _toWrite = -1;
+        _turn = default;
+        _turn.Id = id;
+        (_turn.SendWindow, _turn.ReceiveWindow) = (sendWindow, receiveWindow);
+        _turn.ToWrite = -1;
     }
 
     public void Release()
@@ -128,7 +136,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         GiveUpRest();
         _fields?.Release();
         _trailers?.Release();
-        _lent = default;
+        _turn.Lent = default;
     }
 
     // ---- The body of the request ----------------------------------------------------------------------------
@@ -136,9 +144,9 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     /// <summary>Bytes of the body, or its end. False: they are not those that were told. Whoever waits goes on, and the stream may be over after this.</summary>
     public bool Receive(ReadOnlySpan<byte> data, bool isLast)
     {
-        _bodyReceived += data.Length;
-        _silent = 0;
-        if (Length >= 0 && (_bodyReceived > Length || (isLast && _bodyReceived != Length)))
+        _turn.BodyReceived += data.Length;
+        _turn.Silent = 0;
+        if (Length >= 0 && (_turn.BodyReceived > Length || (isLast && _turn.BodyReceived != Length)))
             return false;
         if (IsServed)
         {
@@ -150,12 +158,12 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         if (!data.IsEmpty)
         {
             _receiving.Write(data);
-            if (_wantsWhole)
+            if (_turn.WantsWhole)
                 connection.Read(this, data.Length); // the client is not to wait for the end before it sends it
         }
 
         RemoteEnded |= isLast;
-        if (isLast || !_wantsWhole || _receiving.Length > _most)
+        if (isLast || !_turn.WantsWhole || _receiving.Length > _turn.Most)
             _readable.Set();
         return true;
     }
@@ -177,8 +185,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         bool taken = connection.Enter();
         try
         {
-            _wantsWhole = true;
-            _most = most;
+            _turn.WantsWhole = true;
+            _turn.Most = most;
             connection.Read(this, Uncredited);
             if (!RemoteEnded && _receiving.Length <= most)
                 waiting = WaitForBody();
@@ -210,7 +218,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
                 if (_reading.Length > 0)
                 {
                     connection.Read(this, _reading.Length);
-                    if (!IsSocket && Math.Max(Length, _given += _reading.Length) > MostOfBody)
+                    if (!IsSocket && Math.Max(Length, _turn.Given += _reading.Length) > MostOfBody)
                         RequestException.ThrowTooLarge(MostOfBody);
                     return new ReadOnlySequence<byte>(_reading.WrittenMemory);
                 }
@@ -236,15 +244,13 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     private protected override Exception TooMuch() => new Http2Exception(Http2Error.EnhanceYourCalm, "The headers are too large.");
 
-    private bool _hasTold;
-
     /// <summary>The body is waited for: a client that asked whether to send it is told to (RFC 9110, 10.1.1).</summary>
     private ValueTask WaitForBody()
     {
         ValueTask waiting = Wait(_readable);
-        if (!_hasTold && !_started && AsksWhetherToSend)
+        if (!_turn.HasTold && !_turn.HasStarted && AsksWhetherToSend)
             connection.WriteContinue(Id);
-        _hasTold = true;
+        _turn.HasTold = true;
         return waiting;
     }
 
@@ -255,9 +261,9 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     /// <summary>The stream is over before its response: whoever waits for it learns it.</summary>
     public void Abort()
     {
-        IsAborted = true;
+        _turn.IsAborted = true;
         TellLeft();
-        _lent = default;
+        _turn.Lent = default;
         GiveUpRest();
         _readable.Set(Aborted());
         _writable.Set(Aborted());
@@ -291,8 +297,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         Log?.Sends(contentType, length);
         connection.WriteHeaders(Id, StatusToTell, contentType, length, _fields is null ? default : _fields.Written, isLast);
         _fields?.Release();
-        _started = true;
-        _ended = isLast;
+        _turn.HasStarted = true;
+        _turn.HasEnded = isLast;
     }
 
     public override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
@@ -302,7 +308,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         {
             if (IsAborted)
                 return;
-            Check(contentType, !body.IsEmpty, _started);
+            Check(contentType, !body.IsEmpty, _turn.HasStarted);
             bool hasBody = !body.IsEmpty && Verb != Verb.Head, waits = hasBody && !connection.MayWriteWhole(this, body.Length);
             if (waits && !connection.TryHold(body.Length))
             {
@@ -315,7 +321,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
             WriteHead(contentType, body.Length, !hasBody);
             if (!hasBody)
                 return;
-            _ended = true;
+            _turn.HasEnded = true;
             if (!waits)
             {
                 connection.WriteData(this, body, isLast: true);
@@ -338,19 +344,19 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         {
             if (IsAborted)
                 return;
-            Check(contentType, !body.IsEmpty, _started);
+            Check(contentType, !body.IsEmpty, _turn.HasStarted);
             bool hasBody = !body.IsEmpty && Verb != Verb.Head;
             WriteHead(contentType, body.Length, !hasBody);
             if (!hasBody)
                 return;
-            _ended = true;
+            _turn.HasEnded = true;
             if (connection.MayWriteWhole(this, body.Length))
             {
                 connection.WriteData(this, body.Span, isLast: true);
                 return;
             }
 
-            _lent = body;
+            _turn.Lent = body;
             connection.Queue(this);
         }
         finally
@@ -361,7 +367,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     internal override void Start(ReadOnlySpan<byte> contentType, long length)
     {
-        Check(contentType, hasBody: false, _started);
+        Check(contentType, hasBody: false, _turn.HasStarted);
         if (HasNoBody)
             length = 0;
         bool taken = connection.Enter();
@@ -369,8 +375,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         {
             if (!IsAborted)
                 WriteHead(contentType, length, isLast: false);
-            _started = true;
-            _toWrite = length;
+            _turn.HasStarted = true;
+            _turn.ToWrite = length;
         }
         finally
         {
@@ -380,7 +386,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     internal override ValueTask WriteAsync(ReadOnlySequence<byte> piece)
     {
-        CheckPiece(_started && !_ended);
+        CheckPiece(_turn.HasStarted && !_turn.HasEnded);
         if (piece.IsEmpty || Verb == Verb.Head)
             return default;
         bool taken = connection.Enter();
@@ -388,7 +394,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         {
             if (IsAborted)
                 throw Aborted();
-            if (_toWrite >= 0 && (_toWrite -= piece.Length) < 0)
+            if (_turn.ToWrite >= 0 && (_turn.ToWrite -= piece.Length) < 0)
                 throw new InvalidOperationException("The response is longer than was told.");
             if (!connection.TryHold(piece.Length))
             {
@@ -411,19 +417,19 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     {
         if (IsAborted)
             return;
-        if (!_started)
+        if (!_turn.HasStarted)
         {
             if (error is not null)
                 _fields?.Release();
             RespondTo(error);
         }
-        else if (error is not null || (_toWrite > 0 && Verb != Verb.Head))
+        else if (error is not null || (_turn.ToWrite > 0 && Verb != Verb.Head))
         {
             connection.Reset(this, Http2Error.InternalError); // it is not whole, and the client has to see that
         }
-        else if (!_ended)
+        else if (!_turn.HasEnded)
         {
-            _ended = true;
+            _turn.HasEnded = true;
             if (Waiting == 0)
                 connection.WriteEnd(this, default);
         }
@@ -439,22 +445,22 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     /// <summary>What is to leave next, <paramref name="most"/> bytes of it at most.</summary>
     public ReadOnlySpan<byte> Next(int most, out bool isLast)
     {
-        ReadOnlySpan<byte> next = _lent.IsEmpty ? _rest.Written : _lent.Span;
+        ReadOnlySpan<byte> next = _turn.Lent.IsEmpty ? _rest.Written : _turn.Lent.Span;
         next = next[..Math.Min(most, next.Length)];
-        isLast = _ended && next.Length == Waiting;
+        isLast = _turn.HasEnded && next.Length == Waiting;
         return next;
     }
 
     public void Sent(int count)
     {
-        if (_lent.IsEmpty)
+        if (_turn.Lent.IsEmpty)
         {
             _rest.Consume(count);
             connection.HoldsNoMore(count);
         }
         else
         {
-            _lent = _lent[count..];
+            _turn.Lent = _turn.Lent[count..];
         }
     }
 
