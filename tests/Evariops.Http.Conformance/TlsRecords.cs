@@ -1,4 +1,7 @@
+using System.Buffers;
+using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
+using Evariops.Http.Buffers;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
 using static Evariops.Http.Conformance.TlsWire;
@@ -58,9 +61,9 @@ public abstract class TlsRecords : IDisposable
     }
 
     /// <summary>A server that is so far with the client, which has heard nothing yet of what it is to hear next.</summary>
-    private async Task<TlsEcho> ServeAsync(Stage stage = Stage.Agrees, long mostRecords = RecordKeys.MostRecords)
+    private async Task<TlsEcho> ServeAsync(Stage stage = Stage.Agrees, long mostRecords = RecordKeys.MostRecords, TlsCryptography? cryptography = null)
     {
-        var server = new TlsEcho(_identity.Server, mostRecords: mostRecords);
+        var server = new TlsEcho(_identity.Server, mostRecords: mostRecords, cryptography: cryptography);
         if (stage >= Stage.Finishes)
             await SayAsync(server, _client.SayHello());
         if (stage == Stage.Agrees)
@@ -259,6 +262,58 @@ public abstract class TlsRecords : IDisposable
         for (int i = 0; i < 5; i++)
             await SayAsync(server, [.. Times(32, () => _client.Seal(Text)), .. Say("a")]);
         Assert.Equal("aaaaa", Heard);
+    }
+
+    /// <summary>What is to leave lies in pieces, or in a buffer of the server's own. The client reads one text, in records none of which is too long, and what lay there is as it was.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_lies_in_pieces_is_read_as_one_text(bool byAwsLc)
+    {
+        TlsEcho server = await ServeAsync(cryptography: byAwsLc ? UnderTest.AwsLc : null);
+        PipeWriter output = server.Pipe!.Output;
+        var taker = (ITakesPieces)output;
+        int[] lengths = [0, 1, 9, 9, 9, 63, 64, 65, 300, 4095, 4096, 16_353, 16_361, 16_362, 16_363, 16_384, 40_000];
+        var random = new Random(1);
+        byte[] all = new byte[1 << 20];
+        random.NextBytes(all);
+        for (int i = 0; i < 200; i++)
+        {
+            List<ReadOnlyMemory<byte>> pieces = [];
+            byte[] before = all[..random.GetItems(lengths, 1)[0]];
+            if (i % 3 == 0)
+                output.Write(before);
+            else
+                before = [];
+            int at = before.Length;
+            foreach (int length in random.GetItems(lengths, random.Next(1, 14)))
+            {
+                pieces.Add(all.AsMemory(at, length));
+                at += length;
+            }
+
+            byte[] expected = all[..at];
+            ValueTask<FlushResult> sending;
+            if (i % 4 == 1)
+            {
+                var ours = new PooledBuffer();
+                ours.Write(expected.AsSpan(before.Length));
+                sending = taker.SendAsync(ours);
+                Assert.True(ours.Written.SequenceEqual(expected.AsSpan(before.Length)));
+                ours.Release();
+            }
+            else
+            {
+                sending = taker.SendAsync(pieces.ToArray());
+            }
+
+            Assert.True(all.AsSpan(0, at).SequenceEqual(expected));
+            _client.Heard.Clear();
+            _client.Hear(server.TakeAnswer());
+            await sending;
+            Assert.All(_client.Heard, static h => Assert.True(h.Type == Text && h.Text.Length <= RecordKeys.MostText));
+            Assert.True(expected.AsSpan().SequenceEqual((byte[])[.. _client.Heard.SelectMany(static h => h.Text)]), $"{string.Join(' ', pieces.Select(static p => p.Length))} behind {before.Length}");
+        }
     }
 
     // ---- Keys ---------------------------------------------------------------------------------------------------------

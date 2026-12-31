@@ -44,6 +44,28 @@ public sealed class SameAsDotNetTests
         }
     }
 
+    /// <summary>A text whose end is elsewhere is sealed as if it were in one piece, wherever it is cut.</summary>
+    [Theory]
+    [MemberData(nameof(KeysAndLengths))]
+    public void A_text_in_two_pieces_is_sealed_as_one(int key, int length)
+    {
+        byte[] secret = Random(key), nonce = Random(TlsCipher.Nonce), shown = Random(5), text = Random(length), expected = new byte[length + TlsCipher.Tag], got = new byte[length + TlsCipher.Tag];
+        using TlsCipher ours = _awsLc.NewCipher(secret), theirs = DotNet.NewCipher(secret);
+        Assert.True(ours.TakesTwo);
+        theirs.Seal(nonce, text, expected.AsSpan(0, length), expected.AsSpan(length), shown);
+        foreach (int end in (int[])[0, 1, 2, 10, 15, 16, 17, 31, 65])
+        {
+            if (end > length)
+                break;
+            foreach (TlsCipher cipher in (TlsCipher[])[ours, theirs])
+            {
+                got.AsSpan().Clear();
+                cipher.SealTwo(nonce, text.AsSpan(0, length - end), text.AsSpan(length - end), got, shown);
+                Assert.Equal(expected, got);
+            }
+        }
+    }
+
     /// <summary>Whatever is changed, there is no text; and the next one is opened as if nothing had been.</summary>
     [Fact]
     public void What_was_changed_is_not_opened()

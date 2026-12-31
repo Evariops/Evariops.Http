@@ -64,6 +64,22 @@ internal abstract class TlsCipher : IDisposable
     /// <param name="shown">What all may read, and nobody change.</param>
     public abstract void Seal(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, Span<byte> tag, ReadOnlySpan<byte> shown);
 
+    /// <summary>Whether a text is read from where it is though the end of it is elsewhere. If not, both are copied to where they go first.</summary>
+    public virtual bool TakesTwo => false;
+
+    /// <summary>The same for a text in two pieces. What is made of the first, of the second and the tag lie one behind the other.</summary>
+    /// <param name="nonce">Never the same twice.</param>
+    /// <param name="text">What nobody else is to read.</param>
+    /// <param name="end">The rest of it, a few bytes.</param>
+    /// <param name="into">What they see of it: as many bytes as the two have, and <see cref="Tag"/>.</param>
+    /// <param name="shown">What all may read, and nobody change.</param>
+    public virtual void SealTwo(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, ReadOnlySpan<byte> end, Span<byte> into, ReadOnlySpan<byte> shown)
+    {
+        text.CopyTo(into);
+        end.CopyTo(into[text.Length..]);
+        Seal(nonce, into[..^Tag], into[..^Tag], into[^Tag..], shown);
+    }
+
     /// <summary>False when it was not sealed so, or was changed since: there is no text then.</summary>
     public abstract bool TryOpen(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> sealedText, ReadOnlySpan<byte> tag, Span<byte> text, ReadOnlySpan<byte> shown);
 

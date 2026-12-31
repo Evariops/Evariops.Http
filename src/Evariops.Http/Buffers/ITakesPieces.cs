@@ -15,4 +15,7 @@ internal interface ITakesPieces
     /// Sends what was written, then the pieces, one behind the other. It is a flush. They are left alone until it ends, and it does not end as long as anybody may read them, whatever becomes of the connection.
     /// </summary>
     ValueTask<FlushResult> SendAsync(ReadOnlySpan<ReadOnlyMemory<byte>> pieces);
+
+    /// <summary>The same for what is in a buffer of the server's own.</summary>
+    ValueTask<FlushResult> SendAsync(PooledBuffer bytes);
 }

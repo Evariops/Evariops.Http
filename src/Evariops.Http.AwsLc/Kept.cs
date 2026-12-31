@@ -66,6 +66,17 @@ internal sealed unsafe class AeadCipher : TlsCipher
             Errors.Check(Native.EVP_AEAD_CTX_seal_scatter(_context, i, g, out _, Tag, n, Nonce, t, (nuint)text.Length, null, 0, s, (nuint)shown.Length) == 1);
     }
 
+    public override bool TakesTwo => true;
+
+    public override void SealTwo(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, ReadOnlySpan<byte> end, Span<byte> into, ReadOnlySpan<byte> shown)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(nonce.Length, Nonce);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(into.Length, text.Length + end.Length + Tag);
+        nuint rest = (nuint)(end.Length + Tag); // what is made of the end lies before the tag
+        fixed (byte* n = nonce, t = text, e = end, i = into, s = shown)
+            Errors.Check(Native.EVP_AEAD_CTX_seal_scatter(_context, i, i + text.Length, out nuint written, rest, n, Nonce, t, (nuint)text.Length, e, (nuint)end.Length, s, (nuint)shown.Length) == 1 && written == rest);
+    }
+
     public override bool TryOpen(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> sealedText, ReadOnlySpan<byte> tag, Span<byte> text, ReadOnlySpan<byte> shown)
     {
         ArgumentOutOfRangeException.ThrowIfNotEqual(nonce.Length, Nonce);

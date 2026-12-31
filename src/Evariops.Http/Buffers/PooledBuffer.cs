@@ -20,6 +20,9 @@ internal sealed class PooledBuffer : IBufferWriter<byte>
     public ReadOnlyMemory<byte> WrittenMemory => _bytes.AsMemory(_start, _end - _start);
     public Span<byte> WrittenSpan => _bytes.AsSpan(_start, _end - _start);
 
+    /// <summary>What was written and one byte more, if there is room for it.</summary>
+    public Span<byte> WrittenAndMore => _bytes.AsSpan(_start, Math.Min(_end + 1, _bytes.Length) - _start);
+
     public Span<byte> GetSpan(int size = 0)
     {
         if (_bytes.Length - _end < Math.Max(size, 1))

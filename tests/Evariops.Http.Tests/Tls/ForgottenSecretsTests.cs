@@ -312,7 +312,7 @@ public sealed class ForgottenSecretsTests
             CryptographicOperations.ZeroMemory(secret);
             for (int i = 0; i < 3; i++)
             {
-                keys.Seal(RecordType.Application, record[..10], record[..(10 + RecordKeys.Overhead)]);
+                keys.Seal(RecordType.Application, new byte[10], record[..(10 + RecordKeys.Overhead)]);
                 before = _made.Count;
                 keys.Update();
             }

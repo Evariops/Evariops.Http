@@ -45,6 +45,7 @@ public sealed class MisuseTests
             byte[] text = Bytes(length), sealedText = new byte[length], tag = new byte[TlsCipher.Tag];
             AssertStaysIn(length, into => cipher.Seal(nonce, text, into, tag, shown));
             AssertStaysIn(TlsCipher.Tag, into => cipher.Seal(nonce, text, sealedText, into, shown));
+            AssertStaysIn(length + 10 + TlsCipher.Tag, into => cipher.SealTwo(nonce, text, nonce.AsSpan(0, 10), into, shown));
             AssertStaysIn(length, into => Assert.True(cipher.TryOpen(nonce, sealedText, tag, into, shown)));
             tag[0] ^= 1;
             AssertStaysIn(length, into => Assert.False(cipher.TryOpen(nonce, sealedText, tag, into, shown)));

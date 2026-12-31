@@ -71,9 +71,9 @@ internal sealed class Outbox
             return output.FlushAsync();
         }
 
-        ReadOnlyMemory<byte> frames = _frames.WrittenMemory;
         if (_shown.Count == 0)
-            return taker.SendAsync(new ReadOnlySpan<ReadOnlyMemory<byte>>(in frames));
+            return taker.SendAsync(_frames);
+        ReadOnlyMemory<byte> frames = _frames.WrittenMemory;
         if (_pieces.Length <= 2 * _shown.Count)
             _pieces = new ReadOnlyMemory<byte>[2 * _shown.Count + 1];
         int count = 0, before = 0;

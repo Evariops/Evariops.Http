@@ -440,11 +440,11 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 
     // ---- What the server says ---------------------------------------------------------------------------------
 
-    private void Send(byte type, ReadOnlySpan<byte> text)
+    /// <summary>A record of its own, in one piece, that the kernel takes as it is.</summary>
+    private void Send(byte type, ReadOnlySpan<byte> text, ReadOnlySpan<byte> end = default)
     {
-        // In one piece, that the kernel takes as it is
-        int length = text.Length + RecordKeys.Overhead;
-        _ours!.Seal(type, text, _transport.Output.GetSpan(length)[..length]);
+        int length = text.Length + end.Length + RecordKeys.Overhead;
+        _ours!.Seal(type, text, end, _transport.Output.GetSpan(length)[..length]);
         _transport.Output.Advance(length);
     }
 
@@ -469,36 +469,89 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         }
     }
 
-    /// <summary>The same for a text that lies in pieces: a record takes as many of them as it has room for.</summary>
+    /// <summary>The same for what is in a buffer of ours, that nobody else reads meanwhile.</summary>
+    private void Encrypt(PooledBuffer ours)
+    {
+        Span<byte> text = ours.WrittenAndMore;
+        lock (_hold)
+        {
+            for (int left = ours.Length, length; left > 0 && !_isBroken && !_isOver; left -= length, text = text[length..])
+            {
+                KeepKey();
+                length = Math.Min(left, MostSent);
+                if (length == text.Length)
+                {
+                    Send(RecordType.Application, text); // there is nothing behind it
+                    return;
+                }
+
+                Span<byte> record = _transport.Output.GetSpan(length + RecordKeys.Overhead)[..(length + RecordKeys.Overhead)];
+                _ours!.SealOurs(RecordType.Application, text[..(length + 1)], record);
+                _transport.Output.Advance(record.Length);
+            }
+        }
+    }
+
+    private const int WorthApart = 4 * 1024; // of a text: less is copied to what comes before or behind it
+
+    /// <summary>
+    /// The same for a text that lies in pieces. A large one is made records of from where it is, and the little that is behind it goes with it, as the head of the next frame. The others are put together, and so
+    /// are all of them when the cryptography wants its text in one piece.
+    /// </summary>
     private void Encrypt(ReadOnlySpan<ReadOnlyMemory<byte>> pieces)
     {
+        ReadOnlySpan<byte> piece = default;
+        Span<byte> end = stackalloc byte[RecordKeys.MostEnd];
         long left = 0;
         foreach (ReadOnlyMemory<byte> one in pieces)
             left += one.Length;
-        ReadOnlySpan<byte> piece = default;
         lock (_hold)
         {
-            for (int next = 0; left > 0 && !_isBroken && !_isOver;)
+            for (int next = 0; !_isBroken && !_isOver;)
             {
+                while (piece.IsEmpty)
+                {
+                    if (next == pieces.Length)
+                        return;
+                    piece = pieces[next++].Span;
+                }
+
                 KeepKey();
-                int length = (int)Math.Min(left, MostSent);
-                Span<byte> record = _transport.Output.GetSpan(length + RecordKeys.Overhead)[..(length + RecordKeys.Overhead)];
-                for (Span<byte> room = record.Slice(RecordKeys.Header, length); !room.IsEmpty;)
+                int length = 0;
+                if (_ours!.TakesTwo && piece.Length >= WorthApart)
+                {
+                    ReadOnlySpan<byte> text = piece[..Math.Min(piece.Length, MostSent)];
+                    piece = piece[text.Length..];
+                    for (int room = Math.Min(end.Length, MostSent - text.Length); piece.IsEmpty && next < pieces.Length && pieces[next].Length <= room - length; next++)
+                    {
+                        pieces[next].Span.CopyTo(end[length..]);
+                        length += pieces[next].Length;
+                    }
+
+                    Send(RecordType.Application, text, end[..length]);
+                    left -= text.Length + length;
+                    continue;
+                }
+
+                int most = (int)Math.Min(left, MostSent);
+                Span<byte> record = _transport.Output.GetSpan(most + RecordKeys.Overhead);
+                while (length < most)
                 {
                     if (piece.IsEmpty)
                     {
                         piece = pieces[next++].Span;
-                        continue;
+                        if (_ours.TakesTwo && piece.Length >= WorthApart && piece.Length > most - length)
+                            break;
                     }
 
-                    int count = Math.Min(piece.Length, room.Length);
-                    piece[..count].CopyTo(room);
+                    int count = Math.Min(piece.Length, most - length);
+                    piece[..count].CopyTo(record[(RecordKeys.Header + length)..]);
                     piece = piece[count..];
-                    room = room[count..];
+                    length += count;
                 }
 
-                _ours!.Seal(RecordType.Application, record);
-                _transport.Output.Advance(record.Length);
+                _ours.Seal(RecordType.Application, record[..(length + RecordKeys.Overhead)]);
+                _transport.Output.Advance(length + RecordKeys.Overhead);
                 left -= length;
             }
         }
@@ -615,9 +668,11 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
             {
                 // The head of the response and the beginning of its body in one record
                 int first = Math.Min(Math.Max(MostSent - _text.Length, 0), bytes.Length);
+                if (first < bytes.Length && pipe._ours!.TakesTwo)
+                    first = 0; // it needs no copy, but alone
                 _text.Write(bytes[..first]);
                 bytes = bytes[first..];
-                pipe.Encrypt(_text.Written);
+                pipe.Encrypt(_text);
                 _text.Clear();
             }
 
@@ -631,10 +686,17 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         /// <summary>They are read before this returns: what leaves is made of them.</summary>
         ValueTask<FlushResult> ITakesPieces.SendAsync(ReadOnlySpan<ReadOnlyMemory<byte>> pieces)
         {
-            if (_text.Length > 0)
-                pipe.Encrypt(_text.Written);
+            pipe.Encrypt(_text);
             _text.Release();
             pipe.Encrypt(pieces);
+            return FlushAsync();
+        }
+
+        ValueTask<FlushResult> ITakesPieces.SendAsync(PooledBuffer bytes)
+        {
+            pipe.Encrypt(_text);
+            _text.Release();
+            pipe.Encrypt(bytes);
             return FlushAsync();
         }
 
@@ -642,7 +704,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         {
             if (_text.Length > 0)
             {
-                pipe.Encrypt(_text.Written);
+                pipe.Encrypt(_text);
                 _text.Release();
             }
 

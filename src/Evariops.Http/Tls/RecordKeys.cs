@@ -70,24 +70,52 @@ internal sealed class RecordKeys : IDisposable
         BinaryPrimitives.WriteInt64BigEndian(number, BinaryPrimitives.ReadInt64BigEndian(number) ^ Count);
     }
 
+    /// <summary>Whether a text is made a record of from where it is, though it ends elsewhere.</summary>
+    public bool TakesTwo => _cipher.TakesTwo;
+
+    /// <summary>The most bytes of the second piece of a text.</summary>
+    public const int MostEnd = 64;
+
     /// <summary>Makes a record of <paramref name="text"/>, in as many bytes as it has and <see cref="Overhead"/>.</summary>
-    public void Seal(byte type, ReadOnlySpan<byte> text, Span<byte> record)
+    public void Seal(byte type, ReadOnlySpan<byte> text, Span<byte> record) => Seal(type, text, default, record);
+
+    /// <summary>The same for a text that ends elsewhere, with a few bytes.</summary>
+    public void Seal(byte type, ReadOnlySpan<byte> text, ReadOnlySpan<byte> end, Span<byte> record)
     {
-        text.CopyTo(record[Header..]);
-        Seal(type, record);
+        Span<byte> nonce = stackalloc byte[Nonce], rest = stackalloc byte[MostEnd + 1];
+        end.CopyTo(rest);
+        rest[end.Length] = type;
+        Begin(record, nonce);
+        _cipher.SealTwo(nonce, text, rest[..(end.Length + 1)], record[Header..], record[..Header]);
     }
 
     /// <summary>The same for a text that is there already, behind <see cref="Header"/> bytes, with room behind it for the rest.</summary>
     public void Seal(byte type, Span<byte> record)
     {
-        Span<byte> nonce = stackalloc byte[Nonce], header = record[..Header], inner = record[Header..^Tag];
-        header[0] = RecordType.Application; // whatever it holds
-        BinaryPrimitives.WriteUInt16BigEndian(header[1..], 0x0303);
-        BinaryPrimitives.WriteUInt16BigEndian(header[3..], (ushort)(inner.Length + Tag));
+        Span<byte> nonce = stackalloc byte[Nonce], inner = record[Header..^Tag];
         inner[^1] = type;
+        Begin(record, nonce);
+        _cipher.Seal(nonce, inner, inner, record[^Tag..], record[..Header]);
+    }
+
+    /// <summary>The same for a text in memory of ours, which <paramref name="text"/> has one byte more of: what that says is put back.</summary>
+    public void SealOurs(byte type, Span<byte> text, Span<byte> record)
+    {
+        Span<byte> nonce = stackalloc byte[Nonce];
+        byte behind = text[^1];
+        text[^1] = type;
+        Begin(record, nonce);
+        _cipher.Seal(nonce, text, record[Header..^Tag], record[^Tag..], record[..Header]);
+        text[^1] = behind;
+    }
+
+    private void Begin(Span<byte> record, Span<byte> nonce)
+    {
+        record[0] = RecordType.Application; // whatever it holds
+        BinaryPrimitives.WriteUInt16BigEndian(record[1..], 0x0303);
+        BinaryPrimitives.WriteUInt16BigEndian(record[3..], (ushort)(record.Length - Header));
         WriteNonce(nonce);
-        _cipher.Seal(nonce, inner, inner, record.Slice(Header + inner.Length, Tag), header);
-        Count++;
+        Count++; // before it is made: one that fails has had its number
     }
 
     /// <summary>Opens a whole record into <paramref name="text"/>, which has room for as many bytes. Gives how many it holds, and of what.</summary>

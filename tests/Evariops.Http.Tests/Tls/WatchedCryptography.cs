@@ -27,15 +27,27 @@ internal sealed class WatchedCryptography(TlsCryptography? algorithms = null, Ac
 
     private sealed class Cipher(WatchedCryptography watch, int key, TlsCipher cipher) : TlsCipher
     {
+        public override bool TakesTwo => cipher.TakesTwo;
+
         public override void Seal(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, Span<byte> into, Span<byte> tag, ReadOnlySpan<byte> shown)
+        {
+            Watch(nonce);
+            cipher.Seal(nonce, text, into, tag, shown);
+        }
+
+        public override void SealTwo(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> text, ReadOnlySpan<byte> end, Span<byte> into, ReadOnlySpan<byte> shown)
+        {
+            Watch(nonce);
+            cipher.SealTwo(nonce, text, end, into, shown);
+        }
+
+        private void Watch(ReadOnlySpan<byte> nonce)
         {
             lock (watch._hold)
             {
                 if (key >= 0 && !watch._sealed.Add((key, BitConverter.ToUInt64(nonce), BitConverter.ToUInt32(nonce[sizeof(ulong)..]))))
                     watch._twice.Add($"{key} {Convert.ToHexString(nonce)}");
             }
-
-            cipher.Seal(nonce, text, into, tag, shown);
         }
 
         public override bool TryOpen(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> sealedText, ReadOnlySpan<byte> tag, Span<byte> text, ReadOnlySpan<byte> shown) => cipher.TryOpen(nonce, sealedText, tag, text, shown);

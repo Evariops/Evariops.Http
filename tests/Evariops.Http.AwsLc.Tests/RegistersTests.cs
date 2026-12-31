@@ -63,7 +63,7 @@ public sealed unsafe class RegistersTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_schedule")]
     private static extern ref byte[]? KeysOf(AesBlock block);
 
-    public static TheoryData<string> All => ["HMAC", "HKDF-Extract", "HKDF-Expand", "HKDF-Expand, less than a hash", "HKDF-Expand, SHA-256", "ML-KEM-768", "ML-KEM-1024", "X25519", "a cipher", "a seal", "an opening", "a block", "a block of a text"];
+    public static TheoryData<string> All => ["HMAC", "HKDF-Extract", "HKDF-Expand", "HKDF-Expand, less than a hash", "HKDF-Expand, SHA-256", "ML-KEM-768", "ML-KEM-1024", "X25519", "a cipher", "a seal", "a seal of two", "an opening", "a block", "a block of a text"];
 
     [Theory]
     [MemberData(nameof(All))]
@@ -90,6 +90,7 @@ public sealed unsafe class RegistersTests
             "X25519" => () => awsLc.TryAgreeX25519(point, one, less),
             "a cipher" => () => kept.Add(awsLc.NewCipher(key)),
             "a seal" => () => cipher.Seal(nonce, text, sealedText, tag, default),
+            "a seal of two" => () => cipher.SealTwo(nonce, text, tag.AsSpan(0, 1), new byte[48 + 1 + TlsCipher.Tag], default),
             "an opening" => () => cipher.TryOpen(nonce, sealedText, tag, into, default),
             "a block" => () => kept.Add(awsLc.NewBlock(key)),
             "a block of a text" => () => block.Encrypt(text.AsSpan(0, TlsBlock.Length), one),

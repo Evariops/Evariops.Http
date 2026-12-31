@@ -26,6 +26,12 @@ internal sealed class SlowTaker : PipeWriter, ITakesPieces
         return new ValueTask<FlushResult>(_over.Task);
     }
 
+    public ValueTask<FlushResult> SendAsync(PooledBuffer bytes)
+    {
+        ReadOnlyMemory<byte> all = bytes.WrittenMemory;
+        return SendAsync(new ReadOnlySpan<ReadOnlyMemory<byte>>(in all));
+    }
+
     /// <summary>Reads what it has, and is done with it: the connection goes on in here.</summary>
     public void Take()
     {

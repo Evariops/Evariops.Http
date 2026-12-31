@@ -33,6 +33,8 @@ internal sealed class RingConnection(IRingConnection connection, bool handlersMa
 
     ValueTask<FlushResult> ITakesPieces.SendAsync(ReadOnlySpan<ReadOnlyMemory<byte>> pieces) => connection.WriteLentAsync(pieces);
 
+    ValueTask<FlushResult> ITakesPieces.SendAsync(PooledBuffer bytes) => connection.WriteLentAsync(bytes.WrittenMemory);
+
     public override async Task EndAsync()
     {
         Enter(Phase.Ending);
