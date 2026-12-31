@@ -1,0 +1,77 @@
+using System.Diagnostics;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using Evariops.Http.AwsLc;
+using Evariops.Http.Tls;
+
+namespace Evariops.Http.Tests.Tls;
+
+/// <summary>The library itself: it has all that is called of it, and a server does not start without it, nor with another.</summary>
+public sealed class LibraryTests
+{
+    private const string Told = "EVARIOPS_AWS_LC_IS"; // to the process that has another library
+
+    /// <summary>One that lacks a function is found out when that is called, which for some is once a client errs.</summary>
+    [Fact]
+    public void It_has_every_function_that_is_called()
+    {
+        _ = UnderTest.AwsLc;
+        string[] names = [.. typeof(Native).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Select(static m => m.GetCustomAttribute<DllImportAttribute>()?.EntryPoint).OfType<string>().Distinct()];
+        Assert.InRange(names.Length, 35, 60);
+        nint library = NativeLibrary.Load(Native.Library, typeof(Native).Assembly, null);
+        Assert.All(names, name => Assert.True(NativeLibrary.TryGetExport(library, name, out _), name));
+    }
+
+    /// <summary>In a process of its own, whose directory is this one but for the library: it is looked for once, and is there for good.</summary>
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("no library")]
+    [InlineData("another version")]
+    public async Task A_server_says_what_is_wrong_with_it_and_does_not_start(string what)
+    {
+        _ = UnderTest.AwsLc;
+        string file = OperatingSystem.IsWindows() ? "awslc.dll" : "libawslc.so", directory = Directory.CreateTempSubdirectory("evariops-aws-lc-").FullName, program = typeof(LibraryTests).Assembly.GetName().Name + ".dll";
+        try
+        {
+            foreach (string one in Directory.EnumerateFiles(AppContext.BaseDirectory))
+                File.Copy(one, Path.Combine(directory, Path.GetFileName(one)));
+            byte[] library = await File.ReadAllBytesAsync(Path.Combine(directory, file), TestContext.Current.CancellationToken), version = Encoding.ASCII.GetBytes(AwsLcCryptography.Version!);
+            File.Delete(Path.Combine(directory, file));
+            if (what == "no library")
+                library = "What a proxy says that lets nobody download it"u8.ToArray();
+            for (int at; what == "another version" && (at = library.AsSpan().IndexOf(version)) >= 0;)
+                library[at + version.Length - 1] ^= 1; // the last of its numbers
+            if (what != "missing")
+                await File.WriteAllBytesAsync(Path.Combine(directory, file), library, TestContext.Current.CancellationToken);
+
+            string dotnet = Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+            var start = new ProcessStartInfo(Path.GetFullPath(dotnet), [Path.Combine(directory, program), "-method", $"{typeof(LibraryTests).FullName}.{nameof(It_is_not_the_one_that_is_wanted)}"]) { RedirectStandardOutput = true };
+            start.Environment[Told] = what;
+            start.Environment.Remove("EVARIOPS_CRYPTOGRAPHY");
+            using Process process = Process.Start(start)!;
+            string said = await process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+            await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+            Assert.True(process.ExitCode == 0 && said.Contains("Total: 1, Errors: 0, Failed: 0, Skipped: 0", StringComparison.Ordinal), said);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task It_is_not_the_one_that_is_wanted()
+    {
+        string? what = Environment.GetEnvironmentVariable(Told);
+        Assert.SkipWhen(what is null, "This is for the process that another test starts.");
+        Assert.False(AwsLcCryptography.IsSupported);
+        Assert.Equal(what == "another version", AwsLcCryptography.Version is not null);
+        using var identity = new TestIdentity();
+        await using HttpServer server = new HttpServer(new HttpServerOptions { Cryptography = AwsLcCryptography.Instance }).Listen(new IPEndPoint(IPAddress.Loopback, 0)).Listen(new IPEndPoint(IPAddress.Loopback, 0), identity.Server);
+        string why = Assert.Throws<PlatformNotSupportedException>(server.Start).Message;
+        Assert.Contains(what == "another version" ? $"is {AwsLcCryptography.Version}, and this is for AWS-LC " : "AWS-LC is not there for this system", why, StringComparison.Ordinal);
+        Assert.Empty(server.Addresses); // it does not listen in clear either
+    }
+}

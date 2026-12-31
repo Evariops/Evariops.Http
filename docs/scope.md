@@ -319,7 +319,7 @@ exchange of keys are refused, as any that has none: those of Meta, Alibaba and L
 | `src/Evariops.Http.Quic` | HTTP/3 over UDP: QUIC |
 | `src/Evariops.Http.AwsLc` | the cryptography of AWS-LC, for a server that is told so |
 | `tests/Evariops.Http.Tests` | the engine alone, over connections in memory with a clock that the tests move; and the whole server over the loopback (`Server`), each test on io_uring and on .NET's sockets. HTTP/3 is asked by the QUIC of OpenSSL |
-| `tests/Evariops.Http.AwsLc.Tests` | the binding of AWS-LC: known vectors, beside .NET; what is asked wrongly, and whether it stays in the memory that it is given and gives back what it takes |
+| `tests/Evariops.Http.AwsLc.Tests` | the binding of AWS-LC: known vectors, beside .NET; keys in every form that they come in; secrets and signatures that never come twice; many connections at once, and one that ends while it is used; what is asked wrongly, and whether it stays in the memory that it is given, gives back what it takes and leaves no key there; a library that is missing, is none or is of another version |
 | `tests/Evariops.Http.Conformance` | RFC 9110, 9112, 9113, 7541, 9114, 9204, 6455, 9846, 9000, 9001 and 9002, case by case and section by section, over connections in memory |
 | `tests/Evariops.Http.Resilience` | slow, broken and hostile clients by the thousand, what each can make the server hold, stopping among requests |
 | `samples/WebServer` | the smallest server that shows each part |

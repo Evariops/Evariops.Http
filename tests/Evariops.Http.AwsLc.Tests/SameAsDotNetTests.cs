@@ -23,7 +23,7 @@ public sealed class SameAsDotNetTests
         Assert.Equal(theirs, ours);
     }
 
-    public static TheoryData<int, int> KeysAndLengths => new(from key in (int[])[16, 32] from length in (int[])[0, 1, 15, 16, 17, 255, 1200, 16384] select (key, length));
+    public static TheoryData<int, int> KeysAndLengths => new(from key in (int[])[16, 32] from length in (int[])[0, 1, 15, 16, 17, 255, 1200, 16384, 65_536, 1_000_003] select (key, length));
 
     [Theory]
     [MemberData(nameof(KeysAndLengths))]
@@ -122,6 +122,26 @@ public sealed class SameAsDotNetTests
             all.Current(into[(2 * length)..]);
             Assert.Equal(into.Slice(length, length), into[(2 * length)..]);
         });
+    }
+
+    /// <summary>Of keys and of texts of nothing, and on both sides of a block of either hash: a longer key is hashed first.</summary>
+    [Theory]
+    [InlineData("SHA256", 32)]
+    [InlineData("SHA384", 48)]
+    public void Secrets_are_the_same_of_any_length(string name, int length)
+    {
+        var hash = new HashAlgorithmName(name);
+        foreach (int key in (int[])[0, 1, 47, 48, 63, 64, 65, 127, 128, 129, 1000])
+        {
+            foreach (int text in (int[])[0, 1, 111, 112, 128, 5000])
+            {
+                byte[] secret = Random(key), said = Random(text);
+                AssertSame(length, (c, into) => c.Hmac(hash, secret, said, into));
+                AssertSame(length, (c, into) => c.Extract(hash, said, secret, into));
+                if (key >= length) // .NET takes no shorter one, and nothing here has any
+                    AssertSame(2 * length + 1, (c, into) => c.Expand(hash, secret, said, into));
+            }
+        }
     }
 
     /// <summary>Whatever the length, and however it comes: the blocks of the hash end anywhere among the pieces.</summary>
