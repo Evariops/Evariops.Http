@@ -59,6 +59,18 @@ app.MapGet("/hello", exchange =>
 `exchange.Request` is what the client asks, and `exchange.Response` what it gets: the status, the fields, and a body that is written piece by piece. A body that is there whole goes by the exchange itself: `Text`,
 `Json`, `Problem`, `Respond`. Nothing of a request is read before it is asked for: of a field, the server makes sure that it is one and remembers where it is, and no more.
 
+Names and values are bytes or texts, as you have them: `AddHeader("x-frame-options"u8, "DENY"u8)`, `AddHeader("x-request-id", id)`. The first is written as it is, and goes faster. A body that you make as you go is
+written the same way:
+
+```csharp
+app.MapGet("/count", async exchange =>
+{
+    exchange.Response.Start("text/plain"u8, length: -1); // -1: you do not know yet
+    for (int i = 0; i < 10; i++)
+        await exchange.Response.WriteAsync($"{i}\n");
+});
+```
+
 Any other lambda or method is given what its parameters say, and what it returns is the response:
 
 ```csharp

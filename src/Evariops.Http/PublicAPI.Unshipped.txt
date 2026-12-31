@@ -63,6 +63,8 @@ Evariops.Http.HttpRequest.TryGetTrailer(System.ReadOnlySpan<byte> name, out Syst
 Evariops.Http.HttpRequest.Verb.get -> Evariops.Http.Verb
 Evariops.Http.HttpResponse
 Evariops.Http.HttpResponse.AddHeader(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
+Evariops.Http.HttpResponse.AddHeader(System.ReadOnlySpan<byte> name, string! value) -> void
+Evariops.Http.HttpResponse.AddHeader(string! name, string! value) -> void
 Evariops.Http.HttpResponse.AddTrailer(System.ReadOnlySpan<byte> name, System.ReadOnlySpan<byte> value) -> void
 Evariops.Http.HttpResponse.FlushAsync() -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpResponse.HasStarted.get -> bool
@@ -70,6 +72,8 @@ Evariops.Http.HttpResponse.Start(System.ReadOnlySpan<byte> contentType, long len
 Evariops.Http.HttpResponse.Status.get -> int
 Evariops.Http.HttpResponse.Status.set -> void
 Evariops.Http.HttpResponse.WriteAsync(System.Buffers.ReadOnlySequence<byte> piece) -> System.Threading.Tasks.ValueTask
+Evariops.Http.HttpResponse.WriteAsync(System.ReadOnlySpan<byte> piece) -> System.Threading.Tasks.ValueTask
+Evariops.Http.HttpResponse.WriteAsync(string! text) -> System.Threading.Tasks.ValueTask
 Evariops.Http.HttpServer
 Evariops.Http.HttpServer.Addresses.get -> System.Collections.Generic.IReadOnlyList<System.Net.IPEndPoint!>!
 Evariops.Http.HttpServer.ConnectionCount.get -> int

@@ -223,7 +223,7 @@ public abstract class Exchange
     /// <inheritdoc cref="HttpResponse.Status"/>
     internal int Status { get; set; } = 200;
 
-    /// <summary>One more field, of a part of the server that has made sure of it already (<see cref="HttpResponse.AddHeader"/>).</summary>
+    /// <summary>One more field, of a part of the server that has made sure of it already (<see cref="HttpResponse.AddHeader(ReadOnlySpan{byte}, ReadOnlySpan{byte})"/>).</summary>
     internal void AddKnown(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) => WriteField(name, value);
 
     /// <summary>Before the head of each response: the first of a connection tells where HTTP/3 is, and a client remembers it for a day.</summary>
@@ -280,7 +280,7 @@ public abstract class Exchange
     /// <inheritdoc cref="HttpResponse.Start"/>
     internal abstract void Start(ReadOnlySpan<byte> contentType, long length);
 
-    /// <inheritdoc cref="HttpResponse.WriteAsync"/>
+    /// <summary>A piece of the body, of which nothing is kept once this returns: it is copied by then. Over once the connection has room for the next.</summary>
     internal abstract ValueTask WriteAsync(ReadOnlySequence<byte> piece);
 
     /// <summary>Whether a file goes to the client as it is on the disk, so that nobody has to read it (<see cref="WriteFileAsync"/>): nothing encrypts it, nor cuts it in frames.</summary>

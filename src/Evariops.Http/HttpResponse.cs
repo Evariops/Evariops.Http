@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Text;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http;
@@ -33,11 +35,50 @@ public sealed class HttpResponse
         _exchange.AddKnown(name, value);
     }
 
+    /// <summary>One more field, whose value is a text.</summary>
+    /// <param name="name">Its name, in lower case. Not one of those that frame the response, which are the server's: <c>content-length</c>, <c>transfer-encoding</c>, <c>connection</c>...</param>
+    /// <param name="value">Its value, in ASCII, on one line and without space around it. HTTP has no one way to write anything else: who knows how the client reads it gives the bytes.</param>
+    /// <exception cref="ArgumentException">HTTP has no such field.</exception>
+    [SkipLocalsInit]
+    public void AddHeader(ReadOnlySpan<byte> name, string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        byte[]? rented = null;
+        Span<byte> into = value.Length <= OnStack ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(value.Length);
+        try
+        {
+            if (Ascii.FromUtf16(value, into, out int length) != OperationStatus.Done)
+                throw new ArgumentException("The value of a field is in ASCII.", nameof(value));
+            AddHeader(name, into[..length]);
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    /// <summary>One more field, whose name and value are texts. One that is written in the code goes faster in UTF-8: <c>"x-frame-options"u8</c>.</summary>
+    /// <param name="name">Its name, in any case: it is sent in lower case, as HTTP/2 has it.</param>
+    /// <param name="value">Its value, as for the others.</param>
+    /// <exception cref="ArgumentException">HTTP has no such field, or it is one of the server's.</exception>
+    [SkipLocalsInit]
+    public void AddHeader(string name, string value)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        Span<byte> into = stackalloc byte[OnStack];
+        if (Ascii.ToLower(name, into, out int length) != OperationStatus.Done)
+            throw new ArgumentException("This is no name of a field.", nameof(name)); // too long, or not in ASCII
+        AddHeader(into[..length], value);
+    }
+
+    private const int OnStack = 256;
+
     /// <summary>
     /// A field that goes behind the body of a response that was started, until its handler ends. Over HTTP/1.1, only a response whose length was not told
     /// has room for it: another goes without.
     /// </summary>
-    /// <param name="name">Its name, as for <see cref="AddHeader"/>.</param>
+    /// <param name="name">Its name, as for <see cref="AddHeader(ReadOnlySpan{byte}, ReadOnlySpan{byte})"/>.</param>
     /// <param name="value">Its value, on one line.</param>
     /// <exception cref="ArgumentException">HTTP has no such field.</exception>
     /// <exception cref="InvalidOperationException">The response was not started.</exception>
@@ -60,6 +101,36 @@ public sealed class HttpResponse
 
     /// <summary>A piece of the body. Over once the connection has room for the next.</summary>
     public ValueTask WriteAsync(ReadOnlySequence<byte> piece) => _exchange.WriteAsync(piece);
+
+    /// <summary>A piece of the body, a text. Over once the connection has room for the next.</summary>
+    /// <param name="text">The text, that is sent in UTF-8. One that is there in UTF-8 already goes faster.</param>
+    public ValueTask WriteAsync(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        byte[] rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
+        return WriteRented(rented, Encoding.UTF8.GetBytes(text, rented));
+    }
+
+    /// <summary>A piece of the body, a text in UTF-8 or any bytes: <c>"Hello!"u8</c>. Over once the connection has room for the next.</summary>
+    /// <param name="piece">The bytes, which are copied before this returns. Large ones are better given as a <see cref="ReadOnlySequence{T}"/>: they are copied once less.</param>
+    public ValueTask WriteAsync(ReadOnlySpan<byte> piece)
+    {
+        byte[] rented = ArrayPool<byte>.Shared.Rent(piece.Length);
+        piece.CopyTo(rented);
+        return WriteRented(rented, piece.Length);
+    }
+
+    private ValueTask WriteRented(byte[] rented, int length)
+    {
+        try
+        {
+            return _exchange.WriteAsync(new ReadOnlySequence<byte>(rented, 0, length)); // what is waited for is room: the piece itself is copied already
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
 
     /// <summary>
     /// Has what was written leave now, the head of the response included. Without it, small pieces over HTTP/1.1 leave together, when there are enough of

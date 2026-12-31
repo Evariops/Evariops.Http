@@ -208,7 +208,7 @@ public abstract class ListeningTests
             .MapGet("/pieces", static async exchange =>
             {
                 exchange.Response.Start("text/plain"u8, -1);
-                await exchange.Response.WriteAsync(new("piece"u8.ToArray()));
+                await exchange.Response.WriteAsync("piece"u8);
             });
         server.Start();
         Assert.Equal(3, server.Addresses.Count); // that of HTTP/3 comes behind those that were added
