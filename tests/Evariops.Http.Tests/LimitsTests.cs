@@ -295,8 +295,12 @@ public sealed class LimitsTests
         await Task.Delay(20, Cancelled);
         Assert.False(served.IsCompleted);
         wait(3);
-        if (version == 3)
-            wait(10); // for its client to leave, once it is told to
+        for (int i = 0; version == 3 && i < 20 && !served.IsCompleted; i++) // for its client to leave, once it is told to. What is left of the request before may take a moment too
+        {
+            wait(1);
+            await Task.Delay(5, Cancelled);
+        }
+
         await served.WaitAsync(s_guard, Cancelled);
     }
 

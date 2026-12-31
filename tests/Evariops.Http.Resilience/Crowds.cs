@@ -237,7 +237,10 @@ public abstract class Crowds : IAsyncLifetime
         });
         for (int i = 0; i < 20; i++)
             await IsServedAsync();
-        Assert.True(_server.ConnectionCount >= 1000);
+        long end = Environment.TickCount64 + 5000;
+        while (_server.ConnectionCount < 1000 && Environment.TickCount64 < end)
+            await Task.Delay(5, Cancelled); // the kernel has connected them all, and the server may have some of them still to accept
+        Assert.InRange(_server.ConnectionCount, 1000, 1000 + 20);
         foreach (Socket client in clients)
             client.Dispose();
         await IsQuietAsync();
