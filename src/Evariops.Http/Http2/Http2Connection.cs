@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Protocol;
@@ -717,22 +718,12 @@ internal sealed class Http2Connection
             Keep(stream);
 
         if (!served.IsCompletedSuccessfully)
-            _ = Follow(served, stream);
+            stream.Follow(served);
     }
 
-    /// <summary>A handler that waits, until it is done.</summary>
-    private async Task Follow(ValueTask served, Http2Stream stream)
+    /// <summary>A handler that waited is done (<see cref="Http2Stream.Follow"/>).</summary>
+    public void HandlerIsDone(Http2Stream stream, Exception? error)
     {
-        Exception? error = null;
-        try
-        {
-            await served.ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            error = e;
-        }
-
         bool taken = Enter();
         Complete(stream, error);
         Exit(taken);
@@ -1142,7 +1133,11 @@ internal sealed class Http2Connection
             _leaving = _sent.Held + HeldShare.OfKernelWith(_taker is { ReadsLater: true } && _sent.Length >= _taker.Worth ? _sent.Length : 0);
             if (!Counts(0))
                 _watch.Cut(CutReasons.NoMemory);
-            _ = Follow(flushing);
+            _flushing = flushing.ConfigureAwait(false).GetAwaiter();
+            if (_flushing.IsCompleted)
+                HasLeft();
+            else
+                _flushing.OnCompleted(_hasLeft ??= HasLeft);
         }
         else
         {
@@ -1154,12 +1149,16 @@ internal sealed class Http2Connection
     /// <summary>For a stream: what has it to do with its memory, once that has left.</summary>
     public Outbox Leaving => _out;
 
-    private async Task Follow(ValueTask<FlushResult> flushing)
+    private ConfiguredValueTaskAwaitable<FlushResult>.ConfiguredValueTaskAwaiter _flushing;
+    private Action? _hasLeft;
+
+    /// <summary>What was being sent has left, or never will.</summary>
+    private void HasLeft()
     {
         bool isGone;
         try
         {
-            isGone = (await flushing.ConfigureAwait(false)).IsCompleted;
+            isGone = _flushing.GetResult().IsCompleted;
         }
         catch (Exception e)
         {

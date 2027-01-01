@@ -17,15 +17,29 @@ internal sealed class Signal(bool goesOnElsewhere = false) : IValueTaskSource
     }
 
     /// <summary>Whoever waits goes on, before this returns unless it does so elsewhere.</summary>
-    public void Set(Exception? error = null)
+    public void Set()
     {
         if (!IsAwaited)
             return;
         IsAwaited = false;
-        if (error is null)
-            _core.SetResult(true);
-        else
-            _core.SetException(error);
+        _core.SetResult(true);
+    }
+
+    /// <summary>The same, in vain: whoever waits is told why. That is made for it alone, and so it is asked for here: nobody waits most of the time, and each request has an end.</summary>
+    /// <param name="of">What <paramref name="error"/> is given.</param>
+    /// <param name="error">Why, or null: it was not in vain.</param>
+    public void Fail<T>(T of, Func<T, Exception?> error)
+    {
+        if (!IsAwaited)
+            return;
+        if (error(of) is not { } why)
+        {
+            Set();
+            return;
+        }
+
+        IsAwaited = false;
+        _core.SetException(why);
     }
 
     void IValueTaskSource.GetResult(short token) => _core.GetResult(token);

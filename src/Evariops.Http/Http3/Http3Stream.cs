@@ -260,7 +260,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         lock (_hold)
         {
             IsLost |= _turn.IsReading || _turn.Pending is { IsCompleted: false } || _writable.IsAwaited;
-            _writable.Set(Aborted());
+            _writable.Fail(this, static _ => Aborted());
         }
     }
 
@@ -780,7 +780,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
             if (_turn.IsAborted)
                 return;
             _turn.IsAborted = true;
-            _writable.Set(Aborted());
+            _writable.Fail(this, static _ => Aborted());
         }
 
         _turn.Quic.AbortWrite((long)error);

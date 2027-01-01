@@ -295,7 +295,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         int cost = _out.Cost;
         _out.Release();
         link.KeepsNoMore(cost);
-        _written.Set(_writeError);
+        _written.Fail(this, static s => s._writeError);
     }
 
     public void Allow(long most)

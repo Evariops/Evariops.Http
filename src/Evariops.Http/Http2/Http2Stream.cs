@@ -128,6 +128,36 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         _turn.ToWrite = -1;
     }
 
+    private ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter _served;
+    private Action? _isDone;
+
+    /// <summary>Its handler waits: the connection is told once it is done. By what the stream has already, for each that waits would make an object otherwise.</summary>
+    public void Follow(ValueTask served)
+    {
+        _served = served.ConfigureAwait(false).GetAwaiter();
+        if (_served.IsCompleted)
+            IsDone(); // it has failed
+        else
+            _served.OnCompleted(_isDone ??= IsDone); // in the context of the connection, and not in that of the handler: others are served there
+    }
+
+    private void IsDone()
+    {
+        ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter served = _served;
+        _served = default; // the stream may serve another before this returns
+        Exception? error = null;
+        try
+        {
+            served.GetResult();
+        }
+        catch (Exception e)
+        {
+            error = e;
+        }
+
+        connection.HandlerIsDone(this, error);
+    }
+
     public void Release()
     {
         ReleaseHead();
@@ -283,8 +313,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     {
         base.EndTurn();
         IsLost |= _readable.IsAwaited || _writable.IsAwaited;
-        _readable.Set(Aborted());
-        _writable.Set(Aborted());
+        _readable.Fail(this, static _ => Aborted());
+        _writable.Fail(this, static _ => Aborted());
     }
 
     /// <summary>The stream is over before its response: whoever waits for it learns it.</summary>
@@ -293,8 +323,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         _turn.IsAborted = true;
         TellLeft();
         GiveUpRest();
-        _readable.Set(Aborted());
-        _writable.Set(Aborted());
+        _readable.Fail(this, static _ => Aborted());
+        _writable.Fail(this, static _ => Aborted());
     }
 
     // ---- The response ---------------------------------------------------------------------------------------
