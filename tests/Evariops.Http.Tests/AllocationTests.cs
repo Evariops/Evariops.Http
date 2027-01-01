@@ -56,7 +56,7 @@ public sealed class AllocationTests
     public async Task A_request_makes_no_object(bool isHttp2, bool hasBody)
     {
         const int Times = 200;
-        var connection = new EngineConnection(s_router, isHttp2);
+        var connection = new EngineConnection(s_router, isHttp2, segment: 64 * 1024); // so that most requests need none of .NET's memory: on Windows, .NET 10 makes some anew each time
         if (isHttp2)
             await connection.SendAsync([.. FrameClient.Preface, .. FrameClient.Frame(FrameClient.WindowUpdate, 0, 0, [0x3F, 0, 0, 0])]);
         byte[][] requests = [.. Enumerable.Range(0, Times).Select(i => (byte[])[.. Enumerable.Range(0, Together).SelectMany(n => One(2 * (i * Together + n) + 1))])];

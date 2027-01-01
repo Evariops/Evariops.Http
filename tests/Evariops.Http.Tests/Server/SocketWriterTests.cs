@@ -6,8 +6,13 @@ using Evariops.Http.Hosting;
 
 namespace Evariops.Http.Tests.Server;
 
+public sealed class SocketWriterOfThisSystemTests() : SocketWriterTests(0);
+
+/// <summary>As on Windows, and with less: the pieces of a body are cut, and go with the end of one another.</summary>
+public sealed class SocketWriterByPiecesTests() : SocketWriterTests(50_001);
+
 /// <summary>What is sent over a socket of .NET, through a pipe or from where it is: it comes whole and in its order, and what is lent is back only once nobody reads it.</summary>
-public sealed class SocketWriterTests : IAsyncLifetime
+public abstract class SocketWriterTests(int mostAtOnce) : IAsyncLifetime
 {
     private static CancellationToken Cancelled => TestContext.Current.CancellationToken;
 
@@ -26,12 +31,13 @@ public sealed class SocketWriterTests : IAsyncLifetime
         await _client.ConnectAsync(listener.LocalEndPoint!, Cancelled);
         _server = await accepting;
         _server.SendBufferSize = 16 * 1024;
-        _writer = new SocketWriter(_pipe.Writer);
+        _writer = new SocketWriter(_pipe.Writer, mostAtOnce);
         _sending = _writer.SendAsync(_server, _pipe.Reader);
     }
 
     public ValueTask DisposeAsync()
     {
+        GC.SuppressFinalize(this);
         _client.Dispose();
         _server.Dispose();
         return default;

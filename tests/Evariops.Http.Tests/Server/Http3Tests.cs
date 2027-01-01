@@ -339,7 +339,7 @@ public abstract class Http3Tests : IAsyncDisposable
             {
                 await Task.Delay(i % 3 == 0 ? 20 : 160, Cancelled);
                 await File.WriteAllTextAsync(next, $"{i}", Cancelled);
-                File.Move(next, path, overwrite: true);
+                Disk.Move(next, path);
                 Volatile.Write(ref there, i);
             }
 

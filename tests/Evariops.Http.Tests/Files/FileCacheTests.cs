@@ -53,7 +53,7 @@ public sealed class FileCacheTests : IDisposable
         long held = cache.HeldBytes;
         Assert.InRange(held, 6, 1024);
         File.WriteAllText(other, "after!");
-        File.Move(other, path, overwrite: true);
+        Disk.Move(other, path);
         await SettleAsync();
         Assert.Equal("after!", Read(cache, path));
         Assert.Equal((1, 2, 1), (cache.Hits, cache.Misses, cache.Count));
@@ -111,7 +111,7 @@ public sealed class FileCacheTests : IDisposable
         if (isReplaced)
         {
             File.SetLastWriteTimeUtc(paths[1], written);
-            File.Move(paths[1], paths[0], overwrite: true);
+            Disk.Move(paths[1], paths[0]);
         }
         else
         {
@@ -149,7 +149,7 @@ public sealed class FileCacheTests : IDisposable
             for (int n = 0; !over.IsCancellationRequested; n++)
             {
                 File.WriteAllText(PathOf("next"), new string((char)('A' + n % 26), Size));
-                File.Move(PathOf("next"), paths[0], overwrite: true);
+                Disk.Move(PathOf("next"), paths[0]);
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         await Task.WhenAll(Enumerable.Range(0, 4).Select(first => Task.Factory.StartNew(() =>

@@ -17,6 +17,7 @@ public sealed class EndedSideTests
     [InlineData(HttpTransport.Sockets, "http/1.1")]
     public async Task A_client_that_ends_its_side_and_reads_nothing_harms_nobody(HttpTransport transport, string protocol)
     {
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         byte[] large = new byte[20_000_000];
         using var identity = new TestIdentity();
         await using HttpServer server = HttpServer.CreateBuilder().Configure(o => o.Transport = transport).Listen("https://127.0.0.1:0").UseUsual([identity.ToCertificate()]).UseCryptography(UnderTest.Cryptography)

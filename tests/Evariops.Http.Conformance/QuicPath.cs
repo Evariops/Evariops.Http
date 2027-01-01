@@ -27,6 +27,8 @@ internal sealed class QuicPath(QuicClient client, int seed)
     private readonly Dictionary<(int Space, long Number), (byte[] Payload, long SentAt)> _unheard = [];
     private long _order;
     private double _freeAt;
+    private const long Long = 1_000_000;
+    private long _waitedAt = -1;
     private int _heard, _toAcknowledge;
     private long _acknowledgeBy = long.MaxValue, _askBy = long.MaxValue, _lookAt, _until = long.MaxValue, _moveAt = long.MaxValue, _heardAt;
     private readonly Dictionary<IPath, (long Came, long Sent, bool IsSure)> _places = [];
@@ -49,8 +51,10 @@ internal sealed class QuicPath(QuicClient client, int seed)
 
     public int Queue { get; init; } = int.MaxValue;
 
+    private static readonly Action s_nobody = static () => { };
+
     /// <summary>Called when something of a stream has come to the server: who serves it goes on by itself, and is to be waited for before the time goes on.</summary>
-    public Action Served { get; init; } = static () => { };
+    public Action Served { get; init; } = s_nobody;
 
     /// <summary>How long the client keeps an address in the mean, in microseconds, or 0: as long as it lives.</summary>
     public int Stays { get; init; }
@@ -191,6 +195,19 @@ internal sealed class QuicPath(QuicClient client, int seed)
             if (_unheard.Count > 0)
                 next = Math.Min(next, _unheard.Values.Min(static u => u.SentAt) + Patience);
             bool isCarried = _carried.TryPeek(out _, out (long At, long Order) first) && first.At <= next;
+            if (!isCarried && next - client.Now >= Long && _waitedAt != client.Now && Served != s_nobody)
+            {
+                // Nothing is on its way, and nobody has anything to do for so long. Or a thread that has, on a machine that is busy, was not given a processor yet
+                _waitedAt = client.Now;
+                for (int tries = 0; tries < 50 && _carried.Count == 0 && client.Link.LookAt == _lookAt; tries++)
+                {
+                    Thread.Sleep(10);
+                    Look();
+                }
+
+                continue;
+            }
+
             client.Now = Math.Max(client.Now, isCarried ? first.At : next);
             Assert.True(client.Now <= until, "It does not come.");
             Assert.False(client.Link.IsGone);

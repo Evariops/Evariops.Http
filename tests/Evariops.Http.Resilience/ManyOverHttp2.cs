@@ -69,6 +69,7 @@ public sealed class ManyOverHttp2
     [InlineData(HttpTransport.Sockets, false, true)]
     public async Task Each_has_its_response(HttpTransport transport, bool mayBlock, bool isTls)
     {
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         using var identity = new TestIdentity();
         HttpServerBuilder builder = HttpServer.CreateBuilder().UseRouter(Echoes()).Configure(o => (o.Transport, o.HandlersMayBlock) = (transport, mayBlock));
         if (isTls)
@@ -118,7 +119,7 @@ public sealed class ManyOverHttp2
 
         string Address(string path) => $"http://localhost:{((IPEndPoint)server.Addresses[0]).Port}{path}";
 
-        bool GoesOn() => clock.ElapsedMilliseconds < Milliseconds && wrong.IsEmpty;
+        bool GoesOn() => (clock.ElapsedMilliseconds < Milliseconds || (Volatile.Read(ref asked) < 100 && clock.ElapsedMilliseconds < 10 * Milliseconds)) && wrong.IsEmpty; // longer on a machine that is slow
 
         async Task AskAsync(HttpClient client, int kind, int length, byte first)
         {

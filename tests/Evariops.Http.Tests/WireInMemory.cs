@@ -5,12 +5,13 @@ namespace Evariops.Http.Tests;
 
 /// <summary>The bytes of a connection without a network: what the client sends and gets are two pipes in memory.</summary>
 /// <param name="output">What the server writes to instead, for a test that has it fail there.</param>
-internal class WireInMemory(PipeWriter? output = null) : IDuplexPipe
+/// <param name="segment">The bytes of each piece of their memory, or -1: as .NET has them.</param>
+internal class WireInMemory(PipeWriter? output = null, int segment = -1) : IDuplexPipe
 {
     // The server runs inside of what a test sends: when that returns, it has done all it could with it
-    private static readonly PipeOptions s_inline = new(readerScheduler: PipeScheduler.Inline, writerScheduler: PipeScheduler.Inline, useSynchronizationContext: false);
+    private static PipeOptions Inline(int segment) => new(readerScheduler: PipeScheduler.Inline, writerScheduler: PipeScheduler.Inline, minimumSegmentSize: segment, useSynchronizationContext: false);
 
-    private readonly Pipe _sent = new(s_inline), _answered = new(s_inline);
+    private readonly Pipe _sent = new(Inline(segment)), _answered = new(Inline(segment));
 
     public PipeReader Input => _sent.Reader;
 

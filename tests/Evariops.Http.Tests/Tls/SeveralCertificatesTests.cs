@@ -73,11 +73,14 @@ public sealed class SeveralCertificatesTests : IDisposable
         Assert.True(await AgreeAsync(client, new TlsEcho([_cnsa.Server, _web.Server, old.Server])));
     }
 
+    /// <summary>What the client of .NET has: on Windows that is what the system speaks, and it may not know ML-KEM yet.</summary>
+    private static TlsKeyExchanges OfDotNet => TlsSignature.Rsa.Exchanges | (OperatingSystem.IsWindows() ? TlsKeyExchanges.X25519 : default);
+
     /// <summary>The client of .NET, that is told nothing but whom to trust, over both versions of HTTP.</summary>
     [Fact]
     public async Task An_application_is_served_by_a_certificate_of_RSA()
     {
-        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).Build().MapGet("/", static x => x.Response.Text(x.IsHttps ? "https" : "http"));
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).UseKeyExchanges(OfDotNet).Build().MapGet("/", static x => x.Response.Text(x.IsHttps ? "https" : "http"));
         server.Start();
         using var handler = new SocketsHttpHandler();
         handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
@@ -94,7 +97,7 @@ public sealed class SeveralCertificatesTests : IDisposable
     [Fact]
     public async Task Over_TLS_nobody_begins_to_speak_HTTP2_unasked()
     {
-        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).Build();
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).UseKeyExchanges(OfDotNet).Build();
         server.Start();
         using var client = new TcpClient();
         await client.ConnectAsync(server.Addresses[0], Cancelled);

@@ -371,7 +371,7 @@ public abstract class HttpServerTests
         }
         catch (SocketException e)
         {
-            Assert.Equal(SocketError.ConnectionReset, e.SocketErrorCode);
+            Assert.True(e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted, $"{e.SocketErrorCode}"); // as Windows says it, when something was sent
         }
     }
 
@@ -388,7 +388,7 @@ public abstract class HttpServerTests
                 if ((await ReadOnceAsync(client)).EndsWith("hello", StringComparison.Ordinal))
                     return client;
             }
-            catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+            catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
             {
             }
 

@@ -338,6 +338,7 @@ public abstract class Crowds : IAsyncLifetime
     public async Task A_stop_among_requests_cuts_no_response()
     {
         int whole = 0, none = 0;
+        var does = new string[100]; // each of them, for who wonders what it waits for
         var begun = new TaskCompletionSource();
         Task crowd = Task.WhenAll(Enumerable.Range(0, 100).Select(async i =>
         {
@@ -347,13 +348,16 @@ public abstract class Crowds : IAsyncLifetime
             var buffer = new byte[500_000];
             try
             {
+                does[i] = "connects";
                 using Socket client = await ConnectAsync();
                 while (true)
                 {
+                    does[i] = $"asks for {path}";
                     await client.SendAsync(request, Cancelled);
                     int had = 0, end = -1;
                     while (end < 0 || had < end + 4 + length)
                     {
+                        does[i] = $"reads {path}, and has {had} bytes";
                         int more;
                         try
                         {
@@ -368,6 +372,7 @@ public abstract class Crowds : IAsyncLifetime
                         {
                             Assert.Equal(0, had); // nothing of a response, or all of it
                             Interlocked.Increment(ref none);
+                            does[i] = "";
                             return;
                         }
 
@@ -382,12 +387,15 @@ public abstract class Crowds : IAsyncLifetime
             }
             catch (SocketException)
             {
+                does[i] = "";
                 Interlocked.Increment(ref none); // the server listens no more, or had closed
             }
         }));
         await begun.Task.WaitAsync(s_guard, Cancelled);
         await _server.StopAsync(Cancelled).WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
-        await crowd.WaitAsync(s_guard, Cancelled);
+        await Task.WhenAny(crowd, Task.Delay(s_guard, Cancelled));
+        Assert.True(crowd.IsCompleted, $"{_server.ConnectionCount} connections, and these wait: {string.Join(", ", does.Where(static d => d != "").Distinct())}");
+        await crowd;
         Assert.Equal(100, none);
         Assert.Equal(0, _server.ConnectionCount);
         Assert.True(_failures.Failures is [], _failures.Failures.FirstOrDefault()?.ToString());

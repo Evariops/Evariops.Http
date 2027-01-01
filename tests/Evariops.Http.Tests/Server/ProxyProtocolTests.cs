@@ -193,7 +193,8 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
             check.Dispose();
         }
 
-        Assert.Equal("[198.51.100.7:5 http]", await AskAsync(server, Line("198.51.100.7:5"))); // all those before it were accepted
+        string answer = await AskAsync(server, Line("198.51.100.7:5")); // all those before it were accepted
+        Assert.True(answer == "[198.51.100.7:5 http]", $"'{answer}', and the server says: {string.Join(" / ", _book.Lines.Select(static l => l.Message))}");
         Assert.Empty(_book.Named(Refused));
     }
 

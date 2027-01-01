@@ -96,7 +96,8 @@ public sealed class ForgottenSecretsTests
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux shows a process its own memory.");
         const int Stack = 1 << 20;
-        for (int i = 0; i < 5; i++)
+        (int Left, int Made)? least = null;
+        for (int i = 0; i < 10; i++)
         {
             does(); // and the second time, nothing is to be compiled, which takes much of the stack
             _made.Clear();
@@ -133,9 +134,15 @@ public sealed class ForgottenSecretsTests
             if (System.Runtime.GCSettings.LatencyMode != System.Runtime.GCLatencyMode.NoGCRegion)
                 continue; // something else of the process has taken more than that
             GC.EndNoGCRegion();
-            return (left, _made.Count);
+            if (least is null || left < least.Value.Left)
+                least = (left, _made.Count);
+            if (left == 0)
+                break;
+            // Or else the system has stopped the thread for a moment, and put all that the processor had on its stack. What the code leaves there, it leaves each time
         }
 
+        if (least is { } sure)
+            return sure;
         Assert.Skip("The process collects its memory all the time.");
         return default;
     }

@@ -197,8 +197,8 @@ public sealed class SharedKeysTests
             {
                 if (who == 0)
                 {
-                    File.WriteAllText(identity.CertificateFile, text);
-                    File.WriteAllText(identity.KeyFile, key);
+                    Disk.Write(identity.CertificateFile, text);
+                    Disk.Write(identity.KeyFile, key);
                 }
 
                 for (int i = 0; i < 5; i++)

@@ -78,8 +78,8 @@ internal sealed class UdpRelay : IDisposable
             }
             catch (Exception e) when (e is SocketException or ObjectDisposedException)
             {
-                if (!fromClient || _isOver)
-                    return; // else the client was elsewhere just then
+                if (_isOver || (!fromClient && socket != (_moved ?? _forServer)))
+                    return; // else the client was elsewhere just then, or Windows says that a datagram is longer than this, which Linux cuts
             }
         }
     }

@@ -143,7 +143,7 @@ public sealed class FilesOfDisksTests : IDisposable
         for (int i = 1; i <= 9 && !clients.Any(static c => c.IsCompleted); i++)
         {
             File.WriteAllText(next, $"{i}");
-            File.Move(next, path, overwrite: true);
+            Disk.Move(next, path);
             Volatile.Write(ref there, i);
             await Task.Delay(i % 3 == 0 ? 20 : 160, Cancelled);
         }
@@ -345,7 +345,7 @@ public sealed class FilesOfDisksTests : IDisposable
             while (await client.ReceiveAsync(buffer, Cancelled).AsTask().WaitAsync(s_guard, Cancelled) is > 0 and var more)
                 got += more;
         }
-        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+        catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
         {
         }
 

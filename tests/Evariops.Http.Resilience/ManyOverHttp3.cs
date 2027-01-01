@@ -52,6 +52,7 @@ public sealed class ManyOverHttp3
     [InlineData(HttpTransport.Sockets, false)]
     public async Task Each_has_its_response(HttpTransport transport, bool mayBlock)
     {
+        Assert.SkipUnless(transport != HttpTransport.Rings || Here.HasRings, "io_uring is not available here.");
         using var identity = new TestIdentity();
         await using HttpServer server = HttpServer.CreateBuilder().UseRouter(s_router).Configure(o => (o.Transport, o.HandlersMayBlock) = (transport, mayBlock)).ListenHttp3("https://127.0.0.1:0").UseUsual([identity.ToCertificate()])
             .UseCryptography(UnderTest.Cryptography).Build();
@@ -73,7 +74,7 @@ public sealed class ManyOverHttp3
         Assert.True(wrong.IsEmpty, string.Join('\n', wrong.Take(5)));
         Assert.InRange(asked, 100, int.MaxValue);
 
-        bool GoesOn() => clock.ElapsedMilliseconds < Milliseconds && wrong.IsEmpty;
+        bool GoesOn() => (clock.ElapsedMilliseconds < Milliseconds || (Volatile.Read(ref asked) < 100 && clock.ElapsedMilliseconds < 10 * Milliseconds)) && wrong.IsEmpty; // longer on a machine that is slow
 
         async Task AskAsync(OpenSslQuic client, int kind, int length, byte first)
         {

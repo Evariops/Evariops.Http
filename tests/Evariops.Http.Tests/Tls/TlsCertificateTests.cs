@@ -119,7 +119,12 @@ public sealed class TlsCertificateTests
         File.WriteAllText(one.KeyFile, key);
         certificate.Follow(); // and again
         Assert.Same(before, certificate.Identity);
-        certificate.Follow();
+        for (int i = 0; i < 200 && certificate.Identity == before; i++)
+        {
+            certificate.Follow();
+            Thread.Sleep(i); // Windows may tell a little later when a file was written
+        }
+
         Assert.NotSame(before, certificate.Identity);
         before = certificate.Identity;
         certificate.Follow();
