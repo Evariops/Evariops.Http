@@ -107,6 +107,8 @@ public sealed class LimitsTests
         Assert.Equal((200, "1 1000000"), await AskAsync(version, new() { MaxRequestHeadersTotalSize = 1024 * 1024 }, field: 1_000_000));
         Assert.Equal((200, "1 700"), await AskAsync(version, new() { MaxRequestHeadersTotalSize = 1000 }, field: 700));
         Assert.Equal(431, (await AskAsync(version, new() { MaxRequestHeadersTotalSize = 1000 }, field: 1100)).Status);
+        Assert.Equal((200, "1 200"), await AskAsync(version, new() { MaxRequestHeadersTotalSize = 500 }, field: 200)); // that are read at once
+        Assert.Equal(431, (await AskAsync(version, new() { MaxRequestHeadersTotalSize = 500 }, field: 550)).Status);
     }
 
     [Theory]
@@ -121,6 +123,8 @@ public sealed class LimitsTests
         Assert.Equal(414, (await AskAsync(version, new() { MaxRequestLineSize = 8_999 }, path)).Status);
         Assert.Equal((200, "9001 0"), await AskAsync(version, new() { MaxRequestLineSize = 10_000 }, escaped));
         Assert.Equal(414, (await AskAsync(version, new() { MaxRequestLineSize = 100 }, "/" + new string('a', 100))).Status);
+        Assert.Equal((200, "30 0"), await AskAsync(version, new() { MaxRequestLineSize = 30 }, "/" + new string('a', 29)));
+        Assert.Equal(414, (await AskAsync(version, new() { MaxRequestLineSize = 30 }, "/" + new string('a', 30))).Status);
     }
 
     /// <summary>Where a parameter is, and how long, is told in 16 bits: the longest path has room there.</summary>
@@ -295,10 +299,11 @@ public sealed class LimitsTests
         await Task.Delay(20, Cancelled);
         Assert.False(served.IsCompleted);
         wait(3);
-        for (int i = 0; version == 3 && i < 20 && !served.IsCompleted; i++) // for its client to leave, once it is told to. What is left of the request before may take a moment too
+        for (int i = 0; version == 3 && i < seconds + 20 && !served.IsCompleted; i++) // for its client to leave, once it is told to. What is left of the request before may take a moment too: the time begins again then
         {
             wait(1);
-            await Task.Delay(5, Cancelled);
+            if (i % 10 == 0)
+                await Task.Delay(5, Cancelled);
         }
 
         await served.WaitAsync(s_guard, Cancelled);

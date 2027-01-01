@@ -199,6 +199,14 @@ internal abstract class ExchangeCore
     /// <summary>Whether the path is not written as it was sent, for it had another form.</summary>
     internal bool HasOtherPath => _turn.Asked.Path != _turn.Asked.Target;
 
+    /// <summary>The same as <see cref="SetTarget"/> for a target whose path is in its normal form, and ends where it is told.</summary>
+    private protected void SetNormalTarget(int at, int length, int path)
+    {
+        ref Asked asked = ref _turn.Asked;
+        (asked.Target, asked.TargetLength, asked.Path, asked.PathLength) = (at, length, at, path);
+        asked.QueryLength = Math.Max(length - path - 1, 0);
+    }
+
     private protected void SetTarget(int at, int length)
     {
         ReadOnlySpan<byte> target = Head.Bytes.AsSpan(at, length);

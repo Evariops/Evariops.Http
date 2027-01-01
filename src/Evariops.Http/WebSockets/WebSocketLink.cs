@@ -103,20 +103,14 @@ public sealed class WebSocketLink : IDisposable
             return false;
         }
 
+        if (TryReadUsual(out kind, out message))
+            return true;
         while (!_isOver && TryReadHeader(out Frame frame))
         {
             if (frame.Code >= Close)
             {
                 Control(frame);
                 continue;
-            }
-
-            if (frame.IsLast && _fragmented == 0 && frame.Length <= Small && !frame.IsCompressed)
-            {
-                PooledBuffer small = _message ??= new PooledBuffer();
-                Take(frame, small.GetSpan(frame.Length)[..frame.Length]);
-                small.Advance(frame.Length);
-                return Give(kind = (MessageKind)frame.Code, message = small.Written);
             }
 
             if (!_share.TryHold(Kept + frame.Length))
@@ -148,6 +142,35 @@ public sealed class WebSocketLink : IDisposable
         kind = default;
         message = default;
         return false;
+    }
+
+    /// <summary>
+    /// A message as nearly all are: in one frame, which was received in one piece. It is read where it is, its mask taken off there: the memory is that of who received it, and nobody looks at these bytes again.
+    /// </summary>
+    private bool TryReadUsual(out MessageKind kind, out ReadOnlySpan<byte> message)
+    {
+        kind = default;
+        message = default;
+        ReadOnlySpan<byte> come = _buffer.FirstSpan[_at..];
+        if (come.Length < 6 || _isOver || _fragmented != 0)
+            return false;
+        int code = come[0] ^ 0x80, length = come[1] ^ 0x80, header = 6; // the last frame of its message, and masked
+        if (length == 126 && come.Length >= 8)
+        {
+            length = BinaryPrimitives.ReadUInt16BigEndian(come[2..]);
+            header = 8;
+        }
+        else if (length > 125)
+        {
+            return false;
+        }
+
+        if (code is not (1 or 2) || length > come.Length - header || length > _most)
+            return false;
+        Span<byte> text = MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(come), come.Length).Slice(header, length);
+        Unmask(text, text, MemoryMarshal.Read<uint>(come[(header - 4)..]));
+        _at += header + length;
+        return Give(kind = (MessageKind)code, message = text);
     }
 
     private bool TryDecompress(PooledBuffer compressed)
@@ -310,8 +333,21 @@ public sealed class WebSocketLink : IDisposable
         ulong twice = mask | ((ulong)mask << 32);
         for (; i <= from.Length - sizeof(ulong); i += sizeof(ulong))
             MemoryMarshal.Write(to[i..], MemoryMarshal.Read<ulong>(from[i..]) ^ twice);
-        for (; i < from.Length; i++)
-            to[i] = (byte)(from[i] ^ (byte)(mask >> ((i & 3) * 8)));
+        if ((from.Length & 4) != 0)
+        {
+            MemoryMarshal.Write(to[i..], MemoryMarshal.Read<uint>(from[i..]) ^ mask);
+            i += 4;
+        }
+
+        if ((from.Length & 2) != 0)
+        {
+            MemoryMarshal.Write(to[i..], (ushort)(MemoryMarshal.Read<ushort>(from[i..]) ^ (ushort)mask));
+            i += 2;
+            mask >>= 16;
+        }
+
+        if ((from.Length & 1) != 0)
+            to[i] = (byte)(from[i] ^ (byte)mask);
     }
 
     private void Control(in Frame frame)

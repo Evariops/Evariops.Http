@@ -19,8 +19,11 @@ internal sealed class Head
         public int Name, NameLength, Value, ValueLength;
     }
 
+    /// <summary>The bytes that one has room for, unless it has to hold more.</summary>
+    public const int UsualSize = 1024;
+
     public Head()
-        : this(new byte[1024], new Field[16])
+        : this(new byte[UsualSize], new Field[16])
     {
     }
 

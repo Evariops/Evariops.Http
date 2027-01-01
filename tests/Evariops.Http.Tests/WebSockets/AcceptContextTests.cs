@@ -120,6 +120,12 @@ public sealed class AcceptContextTests
         await client.SayAsync(Of(200_001));
         Assert.Equal([0x88, 2, 0x03, 0xF1], await client.HearAsync()); // 1009
 
+        client = await Client.OpenAsync(version, new() { MaxMessageSize = 100, DangerousEnableCompression = isCompressed }, isCompressed);
+        await client.SayAsync(Of(100));
+        Assert.EndsWith("100", Encoding.Latin1.GetString(await client.HearAsync()));
+        await client.SayAsync(Of(101));
+        Assert.Equal([0x88, 2, 0x03, 0xF1], await client.HearAsync());
+
         client = await Client.OpenAsync(version, new() { MaxMessageSize = 3_000_000, DangerousEnableCompression = isCompressed }, isCompressed);
         await client.SayAsync(Of(2_500_000)); // more than by default
         Assert.EndsWith("2500000", Encoding.Latin1.GetString(await client.HearAsync()));

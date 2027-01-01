@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Diagnostics;
 using System.IO.Pipelines;
@@ -145,14 +146,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                     mayBeHttp2 = isHttp2 is null; // the rest of it has to come
                 }
 
-                while (!_buffer.IsEmpty && !mayBeHttp2)
+                while (!mayBeHttp2 && !ServeUsual(out ValueTask served))
                 {
-                    if (!TryTakeHead())
-                        break;
-                    watch.Waits(ConnectionWatch.For.Nothing); // what the handler waits for, it says
-                    if (_isShared = _unflushed || _beside is not null)
-                        (_gate, _servedBy) = (_gate ?? new Lock(), Environment.CurrentManagedThreadId);
-                    ValueTask served = Serve();
                     if (!served.IsCompletedSuccessfully)
                     {
                         // Awaited here, where the connection has its state already, rather than in a method of its own, which would allocate one for each request that waits
@@ -246,6 +241,34 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _givesUp = null;
         _mayBeCancelled = true;
     }
+
+    /// <summary>
+    /// Serves the requests that have come whole, as long as each is as most are: its handler is done at once, with a whole response, and the client stays. That is all that there is to do for them, and it is done here,
+    /// where nothing is kept for what might wait.
+    /// </summary>
+    /// <param name="served">That of the last one, unless it is over like the others.</param>
+    /// <returns>Whether there is none left. False: one was served, and the caller sees what becomes of it.</returns>
+    private bool ServeUsual(out ValueTask served)
+    {
+        while (true)
+        {
+            served = default;
+            if (_buffer.IsEmpty || !TryTakeHead())
+                return true;
+            watch.Waits(ConnectionWatch.For.Nothing); // what the handler waits for, it says
+            if (_isShared = _unflushed || _beside is not null)
+                (_gate, _servedBy) = (_gate ?? new Lock(), Environment.CurrentManagedThreadId);
+            served = Serve();
+            if (!served.IsCompletedSuccessfully || _turn.Stage != Stage.Whole || !_turn.KeepsAlive || BodyLeftUnread || IsReading || _lent is not null || output.UnflushedBytes >= MostUnflushed)
+                return false;
+            EndTurn();
+            TakeHeld();
+            ReturnHead();
+        }
+    }
+
+    /// <summary>Whether the client still sends a body that the handler has not read to its end, or was not given to it whole.</summary>
+    private bool BodyLeftUnread => _turn.IsChunked ? !_turn.Chunks.IsOver || _turn.Given > 0 : _turn.BodyLeft != _turn.Held;
 
     /// <summary>What a handler throws at once is told as what it throws later.</summary>
     private ValueTask Serve()
@@ -360,6 +383,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private bool TryTakeHead()
     {
         ReadOnlySpan<byte> first = _buffer.FirstSpan;
+        if (_scanned == 0 && HeadScan.IsSupported && TryTakeUsualHead(first))
+            return true;
         int end = first.IndexOf("\r\n\r\n"u8);
         int length;
         if (end > 0 && first[0] > ' ')
@@ -376,8 +401,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
         if (length > watch.Limits.MaxRequestHeadersTotalSize)
             RefuseLarge();
-        Head head = Head = _spareHead ?? Head.Rent();
-        _spareHead = null;
+        Head head = Head = TakeSpareHead();
         head.Ensure(length);
         if (first.Length >= length)
             first[..length].CopyTo(head.Bytes);
@@ -387,6 +411,39 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _buffer = _buffer.Slice(length);
         _scanned = 0;
         Parse(head.Bytes.AsSpan(0, length));
+        return true;
+    }
+
+    private Head TakeSpareHead()
+    {
+        Head head = _spareHead ?? Head.Rent();
+        _spareHead = null;
+        return head;
+    }
+
+    /// <summary>
+    /// Takes a head as nearly all are: whole, short, a path, this version of HTTP, and lines that are as they should. What it takes of one is what <see cref="Parse"/> would have, without a look for its end beforehand. That
+    /// one tells of any other what is wrong, or that nothing is, or that the rest of it has to come.
+    /// </summary>
+    private bool TryTakeUsualHead(ReadOnlySpan<byte> first)
+    {
+        const int Most = Head.UsualSize - HeadScan.Behind; // what is behind a head is copied with it, for nothing
+        int some = Math.Min(first.Length, Most);
+        Head head = Head = TakeSpareHead();
+        head.Ensure(some + HeadScan.Behind);
+        first[..some].CopyTo(head.Bytes);
+        head.Bytes[some] = 0; // no line has such a byte: one that is not whole ends here, whatever was there before
+        BeginRequest();
+        int length = ParseUsual(head.Bytes.AsSpan(0, some + HeadScan.Behind));
+        if (length == 0 || length > watch.Limits.MaxRequestHeadersTotalSize)
+        {
+            head.Clear();
+            (_spareHead, Head) = (head, null!);
+            return false;
+        }
+
+        head.Used = length;
+        _buffer = _buffer.Slice(length);
         return true;
     }
 
@@ -462,6 +519,64 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         RequestException.Throw(431, "The head of the request is too large.");
     }
 
+    /// <summary>The length of the head that <paramref name="text"/> begins with, or 0: it is not as most are. It ends by <see cref="HeadScan.Behind"/> bytes that were not received, the first of which is 0.</summary>
+    private int ParseUsual(ReadOnlySpan<byte> text)
+    {
+        var scan = new HeadScan(text);
+        int target;
+        if (text.StartsWith("GET "u8))
+        {
+            Verb = Verb.Get;
+            target = 4;
+        }
+        else if (text.StartsWith("POST "u8))
+        {
+            Verb = Verb.Post;
+            target = 5;
+        }
+        else
+        {
+            target = scan.EndOfName(0) + 1;
+            if (target == 1 || text[target - 1] != ' ')
+                return 0;
+            SetVerb(text[..(target - 1)]);
+        }
+
+        if (text[target] != '/')
+            return 0;
+        HeadScan.Target(text.Slice(target, HeadScan.Behind), out int length, out int path, out bool isNormal);
+        if (length == HeadScan.Behind || !text[(target + length)..].StartsWith(" HTTP/1.1\r\n"u8) || length > watch.Limits.MaxRequestLineSize)
+            return 0;
+        if (!isNormal)
+            return 0; // its normal form goes behind the head, whose end is not known here
+        SetNormalTarget(target, length, path);
+
+        int hosts = 0;
+        for (int at = target + length + 11; ;)
+        {
+            int colon = scan.EndOfName(at);
+            if (text[colon] != ':')
+            {
+                if (colon != at || text[at] != '\r' || text[at + 1] != '\n' || hosts != 1)
+                    return 0;
+                TakeBody();
+                return at + 2;
+            }
+
+            int value = colon + 1, end = scan.EndOfValue(value), valueEnd = end;
+            if (colon == at || text[end] != '\r' || text[end + 1] != '\n')
+                return 0;
+            while (value < valueEnd && text[value] is (byte)' ' or (byte)'\t')
+                value++;
+            while (valueEnd > value && text[valueEnd - 1] is (byte)' ' or (byte)'\t')
+                valueEnd--;
+            Head.Add(at, colon - at, value, valueEnd - value);
+            if (colon - at is 4 or 6 or 10 or 14 or 17)
+                Known(text[at..colon], text[value..valueEnd], ref hosts);
+            at = end + 2;
+        }
+    }
+
     private void Parse(ReadOnlySpan<byte> text)
     {
         BeginRequest();
@@ -502,6 +617,12 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
         if (hosts != 1 && !(_turn.IsOld && hosts == 0))
             RequestException.Throw(400, "A request names one host.");
+        TakeBody();
+    }
+
+    /// <summary>What the fields of a head say of the body behind it.</summary>
+    private void TakeBody()
+    {
         if (_turn.IsChunked)
         {
             if (_turn.Length >= 0 || _turn.IsOld)
@@ -616,9 +737,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         switch (name.Length)
         {
-            case 4 when Ascii.EqualsIgnoreCase(name, "host"u8):
+            case 4 when (BinaryPrimitives.ReadUInt32LittleEndian(name) | 0x20202020) == 0x74736F68: // host
                 hosts++;
-                if (!Grammar.IsAuthority(value))
+                if (!HeadScan.IsUsualAuthority(value) && !Grammar.IsAuthority(value))
                     RequestException.Throw(400, "The host is not valid.");
                 break;
             case 6 when Ascii.EqualsIgnoreCase(name, "expect"u8):

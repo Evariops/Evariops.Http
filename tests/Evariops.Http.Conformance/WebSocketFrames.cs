@@ -232,6 +232,20 @@ public abstract class WebSocketFrames(int overHttp)
         Assert.True(message.AsSpan().SequenceEqual(payload));
     }
 
+    /// <summary>They are read where they were received, each between two others, which have to stay as they are.</summary>
+    [Fact]
+    public async Task Messages_of_every_length_come_back_when_they_come_together()
+    {
+        byte[][] messages = [.. Enumerable.Range(0, 300).Select(static i =>
+        {
+            var message = new byte[i];
+            new Random(i).NextBytes(message);
+            return message;
+        })];
+        List<(int Code, byte[] Payload)> got = (await SendAsync([.. messages.Select(static m => Frame(Binary, m))])).Frames;
+        Assert.Equal(messages, got.Select(static f => f.Payload));
+    }
+
     [Fact]
     public async Task Messages_that_come_together_come_back_in_order() =>
         Assert.Equal(["0", "1", "2", "3"], (await SendAsync([.. Enumerable.Range(0, 4).SelectMany(static i => Frame(Text, $"{i}"))])).Frames.Select(static f => Encoding.UTF8.GetString(f.Payload)));
