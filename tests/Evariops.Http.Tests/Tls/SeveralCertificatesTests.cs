@@ -76,11 +76,28 @@ public sealed class SeveralCertificatesTests : IDisposable
     /// <summary>What the client of .NET has: on Windows that is what the system speaks, and it may not know ML-KEM yet.</summary>
     private static TlsKeyExchanges OfDotNet => TlsSignature.Rsa.Exchanges | (OperatingSystem.IsWindows() ? TlsKeyExchanges.X25519 : default);
 
+    private readonly Logbook _book = new();
+
+    /// <summary>What fails is told by the server. On Windows the client is the system's, which an administrator sets: one that has no key exchange of these is refused, as it is to be.</summary>
+    private async Task<T> AgreesAsync<T>(Func<Task<T>> does)
+    {
+        try
+        {
+            return await does();
+        }
+        catch (Exception e) when (e is System.Security.Authentication.AuthenticationException or HttpRequestException)
+        {
+            string said = string.Join(" / ", _book.Lines.Select(static l => l.Message));
+            Assert.SkipWhen(OperatingSystem.IsWindows() && said.Contains("has no key exchange that the server takes", StringComparison.Ordinal), "This system's client has neither ML-KEM nor X25519.");
+            throw new InvalidOperationException($"The server says: {said}", e);
+        }
+    }
+
     /// <summary>The client of .NET, that is told nothing but whom to trust, over both versions of HTTP.</summary>
     [Fact]
     public async Task An_application_is_served_by_a_certificate_of_RSA()
     {
-        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).UseKeyExchanges(OfDotNet).Build().MapGet("/", static x => x.Response.Text(x.IsHttps ? "https" : "http"));
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).UseKeyExchanges(OfDotNet).UseLogger(_book).Build().MapGet("/", static x => x.Response.Text(x.IsHttps ? "https" : "http"));
         server.Start();
         using var handler = new SocketsHttpHandler();
         handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true; // made for this run
@@ -88,7 +105,7 @@ public sealed class SeveralCertificatesTests : IDisposable
         foreach (Version version in (Version[])[HttpVersion.Version11, HttpVersion.Version20])
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, $"https://localhost:{server.Addresses[0].Port}/") { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
-            using HttpResponseMessage response = await client.SendAsync(request, Cancelled);
+            using HttpResponseMessage response = await AgreesAsync(() => client.SendAsync(request, Cancelled));
             Assert.Equal((version, "https"), (response.Version, await response.Content.ReadAsStringAsync(Cancelled)));
         }
     }
@@ -97,12 +114,16 @@ public sealed class SeveralCertificatesTests : IDisposable
     [Fact]
     public async Task Over_TLS_nobody_begins_to_speak_HTTP2_unasked()
     {
-        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).UseKeyExchanges(OfDotNet).Build();
+        await using HttpServer server = HttpServer.CreateBuilder().Listen("https://127.0.0.1:0").UseUsual(_rsa.ToCertificate()).UseKeyExchanges(OfDotNet).UseLogger(_book).Build();
         server.Start();
         using var client = new TcpClient();
         await client.ConnectAsync(server.Addresses[0], Cancelled);
         await using var tls = new SslStream(client.GetStream(), false, static (_, _, _, _) => true);
-        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost", EnabledSslProtocols = SslProtocols.Tls13 }, Cancelled);
+        await AgreesAsync(async () =>
+        {
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost", EnabledSslProtocols = SslProtocols.Tls13 }, Cancelled);
+            return true;
+        });
         await tls.WriteAsync("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"u8.ToArray(), Cancelled);
         var answer = new byte[12];
         await tls.ReadExactlyAsync(answer, Cancelled);

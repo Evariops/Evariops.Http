@@ -22,7 +22,18 @@ public sealed class ForgottenSecretsTests
     /// <summary>The first bytes of each secret, masked, for this not to be where they are found.</summary>
     private readonly HashSet<ulong> _made = [];
 
-    private void Note(ReadOnlySpan<byte> secret) => _made.Add(MemoryMarshal.Read<ulong>(secret) ^ Mask);
+    private readonly List<ulong> _order = []; // in which they were made
+    private readonly List<string> _where = [];
+
+    private void Note(ReadOnlySpan<byte> secret)
+    {
+        ulong first = MemoryMarshal.Read<ulong>(secret) ^ Mask;
+        if (_made.Add(first))
+            _order.Add(first);
+    }
+
+    /// <summary>None is left. Or else, which, and where.</summary>
+    private void IsNone(int left) => Assert.True(left == 0, $"{left} left: {string.Join("; ", _where)}");
 
     // ---- The memory ------------------------------------------------------------------------------------------------------------
 
@@ -72,7 +83,10 @@ public sealed class ForgottenSecretsTests
                     for (int i = 0; i < length / sizeof(ulong); i++)
                     {
                         if (isMaybe[(ushort)room[i]] && _made.Contains(room[i] ^ Mask) && (nuint)(at + i * sizeof(ulong)) - (nuint)room >= Room)
+                        {
                             found.Add(room[i] ^ Mask);
+                            _where.Add($"number {_order.IndexOf(room[i] ^ Mask) + 1} of {_order.Count}, {(to == long.MaxValue ? $"in {words[^1]}" : $"{to - at - i * sizeof(ulong):N0} bytes below the first")}");
+                        }
                     }
                 }
             }
@@ -101,6 +115,8 @@ public sealed class ForgottenSecretsTests
         {
             does(); // and the second time, nothing is to be compiled, which takes much of the stack
             _made.Clear();
+            _order.Clear();
+            _where.Clear();
             GC.Collect();
             Assert.True(GC.TryStartNoGCRegion(64 << 20));
             long top = 0;
@@ -257,7 +273,7 @@ public sealed class ForgottenSecretsTests
             carrier.Keys.ForEach(static k => k.Dispose());
         });
         Assert.InRange(made, 20, 60);
-        Assert.Equal(0, left);
+        IsNone(left);
     }
 
     /// <summary>A client that goes on with a session, whose secret is what the others come from.</summary>
@@ -296,7 +312,7 @@ public sealed class ForgottenSecretsTests
             CryptographicOperations.ZeroMemory(server);
         });
         Assert.InRange(made, 12, 20);
-        Assert.Equal(0, left);
+        IsNone(left);
     }
 
     /// <summary>
@@ -336,7 +352,7 @@ public sealed class ForgottenSecretsTests
             CryptographicOperations.ZeroMemory(secret);
             keys.Dispose();
         });
-        Assert.Equal(0, left);
+        IsNone(left);
     }
 
     /// <summary>A secret that is no longer to be, or is only on its way: what makes it cleans behind itself, each time, and whatever has it then.</summary>
@@ -432,20 +448,20 @@ public sealed class ForgottenSecretsTests
             _ => throw new ArgumentOutOfRangeException(nameof(step)),
         };
         RandomNumberGenerator.Fill(secret);
-        Action next = prepare();
-        bool isSecond = false;
+        Action next = static () => { };
+        bool isLookedAt = false; // each other time, and then it makes nothing beside
         (int left, int made) = CountAfter(() =>
         {
-            Action now = next;
-            if (!isSecond)
+            Action now = isLookedAt ? next : prepare();
+            if (!isLookedAt)
                 next = prepare();
-            isSecond = !isSecond;
+            isLookedAt = !isLookedAt;
             Note(secret);
             now();
         }, onStack: true);
         kept.ForEach(static k => k.Dispose());
         Assert.InRange(made, 1, 40);
-        Assert.Equal(0, left);
+        IsNone(left);
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_firstSent")]

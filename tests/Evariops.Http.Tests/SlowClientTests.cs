@@ -166,7 +166,13 @@ public sealed class SlowClientTests
         connection.Wait(1);
         Assert.Equal([(RstStream, 1, 8)], Read(connection.TakeAnswer()).Select(static f => (f.Type, f.Stream, (int)f.Payload[3])));
         await connection.SendAsync(Get(3, "/"));
-        Assert.Contains(Read(connection.TakeAnswer()), static f => f is { Type: Data, Stream: 3 });
+        for (int i = 0; i < 1000 && !got.Exists(static f => f is { Type: Data, Stream: 3 }); i++)
+        {
+            await Task.Delay(1, TestContext.Current.CancellationToken); // the handler of the first may be there, to hear that it is over: it answers for this one then
+            got.AddRange(Read(connection.TakeAnswer()));
+        }
+
+        Assert.Contains(got, static f => f is { Type: Data, Stream: 3 });
         Assert.Null(connection.Aborted);
     }
 

@@ -114,17 +114,14 @@ public sealed class TlsCertificateTests
         Assert.Same(before, certificate.Identity);
 
         (string text, string key) = one.Make();
+        Thread.Sleep(50); // the times of files move by steps, of a sixtieth of a second on Windows: each is to be written at its own
         File.WriteAllText(one.CertificateFile, text);
         certificate.Follow(); // it has changed since the last look: somebody writes
+        Thread.Sleep(50);
         File.WriteAllText(one.KeyFile, key);
         certificate.Follow(); // and again
         Assert.Same(before, certificate.Identity);
-        for (int i = 0; i < 200 && certificate.Identity == before; i++)
-        {
-            certificate.Follow();
-            Thread.Sleep(i); // Windows may tell a little later when a file was written
-        }
-
+        certificate.Follow();
         Assert.NotSame(before, certificate.Identity);
         before = certificate.Identity;
         certificate.Follow();

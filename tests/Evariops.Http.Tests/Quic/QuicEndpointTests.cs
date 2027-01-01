@@ -369,9 +369,13 @@ public abstract class QuicEndpointTests : IAsyncDisposable
 
         // One that brings back what it was given gets in, and so does OpenSSL, to its last byte
         byte[] token = retry[19..^16];
-        await _stranger.SendToAsync(Hello(101, token: token), _endpoint.Address, Cancelled);
         for (int i = 0; i < 500 && _endpoint.Known == Backlog; i++)
-            await Task.Delay(1, Cancelled);
+        {
+            if (i % 50 == 0)
+                await _stranger.SendToAsync(Hello(101, token: token), _endpoint.Address, Cancelled); // again, as a client does: after so many others, one may be lost
+            await Task.Delay(5, Cancelled);
+        }
+
         Assert.Equal(Backlog + 1, _endpoint.Known);
         await using OpenSslQuic client = await ConnectAsync();
         Assert.Equal("root"u8.ToArray(), await AskAsync(client));
