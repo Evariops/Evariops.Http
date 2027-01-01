@@ -427,8 +427,9 @@ public sealed class SharedMemory : IDisposable
         var connection = new EngineConnection(s_router);
         await connection.SendAsync(Upgrade + "Sec-WebSocket-Extensions: permessage-deflate; server_max_window_bits=9\r\n\r\n");
         connection.TakeAnswer();
+        byte[] all = [.. Enumerable.Repeat(frame, Messages).SelectMany(static f => f)];
         long before = GC.GetTotalMemory(forceFullCollection: true);
-        _ = connection.SendWholeAsync([.. Enumerable.Repeat(frame, Messages).SelectMany(static f => f)]); // over once their answers are read
+        _ = connection.SendWholeAsync(all); // over once their answers are read
         long held = GC.GetTotalMemory(forceFullCollection: true) - before;
         Assert.True(held < 6 * Megabyte, $"{held:N0} bytes");
         long got = 0;

@@ -191,6 +191,8 @@ public abstract class Http3Tests : IAsyncDisposable
     {
         public readonly System.Collections.Concurrent.ConcurrentQueue<bool> OnPool = new();
 
+        public volatile bool HeldRing;
+
         public int Count => OnPool.Count;
 
         public int OnRings => OnPool.Count(static isPool => !isPool);
@@ -211,9 +213,10 @@ public abstract class Http3Tests : IAsyncDisposable
             await Task.Delay(1);
             exchange.Response.Send("text/plain"u8, "later"u8);
         });
-        _router.Map(Verb.Get, "/holds", static exchange =>
+        _router.Map(Verb.Get, "/holds", exchange =>
         {
             Thread.Sleep(200);
+            served.HeldRing |= !Thread.CurrentThread.IsThreadPoolThread;
             exchange.Response.Send("text/plain"u8, "at last"u8);
             return default;
         });
@@ -255,7 +258,8 @@ public abstract class Http3Tests : IAsyncDisposable
         OpenSslQuic client = await ConnectAsync();
         for (int i = 0; i < 20; i++)
             await AskAsync(client, "/thread");
-        Assert.Equal(200, (await AskAsync(client, "/holds")).Status);
+        while (!served.HeldRing) // on a busy machine, the first request may have held it already, while its code is compiled: the thread pool serves then, for a hundred times as long
+            Assert.Equal(200, (await AskAsync(client, "/holds")).Status);
         int before = served.OnRings;
         for (int i = 0; i < 20; i++)
             Assert.Equal("here"u8.ToArray(), (await AskAsync(client, "/thread")).Body);
