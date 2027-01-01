@@ -123,27 +123,38 @@ public sealed class HeaderCompression
         }
     }
 
-    /// <summary>What the server writes is read back by a decoder, for as long as the connection lasts.</summary>
+    /// <summary>What the server writes is read back by a decoder, for as long as the connection lasts: few types or many, whatever the second, and when the client gives its table up meanwhile.</summary>
     [Theory]
-    [InlineData(4096u)]
-    [InlineData(0u)] // a client without a table
-    public void What_is_encoded_is_decoded(uint clientTable)
+    [InlineData(20, int.MaxValue)]
+    [InlineData(3, int.MaxValue)]
+    [InlineData(20, 0)] // a client without a table
+    [InlineData(3, 500)]
+    public void What_is_encoded_is_decoded(int types, int tableIsGivenUpAt)
+    {
+        for (int seed = 0; seed < 10; seed++)
+            EncodeAndDecode(types, tableIsGivenUpAt, new Random(seed));
+    }
+
+    private static void EncodeAndDecode(int types, int tableIsGivenUpAt, Random random)
     {
         var encoder = new HpackEncoder();
-        encoder.SetClientTable(clientTable);
         var decoder = new HpackDecoder();
-        var random = new Random(3);
-        for (int i = 0; i < 2_000; i++)
+        string[] some = [.. Enumerable.Range(0, types).Select(i => $"text/{new string('x', random.Next(1, 200))}{i}")];
+        int second = 0;
+        for (int i = 0; i < 1_000; i++)
         {
+            if (i == tableIsGivenUpAt)
+                encoder.SetClientTable(0);
+            if (random.Next(10) == 0)
+                second++;
             int status = random.Next(4) == 0 ? random.Next(201, 600) : 200;
-            string type = random.Next(5) == 0 ? "" : $"text/{new string('x', random.Next(1, 200))}{random.Next(20)}";
-            long length = random.Next(3) == 0 ? -1 : random.NextInt64(long.MaxValue);
+            string type = random.Next(5) == 0 ? "" : some[random.Next(types)];
+            long length = random.Next(3) == 0 ? -1 : random.Next(2) == 0 ? random.Next(12) : random.NextInt64(long.MaxValue);
             var block = new byte[HpackEncoder.MostBytes(type.Length)];
-            int size = encoder.Write(block, status, Encoding.ASCII.GetBytes(type), length);
-            string[] fields = Decode(decoder, Convert.ToHexString(block.AsSpan(0, size)));
-            Assert.Equal($":status: {status}", fields[0]);
-            Assert.StartsWith("date: ", fields[1]);
-            Assert.Equal([.. type.Length > 0 ? new[] { $"content-type: {type}" } : [], .. length >= 0 ? new[] { $"content-length: {length}" } : []], fields[2..]);
+            int size = encoder.Write(block, status, Encoding.ASCII.GetBytes(type), length, new Clock.Stamp(Encoding.ASCII.GetBytes($"the second {second}"), [], second));
+            Assert.Equal(
+                [$":status: {status}", $"date: the second {second}", .. type.Length > 0 ? new[] { $"content-type: {type}" } : [], .. length >= 0 ? new[] { $"content-length: {length}" } : []],
+                Decode(decoder, Convert.ToHexString(block.AsSpan(0, size))));
         }
     }
 }

@@ -62,6 +62,7 @@ internal sealed class Http2Connection
     private long _costs;                                  // of the streams themselves, with their heads
     private HeldShare _share;                             // of both, and of what the transport does not take
     private readonly HpackDecoder _decoder = new();
+    private readonly KnownHeads _known = new();
     private readonly HpackEncoder _encoder = new();
     private Outbox _out = new(), _sent = new();           // what is written, and what leaves meanwhile
     private readonly ITakesPieces? _taker;                // of the bodies, from where they are
@@ -215,8 +216,41 @@ internal sealed class Http2Connection
         if (!taken)
             return;
         Send();
+        GiveHeadBack();
         _holder = 0;
         _hold.Exit();
+    }
+
+    // The memory of a head goes from one request to the next, as long as there is one: most are answered before the next is read. Nothing is kept by a connection that waits
+
+    private Head? _head;
+
+    public Head RentHead()
+    {
+        if (_head is not { } head)
+            return Head.Rent();
+        _head = null;
+        return head;
+    }
+
+    public void ReturnHead(Head head)
+    {
+        if (_head is not null || !head.IsWorthKeeping)
+        {
+            head.Return();
+            return;
+        }
+
+        head.Clear();
+        _head = head;
+    }
+
+    private void GiveHeadBack()
+    {
+        if (_head is not { } head)
+            return;
+        _head = null;
+        head.Return();
     }
 
     // ---- Reading --------------------------------------------------------------------------------------------
@@ -292,6 +326,7 @@ internal sealed class Http2Connection
         _out.GiveUp(_isFlushing ? _sent : null);
         _share.TryHold(0);
         _isShareOver = true; // handlers that go on hold nothing more
+        GiveHeadBack();
         _holder = 0;
         if (taken)
             _hold.Exit();
@@ -597,12 +632,21 @@ internal sealed class Http2Connection
 
         Http2Stream stream = _spare.TryPop(out Http2Stream? spare) ? spare : new Http2Stream(this);
         stream.Begin(id, _clientWindow, StreamWindow, ends);
-        _decoder.Decode(block, stream);
+        uint version = _decoder.Version;
+        bool isValid = _known.TryTell(block, ends, version, stream);
+        if (!isValid)
+        {
+            _decoder.Decode(block, stream);
+            isValid = stream.IsValid();
+            if (isValid && version == _decoder.Version)
+                _known.Read(block, ends, version, stream);
+        }
+
         if (stream.TooLarge)
             Noise(NoiseOfLargeHead);
         else if (_noise > 0)
             _noise--;
-        if (!stream.IsValid())
+        if (!isValid)
             Refuse(stream, Http2Error.Protocol);
         else if (_streams.Count >= MostStreams || _isStopping || !Counts(stream.Cost))
             Refuse(stream, Http2Error.RefusedStream);
@@ -992,10 +1036,27 @@ internal sealed class Http2Connection
     /// <summary>The client may send its body: the head that ends the request comes later.</summary>
     public void WriteContinue(int id) => WriteFrame(Headers, EndHeaders, id, [0x08, 3, (byte)'1', (byte)'0', (byte)'0']);
 
+    /// <summary>Whether its responses had this type before (<see cref="HpackEncoder.IsKnown"/>).</summary>
+    public bool IsKnown(ReadOnlySpan<byte> contentType) => _encoder.IsKnown(contentType);
+
+    /// <summary>A whole response that is short, its head and its body by one stroke.</summary>
+    public void WriteShort(Http2Stream stream, int status, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    {
+        Span<byte> span = _out.GetSpan(2 * FrameHeader + HpackEncoder.MostBytes(contentType.Length) + body.Length);
+        int size = _encoder.Write(span[FrameHeader..], status, contentType, body.Length, Clock.Now), id = stream.Id;
+        WriteHeader(span, size, Headers, EndHeaders, id);
+        Span<byte> rest = span[(FrameHeader + size)..];
+        WriteHeader(rest, body.Length, Data, EndStream, id);
+        body.CopyTo(rest[FrameHeader..]);
+        _out.Advance(2 * FrameHeader + size + body.Length);
+        Moved(stream, body.Length);
+    }
+
+    /// <summary>The head of a response, or what goes behind its body.</summary>
     public void WriteHeaders(int id, int status, ReadOnlySpan<byte> contentType, long length, ReadOnlySpan<byte> others, bool isLast)
     {
         Span<byte> span = _out.GetSpan(FrameHeader + HpackEncoder.MostBytes(contentType.Length) + others.Length);
-        int size = _encoder.Write(span[FrameHeader..], status, contentType, length);
+        int size = _encoder.Write(span[FrameHeader..], status, contentType, length, Clock.Now);
         others.CopyTo(span[(FrameHeader + size)..]);
         size += others.Length;
         if (size > MostFrame)

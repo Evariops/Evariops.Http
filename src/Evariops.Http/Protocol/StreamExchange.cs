@@ -54,7 +54,7 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
 
     protected void BeginHead(bool isEnded)
     {
-        Head = Head.Rent();
+        Head = RentHead();
         BeginTurn();
         _turn = default;
         _turn.HasRemoteEnded = isEnded;
@@ -62,14 +62,43 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
         _turn.Length = -1;
     }
 
+    /// <summary>The memory for a head, and what becomes of it afterwards.</summary>
+    private protected virtual Head RentHead() => Head.Rent();
+
+    private protected virtual void ReturnHead(Head head) => head.Return();
+
     protected void ReleaseHead()
     {
-        Head?.Return();
+        if (Head is not null)
+            ReturnHead(Head);
         Head = null!;
         _turn.Link?.Dispose(); // if whoever served it did not
         _turn.Link = null;
         _turn.Socket?.Release();
         _turn.Socket = null;
+    }
+
+    /// <summary>What a head has said, once it was found to be that of a request.</summary>
+    internal struct Said
+    {
+        public Asked Asked;
+        public long Length;
+        public int PathSize;
+    }
+
+    /// <summary>What its head has said, for the next one that is the same. None, of a request that is not like most.</summary>
+    public bool TryTell(out Said said)
+    {
+        said = new Said { Asked = WhatIsAsked, Length = _turn.Length, PathSize = _turn.PathSize };
+        return !_turn.IsTooLarge && !_turn.AsksForSocket && !_turn.IsTrailer;
+    }
+
+    /// <summary>It is as if that head had come, and had been read: its bytes and its fields are there (<see cref="Head"/>).</summary>
+    public void Hear(in Said said)
+    {
+        WhatIsAsked = said.Asked;
+        _turn.Length = said.Length;
+        _turn.PathSize = said.PathSize;
     }
 
     /// <summary>What ends the connection of a client that sends headers without end.</summary>

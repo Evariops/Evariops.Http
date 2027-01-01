@@ -26,10 +26,8 @@ internal abstract class ExchangeCore
     /// </summary>
     private struct Turn
     {
-        public int Target, TargetLength, Path, PathLength, QueryLength, Authority, AuthorityLength, RestAt; // in the head
-        public bool HasWrongPath;
-        public Verb Verb;
-        public string? UnknownVerb;
+        public Asked Asked;
+        public int RestAt; // in the head
         public Route? Route;
         public RouteValues Values;
         public long MostBody;
@@ -45,7 +43,19 @@ internal abstract class ExchangeCore
         public Hosting.RequestLog? Log;
     }
 
+    /// <summary>What the head says by itself: the same bytes say it again (<see cref="Http2.KnownHeads"/>).</summary>
+    internal struct Asked
+    {
+        public int Target, TargetLength, Path, PathLength, QueryLength, Authority, AuthorityLength; // in the head
+        public bool HasWrongPath;
+        public Verb Verb;
+        public string? UnknownVerb;
+    }
+
     private Turn _turn;
+
+    /// <inheritdoc cref="Asked"/>
+    private protected ref Asked WhatIsAsked => ref _turn.Asked;
 
     private protected ExchangeCore()
     {
@@ -142,35 +152,35 @@ internal abstract class ExchangeCore
     /// <inheritdoc cref="HttpRequest.Verb"/>
     internal Verb Verb
     {
-        get => _turn.Verb;
-        private protected set => _turn.Verb = value;
+        get => _turn.Asked.Verb;
+        private protected set => _turn.Asked.Verb = value;
     }
 
     /// <summary>The method of a request whose <see cref="Verb"/> is <see cref="Verb.Other"/>.</summary>
-    internal string? UnknownVerb => _turn.UnknownVerb;
+    internal string? UnknownVerb => _turn.Asked.UnknownVerb;
 
     private protected void SetVerb(ReadOnlySpan<byte> method)
     {
         Verb = Verbs.Parse(method);
-        _turn.UnknownVerb = Verb == Verb.Other ? Encoding.ASCII.GetString(method) : null;
+        _turn.Asked.UnknownVerb = Verb == Verb.Other ? Encoding.ASCII.GetString(method) : null;
     }
 
     /// <inheritdoc cref="HttpRequest.Path"/>
-    internal ReadOnlySpan<byte> Path => Head.Bytes.AsSpan(_turn.Path, _turn.PathLength);
+    internal ReadOnlySpan<byte> Path => Head.Bytes.AsSpan(_turn.Asked.Path, _turn.Asked.PathLength);
 
     /// <inheritdoc cref="HttpRequest.Target"/>
-    internal ReadOnlySpan<byte> Target => Head.Bytes.AsSpan(_turn.Target, _turn.TargetLength);
+    internal ReadOnlySpan<byte> Target => Head.Bytes.AsSpan(_turn.Asked.Target, _turn.Asked.TargetLength);
 
     /// <inheritdoc cref="HttpRequest.Query"/>
-    internal ReadOnlySpan<byte> Query => _turn.QueryLength == 0 ? default : Head.Bytes.AsSpan(_turn.Target + _turn.TargetLength - _turn.QueryLength, _turn.QueryLength);
+    internal ReadOnlySpan<byte> Query => _turn.Asked.QueryLength == 0 ? default : Head.Bytes.AsSpan(_turn.Asked.Target + _turn.Asked.TargetLength - _turn.Asked.QueryLength, _turn.Asked.QueryLength);
 
     /// <inheritdoc cref="HttpRequest.Authority"/>
-    internal ReadOnlySpan<byte> Authority => _turn.AuthorityLength > 0 ? Head.Bytes.AsSpan(_turn.Authority, _turn.AuthorityLength) : TryGetHeader("host"u8, out ReadOnlySpan<byte> host) ? host : default;
+    internal ReadOnlySpan<byte> Authority => _turn.Asked.AuthorityLength > 0 ? Head.Bytes.AsSpan(_turn.Asked.Authority, _turn.Asked.AuthorityLength) : TryGetHeader("host"u8, out ReadOnlySpan<byte> host) ? host : default;
 
     private protected void SetAuthority(int at, int length)
     {
-        _turn.Authority = at;
-        _turn.AuthorityLength = length;
+        _turn.Asked.Authority = at;
+        _turn.Asked.AuthorityLength = length;
     }
 
     /// <inheritdoc cref="HttpRequest.Rest"/>
@@ -184,21 +194,21 @@ internal abstract class ExchangeCore
     internal ref RouteValues Values => ref _turn.Values;
 
     /// <summary>Whether an escape of the path is not whole: it is as it was sent, and is that of nothing.</summary>
-    internal bool HasWrongPath => _turn.HasWrongPath;
+    internal bool HasWrongPath => _turn.Asked.HasWrongPath;
 
     /// <summary>Whether the path is not written as it was sent, for it had another form.</summary>
-    internal bool HasOtherPath => _turn.Path != _turn.Target;
+    internal bool HasOtherPath => _turn.Asked.Path != _turn.Asked.Target;
 
     private protected void SetTarget(int at, int length)
     {
         ReadOnlySpan<byte> target = Head.Bytes.AsSpan(at, length);
         int question = target.IndexOf((byte)'?');
-        (_turn.Target, _turn.TargetLength) = (at, length);
-        _turn.Path = at;
-        _turn.PathLength = question < 0 ? length : question;
-        _turn.QueryLength = question < 0 ? 0 : length - question - 1;
-        _turn.HasWrongPath = false;
-        if (UriText.MayNotBeNormal(target[.._turn.PathLength]))
+        (_turn.Asked.Target, _turn.Asked.TargetLength) = (at, length);
+        _turn.Asked.Path = at;
+        _turn.Asked.PathLength = question < 0 ? length : question;
+        _turn.Asked.QueryLength = question < 0 ? 0 : length - question - 1;
+        _turn.Asked.HasWrongPath = false;
+        if (UriText.MayNotBeNormal(target[.._turn.Asked.PathLength]))
             NormalizePath();
     }
 
@@ -206,15 +216,15 @@ internal abstract class ExchangeCore
     private void NormalizePath()
     {
         Head head = Head;
-        if (_turn.PathLength > Watch.Limits.MaxRequestLineSize)
+        if (_turn.Asked.PathLength > Watch.Limits.MaxRequestLineSize)
             return; // it is refused for that
         int at = head.Used;
-        head.Ensure(at + _turn.PathLength);
-        _turn.HasWrongPath = !UriText.TryNormalize(Path, head.Bytes.AsSpan(at, _turn.PathLength), out int length);
+        head.Ensure(at + _turn.Asked.PathLength);
+        _turn.Asked.HasWrongPath = !UriText.TryNormalize(Path, head.Bytes.AsSpan(at, _turn.Asked.PathLength), out int length);
         if (HasWrongPath)
             return;
         head.Used = at + length;
-        (_turn.Path, _turn.PathLength) = (at, length);
+        (_turn.Asked.Path, _turn.Asked.PathLength) = (at, length);
     }
 
     /// <inheritdoc cref="HttpRequest.TryGetParameter(ReadOnlySpan{byte}, out ReadOnlySpan{byte})"/>

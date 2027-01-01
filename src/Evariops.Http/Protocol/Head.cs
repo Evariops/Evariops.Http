@@ -19,9 +19,16 @@ internal sealed class Head
         public int Name, NameLength, Value, ValueLength;
     }
 
-    public byte[] Bytes = new byte[1024];
+    public Head()
+        : this(new byte[1024], new Field[16])
+    {
+    }
+
+    private Head(byte[] bytes, Field[] fields) => (Bytes, Fields) = (bytes, fields);
+
+    public byte[] Bytes;
     public int Used;
-    public Field[] Fields = new Field[16];
+    public Field[] Fields;
     public int Count;
 
     /// <summary>Those that came behind the body, in the same bytes: none, for most requests.</summary>
@@ -53,12 +60,37 @@ internal sealed class Head
         _cookies = null;
     }
 
+    /// <summary>A copy of what it holds, in as much memory as that takes, or null: it is not like most.</summary>
+    public Head? Copy(int most)
+    {
+        if (_crumbCount > 0 || _trailerCount > 0 || Used + Count * Unsafe.SizeOf<Field>() > most)
+            return null;
+        return new Head(Bytes.AsSpan(0, Used).ToArray(), Fields.AsSpan(0, Count).ToArray()) { Used = Used, Count = Count, _cookieAt = _cookieAt };
+    }
+
+    /// <summary>Takes what such a copy holds. There is nothing here before.</summary>
+    public void CopyFrom(Head other)
+    {
+        Ensure(other.Used);
+        if (Fields.Length < other.Count)
+            Fields = new Field[Math.Max(other.Count, Fields.Length * 2)];
+        other.Bytes.AsSpan(0, other.Used).CopyTo(Bytes);
+        other.Fields.AsSpan(0, other.Count).CopyTo(Fields);
+        (Used, Count, _cookieAt) = (other.Used, other.Count, other._cookieAt);
+    }
+
+    /// <summary>The memory that it takes.</summary>
+    public int Size => Bytes.Length + Fields.Length * Unsafe.SizeOf<Field>();
+
     public void Return()
     {
         Clear();
-        if (Bytes.Length <= 8192)
+        if (IsWorthKeeping)
             s_spare.Give(this);
     }
+
+    /// <summary>Whether another request may have its memory: that of a large one would be kept for small ones.</summary>
+    public bool IsWorthKeeping => Bytes.Length <= 8192;
 
     public void Ensure(int size)
     {

@@ -118,9 +118,13 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     public long Waiting => _rest.Length;
 
+    private protected override Head RentHead() => connection.RentHead();
+
+    private protected override void ReturnHead(Head head) => connection.ReturnHead(head);
+
+    /// <summary>A request begins. The one before is over for its handler already, if it had one (<see cref="EndTurn"/>).</summary>
     public void Begin(int id, long sendWindow, int receiveWindow, bool isEnded)
     {
-        EndTurn();
         BeginHead(isEnded);
         _turn = default;
         _turn.Id = id;
@@ -366,8 +370,15 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         {
             if (IsAborted)
                 return;
-            Check(contentType, !body.IsEmpty, _turn.HasStarted);
+            Check(connection.IsKnown(contentType) ? default : contentType, !body.IsEmpty, _turn.HasStarted);
             bool hasBody = !body.IsEmpty && Verb != Verb.Head, waits = hasBody && !connection.MayWriteWhole(this, body.Length);
+            if (hasBody && !waits && _fields is not { Length: > 0 } && Log is null && connection.Watch.Announces is null)
+            {
+                connection.WriteShort(this, StatusToTell, contentType, body);
+                _turn.HasStarted = _turn.HasEnded = true;
+                return;
+            }
+
             if (waits && !connection.TryHold(body.Length))
             {
                 Refuse();

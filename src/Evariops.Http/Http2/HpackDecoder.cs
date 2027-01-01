@@ -25,6 +25,9 @@ internal sealed class HpackDecoder
     private readonly byte[] _bytes = new byte[TableSize * 2]; // of the entries, one after the other, never cut at the end
     private int _newest = -1, _count, _size, _most = TableSize, _writeAt;
 
+    /// <summary>Another, each time that the table changes: as long as it is the same, the same bytes say the same.</summary>
+    public uint Version { get; private set; }
+
     static HpackDecoder()
     {
         string[] fields =
@@ -80,6 +83,7 @@ internal sealed class HpackDecoder
                 if (!isFirst || size > TableSize)
                     throw new HeaderBlockException("The size of the table changes where it cannot.");
                 _most = size;
+                Version++;
                 Evict(0);
                 continue;
             }
@@ -156,6 +160,7 @@ internal sealed class HpackDecoder
     private void Add(ReadOnlySpan<byte> field, int nameLength, FieldKind kind, bool isValid)
     {
         int size = field.Length + Overhead;
+        Version++;
         Evict(size);
         if (size > _most)
             return; // larger than the table: it is empty now, and that is no error

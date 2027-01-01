@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Http2;
@@ -15,6 +16,11 @@ internal sealed class HpackEncoder
     {
         public byte[] Value;
         public int Number;
+
+        // What most responses of this type begin with, as it was written last: that they went well, the date and the type, by their numbers in the table. It is the same until a second has passed, or the table has changed
+        public ulong Start;
+        public int StartLength, StartAdded;
+        public long StartDate;
     }
 
     private readonly int[] _sizes = new int[TableSize / Overhead]; // of the entries in the table, by number
@@ -34,12 +40,50 @@ internal sealed class HpackEncoder
         _oldest = _added; // the client drops them all
         _size = 0;
         _dateOf = -1;
+        foreach (ref Known known in _types.AsSpan())
+            known.StartDate = -1; // it names what they held
     }
 
     /// <summary>The bytes this takes at most, with a type of <paramref name="contentType"/> bytes.</summary>
     public static int MostBytes(int contentType) => 96 + contentType;
 
-    public int Write(Span<byte> span, int status, ReadOnlySpan<byte> contentType, long length)
+    /// <summary>Whether this type was told already: it is one that a response may have.</summary>
+    public bool IsKnown(ReadOnlySpan<byte> contentType) => TypeOf(contentType) >= 0;
+
+    private int TypeOf(ReadOnlySpan<byte> contentType)
+    {
+        for (int i = 0; i < _typeCount; i++)
+        {
+            if (contentType.SequenceEqual(_types[i].Value))
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>Writes the fields of a head.</summary>
+    /// <param name="span">Where to, of <see cref="MostBytes"/> at least.</param>
+    /// <param name="status">Of the response.</param>
+    /// <param name="contentType">That of its body, or nothing.</param>
+    /// <param name="length">That of its body, or -1: it is not told.</param>
+    /// <param name="now">The second that it is (<see cref="Clock.Now"/>).</param>
+    public int Write(Span<byte> span, int status, ReadOnlySpan<byte> contentType, long length, Clock.Stamp now)
+    {
+        int type = TypeOf(contentType);
+        if (type >= 0 && status == 200)
+        {
+            ref Known known = ref _types[type];
+            if (known.StartAdded == _added && known.StartDate == now.Number)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(span, known.Start);
+                return length < 0 ? known.StartLength : WriteLengthOfBody(span, known.StartLength, length);
+            }
+        }
+
+        return WriteAnew(span, status, contentType, type, length, now);
+    }
+
+    private int WriteAnew(Span<byte> span, int status, ReadOnlySpan<byte> contentType, int type, long length, Clock.Stamp now)
     {
         int at = 0;
         if (_tellsSize)
@@ -61,7 +105,6 @@ internal sealed class HpackEncoder
             span[at++] = (byte)('0' + status % 10);
         }
 
-        Clock.Stamp now = Clock.Now;
         if (_dateOf == now.Number && _date >= _oldest)
         {
             at = WriteIndex(span, at, _date);
@@ -72,27 +115,44 @@ internal sealed class HpackEncoder
             _dateOf = _isOff ? -1 : now.Number;
         }
 
+        int added = _added;
         if (!contentType.IsEmpty)
-            at = WriteType(span, at, contentType);
-        if (length >= 0)
-        {
-            span[at] = 0x0F;
-            span[at + 1] = ContentLength - 15;
-            System.Buffers.Text.Utf8Formatter.TryFormat(length, span[(at + 3)..], out int digits);
-            span[at + 2] = (byte)digits;
-            at += 3 + digits;
-        }
-
-        return at;
+            at = WriteType(span, at, contentType, type);
+        if (status == 200 && type >= 0 && at <= sizeof(ulong) && added == _added && !_isOff)
+            Keep(ref _types[type], span[..at], now.Number);
+        return length < 0 ? at : WriteLengthOfBody(span, at, length);
     }
 
-    private int WriteType(Span<byte> span, int at, ReadOnlySpan<byte> contentType)
+    private void Keep(ref Known known, ReadOnlySpan<byte> start, long date)
     {
-        for (int i = 0; i < _typeCount; i++)
+        Span<byte> kept = stackalloc byte[sizeof(ulong)];
+        kept.Clear();
+        start.CopyTo(kept);
+        known.Start = BinaryPrimitives.ReadUInt64LittleEndian(kept);
+        (known.StartLength, known.StartAdded, known.StartDate) = (start.Length, _added, date);
+    }
+
+    private static int WriteLengthOfBody(Span<byte> span, int at, long length)
+    {
+        span[at] = 0x0F;
+        span[at + 1] = ContentLength - 15;
+        if (length < 10)
         {
-            ref Known known = ref _types[i];
-            if (!contentType.SequenceEqual(known.Value))
-                continue;
+            span[at + 2] = 1;
+            span[at + 3] = (byte)('0' + length);
+            return at + 4;
+        }
+
+        System.Buffers.Text.Utf8Formatter.TryFormat(length, span[(at + 3)..], out int digits);
+        span[at + 2] = (byte)digits;
+        return at + 3 + digits;
+    }
+
+    private int WriteType(Span<byte> span, int at, ReadOnlySpan<byte> contentType, int type)
+    {
+        if (type >= 0)
+        {
+            ref Known known = ref _types[type];
             return known.Number >= _oldest ? WriteIndex(span, at, known.Number) : WriteNew(span, at, ContentType, 12, contentType, out known.Number);
         }
 
