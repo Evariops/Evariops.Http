@@ -64,7 +64,7 @@ internal sealed class Http2Connection
     private readonly HpackDecoder _decoder = new();
     private readonly KnownHeads _known = new();
     private readonly HpackEncoder _encoder = new();
-    private Outbox _out = new(), _sent = new();           // what is written, and what leaves meanwhile
+    private Outbox _out, _sent;                           // what is written, and what leaves meanwhile
     private readonly ITakesPieces? _taker;                // of the bodies, from where they are
     private readonly int _perTurn, _mostData;             // of the bodies that wait, between two flushes, and in a frame
     private readonly Stack<Http2Stream> _spare = new();
@@ -96,7 +96,9 @@ internal sealed class Http2Connection
         _router = router;
         _watch = watch;
         _taker = watch.PiecesTo(output);
-        _perTurn = _taker is { ReadsLater: true } ? MostTurn : LeastTurn;
+        bool isReadLater = _taker is { ReadsLater: true };
+        (_out, _sent) = (new Outbox(isReadLater), new Outbox(isReadLater));
+        _perTurn = isReadLater ? MostTurn : LeastTurn;
         _mostData = Math.Min(MostFrame, (_taker?.AtOnce ?? int.MaxValue) - FrameHeader);
         watch.WaitsFor = WaitsFor;
     }

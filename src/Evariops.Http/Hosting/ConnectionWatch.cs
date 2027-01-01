@@ -88,6 +88,12 @@ public abstract class ConnectionWatch
     /// <summary>The connection, when it is on a ring, whoever serves its requests: it sends memory from where it is, and receives where it is told to. Null when it is not.</summary>
     internal virtual IRingConnection? OnRing => null;
 
+    /// <summary>
+    /// A moment (<see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>) by which the request that is served had come: what was found out of the system after it was so while its client waited for the response, and is not
+    /// asked again. <see cref="long.MaxValue"/>: nobody knows.
+    /// </summary>
+    internal virtual long CameBefore => long.MaxValue;
+
     /// <summary>What sends from where they are the bytes that go to <paramref name="output"/>, or null: they are to be written there.</summary>
     internal virtual ITakesPieces? PiecesTo(PipeWriter output) => output as ITakesPieces;
 

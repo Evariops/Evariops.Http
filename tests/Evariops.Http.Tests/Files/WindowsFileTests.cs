@@ -103,7 +103,7 @@ public sealed class WindowsFileTests
                 var cache = new FileCache();
                 await Task.Delay(250, TestContext.Current.CancellationToken);
                 foreach (string name in (string[])[path, path.ToUpperInvariant(), path.ToLowerInvariant()])
-                    Assert.Equal(FileCache.Found.Contents, cache.Find(FileNames.KeyOf(name), mayWait: true, out _));
+                    Assert.Equal(FileCache.Found.Contents, cache.Find(FileNames.KeyOf(name), default, long.MaxValue, mayWait: true, out _));
                 Assert.Equal((1, 1, 2), (cache.Count, cache.Misses, cache.Hits));
                 Assert.True(cache.Remove(path.ToUpperInvariant()));
                 formats.Add(drive.DriveFormat);

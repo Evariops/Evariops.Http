@@ -29,10 +29,11 @@ internal sealed class FileTable
         return file;
     }
 
-    /// <summary>The file of a path, whether it is still what the disk has or not. For who adds and removes.</summary>
+    /// <summary>The file of a path, whether it is still what the disk has or not.</summary>
     public KeptFile? Find(int hash, ReadOnlySpan<byte> path)
     {
-        KeptFile? file = _places[hash & (_places.Length - 1)];
+        KeptFile?[] places = Volatile.Read(ref _places);
+        KeptFile? file = Volatile.Read(ref places[hash & (places.Length - 1)]);
         while (file is not null && (file.Hash != hash || !FileNames.AreSame(path, file.Path, OperatingSystem.IsWindows())))
             file = file.Next;
         return file;

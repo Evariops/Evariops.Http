@@ -115,7 +115,7 @@ public static class StaticFiles
     {
         sent = default;
         OpenFile file = default;
-        switch (cache.Find(path, mayWait, out KeptFile? kept))
+        switch (cache.Find(path, isVariant ? path[..^Brotli.Length] : default, exchange.Watch.CameBefore, mayWait, out KeptFile? kept))
         {
             case FileCache.Found.Nothing:
             case FileCache.Found.File when !(file = Open(path, isVariant)).IsOpen:

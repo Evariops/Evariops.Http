@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Enumeration;
 using System.Text;
 using Evariops.Http.Protocol;
@@ -10,7 +11,7 @@ namespace Evariops.Http.Files;
 /// </summary>
 /// <remarks>
 /// What it has follows the disk: each time a file is asked for, the kernel is asked whether it is still the one that was read, one system call instead of the five that open it, measure it, read it and close
-/// it. A file that was replaced, written to or removed is never given as it was: nothing here is needed for that. On Windows, one that somebody writes to is seen to have changed once they close it. Any thread,
+/// it. It is asked once for all the requests that had come by then. A file that was replaced, written to or removed is never given as it was to who asks after that: nothing here is needed for it. On Windows, one that somebody writes to is seen to have changed once they close it. Any thread,
 /// several at once.
 /// </remarks>
 public sealed class FileCache
@@ -168,27 +169,44 @@ public sealed class FileCache
     }
 
     /// <summary>A file as it is on the disk now. It is read on the caller's thread, the first time and after each change.</summary>
-    /// <param name="mayWait">Whether that thread may wait for the disk: a ring's may not.</param>
     /// <param name="path">Its path, in UTF-8, without a 0: the kernel would read no further.</param>
+    /// <param name="variantOf">When it is the variant of another file, the path of that one: that there is none is remembered with it. Empty otherwise.</param>
+    /// <param name="cameBefore">When who asks for it had done so (<see cref="Hosting.ConnectionWatch.CameBefore"/>): what the disk was found to have after that is what it is given.</param>
+    /// <param name="mayWait">Whether that thread may wait for the disk: a ring's may not.</param>
     /// <param name="file">Its contents, when that is what was found. Nobody changes them any more: a response may be sent from them while the file is replaced, or leaves.</param>
-    internal Found Find(ReadOnlySpan<byte> path, bool mayWait, out KeptFile? file)
+    internal Found Find(ReadOnlySpan<byte> path, ReadOnlySpan<byte> variantOf, long cameBefore, bool mayWait, out KeptFile? file)
     {
-        file = null;
-        if (!FileIdentity.TryRead(path, out FileIdentity now))
-            return Found.Nothing;
         int hash = FileTable.HashOf(path);
-        if (TryGive(hash, now, out file))
+        if (_files.Find(hash, path) is { } kept && kept.WasSoAt >= cameBefore)
+        {
+            Use(file = kept);
+            return Found.Contents;
+        }
+
+        file = null;
+        KeptFile? whole = variantOf.IsEmpty ? null : _files.Find(FileTable.HashOf(variantOf), variantOf);
+        if (whole is not null && whole.HadNoVariantAt >= cameBefore)
+            return Found.Nothing;
+        long asked = Stopwatch.GetTimestamp();
+        if (!FileIdentity.TryRead(path, out FileIdentity now))
+        {
+            whole?.HadNoVariantAt = asked;
+            return Found.Nothing;
+        }
+
+        if (TryGive(path, hash, now, asked, out file))
             return Found.Contents;
         if (!MayKeep(path, now))
             return Found.File;
         lock (_loading[hash & (_loading.Length - 1)])
         {
-            if (TryGive(hash, now, out file))
+            if (TryGive(path, hash, now, asked, out file))
                 return Found.Contents; // somebody else has read it meanwhile
             Found found = Load(path, hash, mayWait, out file, out bool isSettled);
             if (found == Found.Contents)
             {
                 Interlocked.Increment(ref _misses);
+                file!.WasSoAt = asked;
                 if (isSettled)
                     Keep(file!, mayEvict: true);
             }
@@ -197,14 +215,21 @@ public sealed class FileCache
         }
     }
 
-    private bool TryGive(int hash, in FileIdentity now, out KeptFile? file)
+    private bool TryGive(ReadOnlySpan<byte> path, int hash, in FileIdentity now, long asked, out KeptFile? file)
     {
         file = _files.Find(hash, now);
         if (file is null)
             return false;
+        if (path.SequenceEqual(file.Path)) // and not another name of the same file, of which nothing was asked
+            file.WasSoAt = asked;
+        Use(file);
+        return true;
+    }
+
+    private void Use(KeptFile file)
+    {
         file.Use(Now);
         _hits.Add();
-        return true;
     }
 
     private bool MayKeep(ReadOnlySpan<byte> path, in FileIdentity file) => file.Size <= (ulong)MostPerFile && KeptFile.CostOf(path.Length, (long)file.Size) <= Capacity;

@@ -99,7 +99,8 @@ app.MapFiles("/images", "/srv/images", cache); // the same room for both
   of all.
 - **It is driven while it serves**: `Capacity` may be changed, and what is too much leaves at once; `Preload` reads a file or a directory, and makes no other leave; `Remove` and `Clear` give memory back.
 - **It says how it does**: `HeldBytes`, `Count`, `Hits`, `Misses` and `Evictions`. When as many leave as are read, what is asked for does not fit.
-- **It is never behind the disk.** Each request asks the kernel whether the file is still the one that was read. Nothing has to be removed because it changed.
+- **It is never behind the disk.** The kernel is asked whether the file is still the one that was read, once for all the requests that had come by then: whoever asks for it after a change has it as it is since. Nothing has to be
+  removed because it changed.
 
 What it does not do yet: weigh how often a file is asked for. A client that asks for every file once makes those leave that all the others want. Which file leaves is decided in one place (`RecencyOrder`), for that.
 

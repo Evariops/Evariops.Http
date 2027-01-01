@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Evariops.Http.Files;
 
@@ -11,7 +12,7 @@ public sealed class FileCacheTests : IDisposable
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
     private static string? Read(FileCache cache, string path) =>
-        cache.Find(FileNames.KeyOf(path), mayWait: true, out KeptFile? file) == FileCache.Found.Contents ? Encoding.UTF8.GetString(file!.Contents) : null;
+        cache.Find(FileNames.KeyOf(path), default, long.MaxValue, mayWait: true, out KeptFile? file) == FileCache.Found.Contents ? Encoding.UTF8.GetString(file!.Contents) : null;
 
     private string PathOf(string name) => Path.Combine(_directory, name);
 
@@ -60,6 +61,43 @@ public sealed class FileCacheTests : IDisposable
         Assert.Equal(0, cache.Evictions);
     }
 
+    /// <summary>The disk is asked once for all who had asked by then: they have what it had while they waited, and whoever asks after that has what it has now.</summary>
+    [Fact]
+    public async Task What_the_disk_had_is_for_who_had_asked_by_then()
+    {
+        string path = (await MakeAsync(3, "a"))[0], variant = path + ".br";
+        var cache = new FileCache();
+        long first = Stopwatch.GetTimestamp();
+        Assert.Equal("aaa", Ask(path, first));
+        Assert.Null(Ask(variant, first));
+        long second = Stopwatch.GetTimestamp();
+        File.WriteAllText(path, "changed");
+        File.WriteAllText(variant, "smaller");
+        Assert.Equal("aaa", Ask(path, first));
+        Assert.Null(Ask(variant, first));
+        Assert.Equal("changed", Ask(path, second));
+        Assert.Equal("smaller", Ask(variant, second));
+
+        await SettleAsync();
+        long third = Stopwatch.GetTimestamp();
+        Assert.Equal("changed", Ask(path, third));
+        Assert.Equal("smaller", Ask(variant, third));
+        third = Stopwatch.GetTimestamp();
+        Assert.Equal("changed", Ask(path, third)); // it is kept by now, and the disk is asked whether it is still so
+        Assert.Equal("smaller", Ask(variant, third));
+        long fourth = Stopwatch.GetTimestamp();
+        File.Delete(path);
+        File.Delete(variant);
+        Assert.Equal("changed", Ask(path, third));
+        Assert.Equal("smaller", Ask(variant, third));
+        Assert.Null(Ask(path, fourth));
+        Assert.Null(Ask(variant, fourth));
+        Assert.Null(Ask(path, long.MaxValue)); // nobody knows when
+
+        string? Ask(string name, long cameBefore) =>
+            cache.Find(FileNames.KeyOf(name), name == variant ? FileNames.KeyOf(path) : default, cameBefore, mayWait: true, out KeptFile? file) == FileCache.Found.Contents ? Encoding.UTF8.GetString(file!.Contents) : null;
+    }
+
     /// <summary>The same length, and the times put back: only which file it is tells, or the time of the change itself.</summary>
     [Theory]
     [InlineData(false)]
@@ -69,7 +107,7 @@ public sealed class FileCacheTests : IDisposable
         string[] paths = await MakeAsync(1000, "a", "b");
         DateTime written = File.GetLastWriteTimeUtc(paths[0]);
         var cache = new FileCache();
-        cache.Find(FileNames.KeyOf(paths[0]), mayWait: true, out KeptFile? held);
+        cache.Find(FileNames.KeyOf(paths[0]), default, long.MaxValue, mayWait: true, out KeptFile? held);
         if (isReplaced)
         {
             File.SetLastWriteTimeUtc(paths[1], written);
@@ -132,7 +170,7 @@ public sealed class FileCacheTests : IDisposable
         var cache = new FileCache();
         Assert.Null(Read(cache, _directory));
         Assert.Null(Read(cache, PathOf("none")));
-        Assert.Equal(FileCache.Found.Nothing, cache.Find([], mayWait: true, out _));
+        Assert.Equal(FileCache.Found.Nothing, cache.Find([], default, long.MaxValue, mayWait: true, out _));
         File.WriteAllText(PathOf("file"), "file");
         Assert.Null(Read(cache, PathOf("file") + "/below"));
         Assert.Null(Read(cache, "/" + new string('a', 10_000)));
@@ -188,7 +226,7 @@ public sealed class FileCacheTests : IDisposable
         string[] paths = await MakeAsync(1001, "a");
         foreach (FileCache cache in (FileCache[])[new(mostPerFile: 1000), new(capacity: 1001), new(capacity: 0)])
         {
-            Assert.Equal(FileCache.Found.File, cache.Find(FileNames.KeyOf(paths[0]), mayWait: true, out _));
+            Assert.Equal(FileCache.Found.File, cache.Find(FileNames.KeyOf(paths[0]), default, long.MaxValue, mayWait: true, out _));
             Assert.Equal((0, 0, 0), (cache.Count, cache.HeldBytes, cache.Misses));
         }
 
@@ -247,7 +285,7 @@ public sealed class FileCacheTests : IDisposable
     {
         string[] paths = await MakeAsync(100, "a", "b", "c");
         var cache = new FileCache();
-        cache.Find(FileNames.KeyOf(paths[0]), mayWait: true, out KeptFile? given);
+        cache.Find(FileNames.KeyOf(paths[0]), default, long.MaxValue, mayWait: true, out KeptFile? given);
         Read(cache, paths[1]);
         Read(cache, paths[2]);
         Assert.True(cache.Remove(paths[0]));
@@ -313,10 +351,10 @@ public sealed class FileCacheTests : IDisposable
                 await SettleAsync();
                 byte[] name = FileNames.KeyOf(path);
                 var cache = new FileCache();
-                Assert.Equal(FileCache.Found.OnDisk, cache.Find(name, mayWait: false, out _));
+                Assert.Equal(FileCache.Found.OnDisk, cache.Find(name, default, long.MaxValue, mayWait: false, out _));
                 Assert.Equal((0, 0), (cache.Count, cache.Misses));
-                Assert.Equal(FileCache.Found.Contents, cache.Find(name, mayWait: true, out _));
-                Assert.Equal(FileCache.Found.Contents, cache.Find(name, mayWait: false, out _));
+                Assert.Equal(FileCache.Found.Contents, cache.Find(name, default, long.MaxValue, mayWait: true, out _));
+                Assert.Equal(FileCache.Found.Contents, cache.Find(name, default, long.MaxValue, mayWait: false, out _));
                 Assert.Equal((1, 1, 1), (cache.Count, cache.Misses, cache.Hits));
                 File.Delete(path);
             }

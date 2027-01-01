@@ -25,6 +25,8 @@ internal sealed class RingConnection(IRingConnection connection, bool handlersMa
 
     internal override IRingConnection? OnRing => connection;
 
+    internal override long CameBefore => connection.CameBefore;
+
     internal override ITakesPieces? PiecesTo(PipeWriter output) => ReferenceEquals(output, connection.Output) ? this : base.PiecesTo(output);
 
     int ITakesPieces.Worth => 16 * 1024; // it copies nothing, but what is shorter costs less to copy than to wait for: it leaves with what else there is

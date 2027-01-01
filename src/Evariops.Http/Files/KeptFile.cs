@@ -28,6 +28,25 @@ internal sealed class KeptFile(byte[] path, int hash, FileIdentity identity, byt
     /// <summary>Its place there.</summary>
     public int Place;
 
+    private long _wasSoAt, _hadNoVariantAt;
+
+    /// <summary>
+    /// When the disk was last asked, and had this file by this name: the moment before it was. Whoever asked for it by then may have it. Two threads that say so at once may leave the earlier of both, and the disk is asked
+    /// once more.
+    /// </summary>
+    public long WasSoAt
+    {
+        get => Volatile.Read(ref _wasSoAt);
+        set => Volatile.Write(ref _wasSoAt, value);
+    }
+
+    /// <summary>The same of when it had no variant in Brotli beside it.</summary>
+    public long HadNoVariantAt
+    {
+        get => Volatile.Read(ref _hadNoVariantAt);
+        set => Volatile.Write(ref _hadNoVariantAt, value);
+    }
+
     /// <summary>What tells it from another version, for the clients that have one.</summary>
     public Validators Validators => new(_tag, _date, Identity.Modified);
 

@@ -117,6 +117,42 @@ public sealed class FilesOfDisksTests : IDisposable
         Assert.Equal(size > 1 << 20 ? (size / 2 + 1 > 1 << 20 ? 0 : 1) : 2, cache.Count);
     }
 
+    /// <summary>Many ask for a file that changes meanwhile, each time after it was left alone for long enough to be kept, or not: whoever asks once it has changed has it as it is since, or later.</summary>
+    [Theory]
+    [InlineData(By.Rings, 1)]
+    [InlineData(By.Rings, 2)]
+    [InlineData(By.Sockets, 1)]
+    public async Task Nobody_is_given_a_file_as_it_was_before_they_asked(By by, int major)
+    {
+        string path = Path.Combine(_onDisk, "a"), next = Path.Combine(_onDisk, "next");
+        int there = 0;
+        File.WriteAllText(path, "0");
+        await using HttpServer server = Start(new Router().Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(_onDisk)), by);
+        using var over = new CancellationTokenSource();
+        long answers = 0;
+        Task[] clients = [.. Enumerable.Range(0, 16).Select(_ => Task.Run(async () =>
+        {
+            while (!over.IsCancellationRequested)
+            {
+                int before = Volatile.Read(ref there);
+                int got = int.Parse(Encoding.ASCII.GetString(await GetAsync(server, "/files/a", new Version(major, major == 1 ? 1 : 0))), System.Globalization.CultureInfo.InvariantCulture);
+                Assert.True(got >= before, $"{got} once {before} was there");
+                Interlocked.Increment(ref answers);
+            }
+        }, Cancelled))];
+        for (int i = 1; i <= 9 && !clients.Any(static c => c.IsCompleted); i++)
+        {
+            File.WriteAllText(next, $"{i}");
+            File.Move(next, path, overwrite: true);
+            Volatile.Write(ref there, i);
+            await Task.Delay(i % 3 == 0 ? 20 : 160, Cancelled);
+        }
+
+        over.Cancel();
+        await Task.WhenAll(clients).WaitAsync(s_guard, Cancelled);
+        Assert.True(answers > 200, $"{answers}");
+    }
+
     /// <summary>By TLS its bytes have to be seen, wherever they come from.</summary>
     [Theory]
     [InlineData(By.Rings)]
