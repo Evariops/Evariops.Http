@@ -243,7 +243,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
                     ? endpoint.Listens(context)
                     : OperatingSystem.IsLinux() && context.Rings is not null
                     ? new RingListener(context.Rings.Listen(where), _options.HandlersMayBlock, _stopping.Token)
-                    : new SocketListener(where, _options.Backlog, _stopping.Token, Tell);
+                    : new SocketListener(where, _options.Backlog, _stopping.Token, _journal.FailedAgain);
             }
             catch (SocketException e) when (tries is > 1 and < MostTries && e.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
             {
@@ -296,8 +296,9 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             MaxReadBufferSize = SocketListener.MostUnread,
             MaxUnsentSize = SocketListener.MostUnsent,
             ResumeOnThreadPool = _options.HandlersMayBlock,
+            KeepAlive = SocketListener.AskedAfter,
             CloseTimeout = null, // its connections are looked at as they end too (ServerConnection.Tick)
-            Failed = Tell,
+            Failed = _journal.FailedAgain,
         });
 
     /// <summary>It may go on on a ring that accepts: each connection is handed to the thread pool, and goes to its own ring as soon as it waits.</summary>

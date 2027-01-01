@@ -90,6 +90,8 @@ internal sealed class SocketConnection : ByteConnection, IDuplexPipe
         try
         {
             _socket.NoDelay = true;
+            if (OperatingSystem.IsWindows())
+                SocketListener.AskWhetherItIsThere(_socket); // elsewhere, it was born with it
         }
         catch (Exception e) when (e is SocketException or ObjectDisposedException)
         {

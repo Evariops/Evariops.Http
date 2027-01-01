@@ -90,6 +90,31 @@ internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = nul
         }
     }
 
+    private const int MostRepeated = 8; // that go wrong together
+
+    private sealed class Said(string what, long at)
+    {
+        public readonly string What = what;
+        public readonly long At = at;
+    }
+
+    private readonly Said?[] _said = new Said?[MostRepeated]; // the last ones
+    private int _next = -1;
+
+    /// <summary>What a listener or a ring lacks, or the system does not do for it. That is tried again ten times a second, and the log would say nothing else: the same words have a line each minute at the most.</summary>
+    public void FailedAgain(Exception exception)
+    {
+        long now = _clock.GetTimestamp();
+        for (int i = 0; i < _said.Length; i++)
+        {
+            if (Volatile.Read(ref _said[i]) is { } said && said.What == exception.Message && _clock.GetElapsedTime(said.At, now) < s_apart)
+                return;
+        }
+
+        Volatile.Write(ref _said[(uint)Interlocked.Increment(ref _next) % MostRepeated], new Said(exception.Message, now));
+        ServerFailed(exception);
+    }
+
     // ---- Certificates --------------------------------------------------------------------------------------------
 
     [LoggerMessage(20, LogLevel.Information, "The certificate {File} is renewed: it is good until {NotAfter:u}")]

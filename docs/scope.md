@@ -254,6 +254,10 @@ below them could still fill the memory, so there is a bound for all of them toge
   leave a response for later, and go on with the rest. The kernel tells what was taken: what that of the
   client has acknowledged. It is asked once a second, and only of a client that keeps the server waiting.
 - **A WebSocket may be silent for as long as it likes, and has to be there**: it is asked by a ping after 30 seconds, and ends after 30 more without a word, unless its handler says otherwise.
+- **A client that is gone is found in two minutes**: one whose machine lost its power or its network never says so. After a minute without a word the kernel asks it, three times, and a handler that waits for it learns that it
+  has left. One that is there and has nothing to say is not concerned.
+- **The last files that the process may open are not for connections**, a sixteenth of them (`ulimit -n`, on Linux). .NET ends the process when it has none left for a thread: 1,300 clients that stay were the end of a server that
+  had 1,024. The kernel keeps those that come then, and they are served as others leave. The log says so, once a minute.
 - **The kernel holds little for who does not read**: 128 KB of a connection that are not on their way yet (`TCP_NOTSENT_LOWAT`), where it would take megabytes. A container pays for that memory too, so a
   connection whose client does not read counts for 128 KB more than its response.
 - **What comes and is not looked at stops at 64 KB** for each connection, and the kernel makes its client wait. What a client sent is forgotten as soon as its last response is written.

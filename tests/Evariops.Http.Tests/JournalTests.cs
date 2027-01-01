@@ -59,6 +59,28 @@ public sealed class JournalTests
         Assert.Equal("The TLS handshake with 10.0.0.3:1000 failed. One.", _book.Lines[1].Message);
     }
 
+    /// <summary>A server that lacks something tries ten times a second, maybe at several addresses. What goes wrong in another way has its line at once.</summary>
+    [Fact]
+    public void What_fails_again_and_again_has_one_line_a_minute()
+    {
+        var journal = new Journal(_book, _clock);
+        for (int i = 0; i < 590; i++)
+        {
+            journal.FailedAgain(new IOException("No file."));
+            journal.FailedAgain(new IOException("No memory."));
+            _clock.Now += TimeSpan.FromMilliseconds(100);
+        }
+
+        Assert.Equal(["No file.", "No memory."], _book.Failures.Select(static l => l.Exception!.Message));
+        _clock.Now += TimeSpan.FromSeconds(1);
+        journal.FailedAgain(new IOException("No file."));
+        Assert.Equal(3, _book.Failures.Length);
+
+        for (int i = 0; i < 100; i++)
+            journal.FailedAgain(new IOException($"{i}"));
+        Assert.Equal(103, _book.Failures.Length); // it keeps few of them, and hides none
+    }
+
     [Fact]
     public void What_was_counted_is_told_before_the_end()
     {
