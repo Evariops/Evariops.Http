@@ -295,9 +295,10 @@ public sealed class ConnectionLifeTests
         {
             streams.Add(_connection.Open(window: 1000));
             await streams[i].SendAsync(Get("/large"), ends: true);
+            for (int wait = 0; wait < 200 && Volatile.Read(ref _served) == i; wait++)
+                await Task.Delay(1, TestContext.Current.CancellationToken); // one after the other, up to the first that waits: those that begin at the same moment do not know of each other
         }
 
-        await WaitUntilAsync(() => Volatile.Read(ref _served) >= 3, seconds: 0);
         await Task.Delay(50, TestContext.Current.CancellationToken);
         Assert.InRange(Volatile.Read(ref _served), 3, 10);
         List<(long Type, byte[] Payload)>[] answers = await Task.WhenAll(streams.Select(static s => s.AnswerAsync()));

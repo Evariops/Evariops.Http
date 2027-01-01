@@ -101,7 +101,7 @@ public sealed class LentBodyTests
         if (what == "end")
         {
             await connection.LeaveAsync();
-            await connection.Served.WaitAsync(s_guard, Cancelled);
+            Assert.False(connection.Served.IsCompleted); // whoever has the transport next may say something there
         }
 
         Scribble();
@@ -109,6 +109,8 @@ public sealed class LentBodyTests
             await connection.SendAsync(Get(3, "/b"));
         Scribble();
         byte[] all = taker.TakeAll();
+        if (what == "end")
+            await connection.Served.WaitAsync(s_guard, Cancelled);
         Assert.Equal(Math.Min(length, 65_535), BodyOf(all, 1).Length);
         Assert.All(BodyOf(all, 1), static b => Assert.Equal((byte)'a', b));
         if (what == "reset") // else the first has taken the room of the connection, or most of it

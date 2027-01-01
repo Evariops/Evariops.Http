@@ -75,13 +75,14 @@ public sealed class ArchitectureTests
     private static readonly string[] s_goOnWithTheSame =
     [
         // A read of the body, by what each is made of. The object serves no other when its handler is done before the read (StreamExchange.EndTurn)
-        "ExchangeCore.LendNextAsync", "ExchangeCore.LendWholeAsync", "Http2Stream.ReadAsync", "Http2Stream.ReadWhole",
-        "Http3Stream.BlockAsync", "Http3Stream.NextFrameAsync", "Http3Stream.NextPieceAsync", "Http3Stream.PullAsync", "Http3Stream.ReadHereAsync", "Http3Stream.ReadOutAsync",
+        "ExchangeCore.LendNextAsync", "ExchangeCore.LendWholeAsync",
+        "Http3Stream.BlockAsync", "Http3Stream.NextFrameAsync", "Http3Stream.NextPieceAsync", "Http3Stream.PullAsync", "Http3Stream.ReadHereAsync", "StreamExchange.OutAsync",
         "Http3Stream.DrainAsync", // the end of the request itself, which is not over before
 
         // A connection of HTTP/1.1, which begins no request before the one before is over, and nobody reads nor writes any more (Http1Connection.GiveReadUp)
-        "ExchangeCore.ReadOverAsync", "Http1Connection.DropBody", "Http1Connection.End", "Http1Connection.Fill", "Http1Connection.FlushBehind", "Http1Connection.FlushOrThrow", "Http1Connection.FlushSlowly", "Http1Connection.GiveReadUp",
-        "Http1Connection.ReadMore", "Http1Connection.ReadSlowly", "Http1Connection.ReadWholeChunkedSlowly", "Http1Connection.ReadWholeSlowly", "Http1Connection.Refuse", "Http1Connection.RunAsync", "Http1Connection.WriteFileAsync",
+        "ExchangeCore.ReadOverAsync", "Http1Connection.BeOver", "Http1Connection.DropBody", "Http1Connection.End", "Http1Connection.Fill", "Http1Connection.FlushBehind", "Http1Connection.FlushSlowly", "Http1Connection.GiveReadUp",
+        "Http1Connection.ReadMore", "Http1Connection.ReadSlowly", "Http1Connection.ReadWholeChunkedSlowly", "Http1Connection.ReadWholeSlowly", "Http1Connection.Refuse", "Http1Connection.RunAsync", "Http1Connection.ServeAlone",
+        "Http1Connection.WriteFileNow",
     ];
 
     /// <summary>
@@ -104,12 +105,12 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
-    /// What may still have a thread wait for another. None of it is of HTTP/3, nor of a connection of QUIC: what is done to one goes by its <see cref="Lane"/>. This only ever gets shorter: what is new does without.
+    /// What may still have a thread wait for another. None of it is of a connection, whatever it speaks: what is done to one goes by its <see cref="Lane"/>. This only ever gets shorter: what is new does without.
     /// </summary>
     private static readonly string[] s_mayWait =
     [
         // What is done for each request, or for each connection
-        "ClientCounts: ConcurrentDictionary", "DotNetCryptography: ConcurrentBag", "FileCache: Lock", "HeldBytes: Monitor", "Http1Connection: Lock", "Http2Connection: Lock", "HttpServer: ConcurrentDictionary", "Sessions: Lock", "TlsPipe: Lock",
+        "ClientCounts: ConcurrentDictionary", "DotNetCryptography: ConcurrentBag", "FileCache: Lock", "HeldBytes: Monitor", "HttpServer: ConcurrentDictionary", "Sessions: Lock",
 
         // And as the server begins and ends, takes another certificate, or tells of a failure
         "DevelopmentCertificate: Thread", "HttpServer: Lock", "HttpServer: Task", "Journal: ConcurrentDictionary", "ServerIdentity: ConcurrentDictionary", "StandardError: Thread", "TlsCertificate: Lock",

@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Text;
+using Evariops.Http.Protocol;
 using Evariops.Http.Tests.Http3;
 using Evariops.Http.WebSockets;
 using static Evariops.Http.Tests.Http2.FrameClient;
@@ -296,7 +297,7 @@ public sealed class StaleExchangeTests
         }));
         var asked = new List<QuicInMemoryStream>();
         Assert.True(SpinWait.SpinUntil(() => quic.Lane.TryEnter(out _), TimeSpan.FromSeconds(20))); // for ever: each request is served by this thread
-        quic.Lane.LetHandlersIn(true);
+        using Lane.Guests guests = quic.Lane.LetHandlersIn();
         for (int i = 1; i <= 3; i++)
         {
             QuicInMemoryStream stream = quic.Open();

@@ -47,10 +47,8 @@ internal sealed class HpackEncoder
     /// <summary>The bytes this takes at most, with a type of <paramref name="contentType"/> bytes.</summary>
     public static int MostBytes(int contentType) => 96 + contentType;
 
-    /// <summary>Whether this type was told already: it is one that a response may have.</summary>
-    public bool IsKnown(ReadOnlySpan<byte> contentType) => TypeOf(contentType) >= 0;
-
-    private int TypeOf(ReadOnlySpan<byte> contentType)
+    /// <summary>The number of this type, if it was told already: it is one that a response may have then. Below 0: it was not, or is not kept.</summary>
+    public int TypeOf(ReadOnlySpan<byte> contentType)
     {
         for (int i = 0; i < _typeCount; i++)
         {
@@ -67,9 +65,11 @@ internal sealed class HpackEncoder
     /// <param name="contentType">That of its body, or nothing.</param>
     /// <param name="length">That of its body, or -1: it is not told.</param>
     /// <param name="now">The second that it is (<see cref="Clock.Now"/>).</param>
-    public int Write(Span<byte> span, int status, ReadOnlySpan<byte> contentType, long length, Clock.Stamp now)
+    public int Write(Span<byte> span, int status, ReadOnlySpan<byte> contentType, long length, Clock.Stamp now) => Write(span, status, contentType, TypeOf(contentType), length, now);
+
+    /// <summary>The same, for who knows the number of the type already (<see cref="TypeOf"/>).</summary>
+    public int Write(Span<byte> span, int status, ReadOnlySpan<byte> contentType, int type, long length, Clock.Stamp now)
     {
-        int type = TypeOf(contentType);
         if (type >= 0 && status == 200)
         {
             ref Known known = ref _types[type];

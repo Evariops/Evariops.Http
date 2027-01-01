@@ -77,7 +77,7 @@ public sealed class Neighbours
         })
         .Map(Verb.Post, "/unread", static exchange =>
         {
-            Tell(exchange, default);
+            Tell(exchange, default, withTrailers: false); // which may have come by then, or not
             return default;
         })
         .Map(Verb.Post, "/pieces", static async exchange =>
@@ -105,7 +105,7 @@ public sealed class Neighbours
         .Map(Verb.Get, "/waits", static _ => new ValueTask(new TaskCompletionSource().Task));
 
     /// <summary>All that a handler sees of a request.</summary>
-    private static void Tell(Exchange exchange, ReadOnlySpan<byte> body)
+    private static void Tell(Exchange exchange, ReadOnlySpan<byte> body, bool withTrailers = true)
     {
         var text = new StringBuilder($"{exchange.Request.Verb} {Encoding.Latin1.GetString(exchange.Request.Path)}?{Encoding.Latin1.GetString(exchange.Request.Query)}@{Encoding.Latin1.GetString(exchange.Request.Authority)}");
         for (int i = 0; i < exchange.Request.HeaderCount; i++)
@@ -115,7 +115,7 @@ public sealed class Neighbours
         }
 
         text.Append(CultureInfo.InvariantCulture, $"({Encoding.Latin1.GetString(body)})");
-        foreach (string name in (string[])["x-sum", "x-other", "x-1"])
+        foreach (string name in withTrailers ? (string[])["x-sum", "x-other", "x-1"] : [])
             text.Append(exchange.Request.TryGetTrailer(Encoding.ASCII.GetBytes(name), out ReadOnlySpan<byte> value) ? $"<{name}={Encoding.Latin1.GetString(value)}>" : "");
         exchange.Response.Send("text/plain"u8, Encoding.Latin1.GetBytes(text.ToString()));
     }

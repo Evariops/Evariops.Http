@@ -55,7 +55,15 @@ internal sealed class Signal(bool goesOnElsewhere = false) : IValueTaskSource
             return;
         }
 
+        Fail(why);
+    }
+
+    /// <param name="why">What whoever waits is told.</param>
+    /// <param name="here">As for <see cref="GoOn"/>.</param>
+    public void Fail(Exception why, bool here = false)
+    {
         IsAwaited = false;
+        _core.RunContinuationsAsynchronously = !here && goesOnElsewhere;
         _core.SetException(why);
     }
 

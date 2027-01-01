@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using Evariops.Http.Buffers;
 using Evariops.Http.WebSockets;
 
 namespace Evariops.Http.Protocol;
@@ -6,7 +8,12 @@ namespace Evariops.Http.Protocol;
 /// A request that is a stream among others, as HTTP/2 and HTTP/3 have them: what is a head of one, how its pieces make those of HTTP/1.1, and the
 /// WebSocket that it may become. How its bytes come and go is of each version.
 /// </summary>
-internal abstract class StreamExchange : ExchangeCore, IFieldSink
+/// <remarks>
+/// What is written is of the connection as soon as it is, for it is sent from there: that is done in its <see cref="Lane"/>, by what each version has that ends with <c>Here</c>. A handler that finds somebody else there
+/// leaves what it has written, and goes its way.
+/// </remarks>
+/// <param name="lane">That of its connection.</param>
+internal abstract class StreamExchange(Lane lane) : ExchangeCore, IFieldSink, IServesAgain
 {
     [Flags]
     private enum Seen : byte
@@ -31,6 +38,12 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
         public long Length;            // of the body, -1: not told
         public int ToAsk, ToAnswer;    // seconds
         public bool IsInsideMessage, IsToldToStop;
+
+        // The response, as whoever serves the request has said it: it may not have been written yet
+        public bool HasStarted, IsWhole;
+        public long ToWrite;           // of a body whose length was told, or below 0
+
+        public bool IsAborted;         // in the lane: it is over before its response
     }
 
     private Turn _turn;
@@ -74,12 +87,13 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
 
     protected void BeginHead(bool isEnded)
     {
+        Turns.Next();
         Head = RentHead();
         BeginTurn();
         _turn = default;
         _turn.HasRemoteEnded = isEnded;
         _turn.MostListSize = Watch.Limits.MaxRequestHeadersTotalSize;
-        _turn.Length = -1;
+        _turn.Length = _turn.ToWrite = -1;
     }
 
     /// <summary>The memory for a head, and what becomes of it afterwards.</summary>
@@ -87,8 +101,10 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
 
     private protected virtual void ReturnHead(Head head) => head.Return();
 
+    /// <summary>The request is over, and nothing is done for it from here on.</summary>
     protected void ReleaseHead()
     {
+        Turns.Next();
         if (Head is not null)
             ReturnHead(Head);
         Head = null!;
@@ -263,6 +279,239 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
 
     /// <summary>To a CONNECT, any 2xx says that it is open: a page that knows nothing of WebSockets does not say that.</summary>
     protected int StatusToTell => _turn.AsksForSocket && _turn.Socket is null && Status < 300 ? 400 : Status;
+
+    // ---- The response -----------------------------------------------------------------------------------------
+
+    /// <summary>The requests that it serves. What is left for one, or waits to go on with it, is of no other (<see cref="Claim"/>).</summary>
+    public Turns Turns { get; } = new();
+
+    /// <summary>That of its connection.</summary>
+    private protected Lane Lane => lane;
+
+    public bool IsAborted => _turn.IsAborted;
+
+    /// <summary>In the lane.</summary>
+    private protected void IsNowAborted() => _turn.IsAborted = true;
+
+    internal sealed override bool HasStarted => _turn.HasStarted;
+
+    /// <summary>Whether its handler has not given all of the body that it has told the length of.</summary>
+    private protected bool IsShort => _turn.ToWrite > 0 && Verb != Verb.Head;
+
+    internal static ClientGoneException Aborted() => new("The stream was reset.");
+
+    /// <summary>What a handler has asked to read. He is not to go on where somebody else has read it for him, whatever comes of it.</summary>
+    private protected ValueTask<ReadOnlyMemory<byte>> Out(ValueTask<ReadOnlyMemory<byte>> reading) => reading.IsCompletedSuccessfully && !Lane.KeepsHandlersOut ? reading : OutAsync(reading);
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<ReadOnlyMemory<byte>> OutAsync(ValueTask<ReadOnlyMemory<byte>> reading)
+    {
+        try
+        {
+            return await reading.ConfigureAwait(false);
+        }
+        finally
+        {
+            await Lane.OutAsync();
+        }
+    }
+
+    /// <summary>In the lane: the whole response. The body is given, and what is left of it goes.</summary>
+    private protected abstract void RespondHere(ReadOnlySpan<byte> contentType, Unsent body);
+
+    /// <summary>The same with a body that is the caller's again as soon as this returns, of a response that has not been said (<see cref="SaysAll"/>): that is for this to do.</summary>
+    private protected abstract void RespondHere(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body);
+
+    /// <summary>In the lane: the head of a response whose body comes in pieces.</summary>
+    private protected abstract void StartHere(ReadOnlySpan<byte> contentType, long length);
+
+    /// <summary>In the lane, before a piece of so many bytes. False: there is no room for it, and the stream is over.</summary>
+    private protected abstract bool TryBeginPiece(long length);
+
+    /// <summary>In the lane: what waits to leave, for a piece to be put behind it.</summary>
+    private protected abstract Unsent Waits { get; }
+
+    /// <summary>In the lane, once it is there. Over once there is room for the next.</summary>
+    private protected abstract ValueTask EndPiece();
+
+    /// <summary>In the lane: something has failed that is nobody's doing but ours.</summary>
+    private protected abstract void Break(Exception error);
+
+    internal sealed override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    {
+        if (Lane.TryEnter(out Lane.Turn turn))
+        {
+            using (turn)
+            {
+                if (!_turn.IsAborted)
+                    RespondHere(contentType, body);
+            }
+
+            return;
+        }
+
+        if (_turn.IsAborted)
+            return;
+        SaysAll(contentType, !body.IsEmpty);
+        Unsent copy = s_bodies.Take();
+        copy.Write(body);
+        _ = RespondLater(contentType.ToArray(), copy);
+    }
+
+    private protected sealed override void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body)
+    {
+        if (!_turn.IsAborted)
+        {
+            SaysAll(contentType, hasBody: true);
+            if (Lane.TryEnter(out Lane.Turn turn))
+            {
+                using (turn)
+                {
+                    if (!_turn.IsAborted)
+                        RespondHere(contentType, body);
+                }
+            }
+            else
+            {
+                Unsent given = s_bodies.Take();
+                body.MoveTo(given);
+                _ = RespondLater(contentType.ToArray(), given);
+            }
+        }
+
+        body.GiveUp();
+    }
+
+    /// <summary>The handler has said all of it: what it says from here on is refused, whether that has been written or not.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void SaysAll(ReadOnlySpan<byte> contentType, bool hasBody)
+    {
+        Check(contentType, hasBody, _turn.HasStarted);
+        _turn.HasStarted = _turn.IsWhole = true;
+    }
+
+    /// <summary>It is done behind what was left before. The end of the request, and whatever else is of the stream, comes behind it.</summary>
+    private async Task RespondLater(byte[] contentType, Unsent body)
+    {
+        using (await Lane.EnterAsync(new Claim(Turns)))
+        {
+            try
+            {
+                if (!_turn.IsAborted)
+                    RespondHere(contentType, body);
+            }
+            catch (Exception e)
+            {
+                Break(e); // nobody else hears of it
+            }
+        }
+
+        body.GiveUp();
+        s_bodies.Give(body);
+    }
+
+    internal sealed override void Start(ReadOnlySpan<byte> contentType, long length)
+    {
+        Check(contentType, hasBody: false, _turn.HasStarted);
+        if (HasNoBody)
+            length = 0;
+        (_turn.HasStarted, _turn.ToWrite) = (true, length);
+        if (Lane.TryEnter(out Lane.Turn turn))
+        {
+            using (turn)
+            {
+                if (!_turn.IsAborted)
+                    StartHere(contentType, length);
+            }
+        }
+        else
+        {
+            _ = StartLater(contentType.ToArray(), length);
+        }
+    }
+
+    private async Task StartLater(byte[] contentType, long length)
+    {
+        using (await Lane.EnterAsync(new Claim(Turns)))
+        {
+            try
+            {
+                if (!_turn.IsAborted)
+                    StartHere(contentType, length);
+            }
+            catch (Exception e)
+            {
+                Break(e);
+            }
+        }
+    }
+
+    internal sealed override ValueTask WriteAsync(BodyPiece piece)
+    {
+        CheckPiece(_turn.HasStarted && !_turn.IsWhole);
+        if (piece.Length == 0 || Verb == Verb.Head)
+        {
+            piece.GiveBack();
+            return default;
+        }
+
+        if (_turn.IsAborted)
+        {
+            piece.GiveBack();
+            throw Aborted();
+        }
+
+        if (_turn.ToWrite >= 0 && (_turn.ToWrite -= piece.Length) < 0)
+        {
+            piece.GiveBack();
+            throw new InvalidOperationException("The response is longer than was told.");
+        }
+
+        if (!Lane.TryEnter(out Lane.Turn turn))
+            return WriteLater(piece);
+        using (turn)
+        {
+            if (!_turn.IsAborted && TryBeginPiece(piece.Length))
+            {
+                piece.AddTo(Waits);
+                return EndPiece();
+            }
+        }
+
+        piece.GiveBack();
+        throw Aborted();
+    }
+
+    private ValueTask WriteLater(BodyPiece piece)
+    {
+        Unsent copy = s_bodies.Take();
+        piece.AddTo(copy); // of which nothing is kept once this returns
+        return WriteLater(copy);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask WriteLater(Unsent piece)
+    {
+        try
+        {
+            ValueTask room;
+            using (await Lane.EnterAsync(new Claim(Turns)))
+            {
+                if (_turn.IsAborted || !TryBeginPiece(piece.Length))
+                    throw Aborted();
+                piece.MoveTo(Waits);
+                room = EndPiece();
+            }
+
+            await room.ConfigureAwait(false);
+        }
+        finally
+        {
+            piece.GiveUp();
+            s_bodies.Give(piece);
+            await Lane.OutAsync(); // whatever becomes of it: the handler goes on behind this
+        }
+    }
 
     // ---- As a WebSocket ---------------------------------------------------------------------------------------
 

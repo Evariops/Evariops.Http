@@ -14,6 +14,9 @@ internal sealed class SlowTaker : PipeWriter, ITakesPieces
 
     public bool IsHeld => _over is not null;
 
+    /// <summary>The times that it has read what it was to send.</summary>
+    public int Taken { get; private set; }
+
     public int Worth => 0;
 
     public bool ReadsLater => true;
@@ -41,6 +44,7 @@ internal sealed class SlowTaker : PipeWriter, ITakesPieces
             _taken.Write(piece.Span);
         byte[] all = _taken.WrittenSpan.ToArray();
         _taken.Clear();
+        Taken += IsHeld ? 1 : 0;
         (TaskCompletionSource<FlushResult>? over, _over, Held) = (_over, null, []);
         over?.SetResult(default);
         return all;

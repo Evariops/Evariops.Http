@@ -60,10 +60,12 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private readonly ITakesPieces? _taker = output is IWritesWhole ? null : watch.PiecesTo(output); // of large bodies, from where they are
     private readonly IRingConnection? _ring = watch.OnRing is { } ring && ReferenceEquals(ring.Output, output) ? ring : null;
 
-    // What was answered before a handler that waits leaves meanwhile. That handler may go on elsewhere at that very moment, and begin its response
-    private Lock? _gate;
-    private bool _isShared;                    // there is something of that kind: whoever writes makes sure that nobody else does
-    private int _servedBy;                     // the thread that called the handler, and that has it leave: there, one comes after the other
+    // What was answered before a handler that waits leaves meanwhile, by the thread that called it (FlushBeside). The handler may go on elsewhere at that very moment, and have something to write or to have leave: it leaves that
+    // to the other, which does it before it goes on (TakesOver). Once that one is gone, all of it is the handler's
+    private Lane? _lane;                       // where both meet: made when there is something of that kind for the first time, and most connections have none
+    private Turns? _turns;                     // its requests, from the first of them on that left something there
+    private bool _isShared;                    // there is, and the handler has not taken over
+    private int _servedBy;                     // the thread that called it: there, one comes after the other
     private ValueTask<FlushResult>? _beside;   // it has not left yet
 
     private long _cameBefore;       // the requests that are served now (ConnectionWatch.CameBefore)
@@ -78,6 +80,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         public long Length;          // of its body, -1: not given
         public long BodyLeft;
         public bool IsChunked, IsCoded, AwaitsContinue, IsOld, HasWaitedForBody;
+        public bool AsksToUpgrade;
         public bool KeepsAlive;
         public Chunks Chunks;
         public long Held;            // of the buffer, what the last read gave to the handler
@@ -100,6 +103,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private void BeginRequest()
     {
         BeginTurn();
+        _turns?.Next();
         _turn = default;
         _turn.Length = -1;
         _turn.KeepsAlive = true;
@@ -223,6 +227,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         {
             _turn.Link?.Dispose(); // if its handler did not
             EndTurn();
+            if (_beside is not null || _lent is not null)
+                await BeOver().ConfigureAwait(false);
             _share.TryHold(0);
             watch.Waits(ConnectionWatch.For.Nothing);
             if (_turn.Stage != Stage.Upgraded)
@@ -262,8 +268,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 return true;
             watch.Waits(ConnectionWatch.For.Nothing); // what the handler waits for, it says
             if (_isShared = _unflushed || _beside is not null)
-                (_gate, _servedBy) = (_gate ?? new Lock(), Environment.CurrentManagedThreadId);
-            served = Serve();
+                (_lane, _servedBy) = (_lane ?? new Lane(), Environment.CurrentManagedThreadId);
+            served = _isShared && _turn.AsksToUpgrade ? ServeAlone() : Serve();
             if (!served.IsCompletedSuccessfully || _turn.Stage != Stage.Whole || !_turn.KeepsAlive || BodyLeftUnread || IsReading || _lent is not null || output.UnflushedBytes >= MostUnflushed)
                 return false;
             EndTurn();
@@ -274,6 +280,16 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     /// <summary>Whether the client still sends a body that the handler has not read to its end, or was not given to it whole.</summary>
     private bool BodyLeftUnread => _turn.IsChunked ? !_turn.Chunks.IsOver || _turn.Given > 0 : _turn.BodyLeft != _turn.Held;
+
+    /// <summary>What may become a WebSocket has the connection to itself: nothing of the requests that came before it is on its way any more.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask ServeAlone()
+    {
+        _isShared = false;
+        if (!await Flush().ConfigureAwait(false))
+            throw new ClientGoneException(Gone);
+        await Serve().ConfigureAwait(false);
+    }
 
     /// <summary>What a handler throws at once is told as what it throws later.</summary>
     private ValueTask Serve()
@@ -756,9 +772,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 _turn.AwaitsContinue = !_turn.IsOld;
                 break;
             case 10 when Ascii.EqualsIgnoreCase(name, "connection"u8):
-                if (Grammar.Has(value, "close"u8))
-                    _turn.KeepsAlive = false;
-                else if (_turn.IsOld && Grammar.Has(value, "keep-alive"u8))
+                if (!Ascii.EqualsIgnoreCase(value, "keep-alive"u8)) // as most say that say something
+                    TakeConnection(value);
+                else if (_turn.IsOld)
                     _turn.KeepsAlive = true;
                 break;
             case 14 when Ascii.EqualsIgnoreCase(name, "content-length"u8):
@@ -774,6 +790,16 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                     TakeCodings(value);
                 break;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TakeConnection(ReadOnlySpan<byte> value)
+    {
+        if (Grammar.Has(value, "close"u8))
+            _turn.KeepsAlive = false;
+        else if (_turn.IsOld && Grammar.Has(value, "keep-alive"u8))
+            _turn.KeepsAlive = true;
+        _turn.AsksToUpgrade |= Grammar.Has(value, "upgrade"u8);
     }
 
     /// <summary>Codings of the body that this server does not know. Chunks have to be the last, once: they tell where it ends, and nothing else does (RFC 9112, 6.3).</summary>
@@ -847,9 +873,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask Fill(PooledBuffer whole, int length)
     {
-        AskForBody();
-        if (_unflushed && !await Flush().ConfigureAwait(false))
-            throw new ClientGoneException(Gone);
+        await AskForBody().ConfigureAwait(false);
         HoldBody(0);
         input.AdvanceTo(_buffer.Start, _buffer.End);
         _buffer = default;
@@ -993,9 +1017,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask ReadMore()
     {
-        AskForBody();
-        if (_unflushed && !await Flush().ConfigureAwait(false))
-            throw new ClientGoneException(Gone);
+        await AskForBody().ConfigureAwait(false);
         long had = _buffer.Length;
         HoldBody(had);
         input.AdvanceTo(_buffer.Start, _buffer.End);
@@ -1034,23 +1056,19 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private const string Gone = "The client is gone.", Short = "The body ended before its end.", Over = "The request is over.";
 
-    /// <summary>A client that waits to be told sends its body from now on.</summary>
-    private void AskForBody()
+    /// <summary>Before more of a body is waited for: a client that waits to be told sends it from now on, and has all that there is for it.</summary>
+    private ValueTask AskForBody() => TakesOver() ? AskForBodyNow() : Later(AskForBodyNow);
+
+    private ValueTask AskForBodyNow()
     {
-        if (!_turn.AwaitsContinue || _turn.Stage != Stage.Nothing)
-            return;
-        _turn.AwaitsContinue = false;
-        if (!IsApart)
+        if (_turn.AwaitsContinue && _turn.Stage == Stage.Nothing)
         {
-            Write(Continue);
-            return;
+            _turn.AwaitsContinue = false;
+            Write("HTTP/1.1 100 Continue\r\n\r\n"u8);
         }
 
-        lock (_gate!)
-            Write(Continue);
+        return FlushAllNow();
     }
-
-    private static ReadOnlySpan<byte> Continue => "HTTP/1.1 100 Continue\r\n\r\n"u8;
 
     /// <summary>What there is of a body is held until the rest has come, with so many bytes <paramref name="beside"/> it.</summary>
     private void HoldBody(long beside)
@@ -1076,7 +1094,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             WriteField(_trailers ??= new PooledBuffer(), name, value);
     }
 
-    internal override ValueTask FlushAsync() => _unflushed ? FlushOrThrow() : default;
+    internal override ValueTask FlushAsync() => TakesOver() ? FlushAllNow() : Later(FlushAllNow);
+
+    private ValueTask FlushAllNow() => _unflushed ? FlushOrThrow() : default;
 
     private static void WriteField(PooledBuffer fields, ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
@@ -1089,24 +1109,99 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         fields.Advance(length);
     }
 
-    /// <summary>Whether what was answered before may be leaving right now, by another thread than this one: until the handler has begun its response.</summary>
-    private bool IsApart => _isShared && Environment.CurrentManagedThreadId != _servedBy;
+    /// <summary>
+    /// What is written is the handler's from here on, until it is done. False: another thread has what was answered before leave at this very moment. Whatever the handler does then is left to that one (<see cref="Later"/> and
+    /// those after it), which does it in its order, and before it goes on with the connection: nothing of it is still to come once the request is over.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TakesOver()
+    {
+        if (!_isShared)
+            return true;
+        if (Environment.CurrentManagedThreadId != _servedBy)
+            return TakesOverElsewhere();
+        _isShared = false;
+        return true;
+    }
+
+    private bool TakesOverElsewhere()
+    {
+        if (!_lane!.TryEnter(out Lane.Turn turn)) // or something that this handler has left is not done yet
+            return false;
+        using (turn)
+            _isShared = false;
+        return true;
+    }
+
+    private Lane.Entry EnterAsync() => _lane!.EnterAsync(new Claim(_turns ??= new Turns()));
+
+    /// <summary>Has something begun in the place of the handler, which goes on elsewhere once that is over.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask Later(Func<ValueTask> does)
+    {
+        try
+        {
+            ValueTask begun;
+            using (await EnterAsync())
+                begun = does();
+            await begun.ConfigureAwait(false);
+        }
+        finally
+        {
+            await _lane!.OutAsync();
+        }
+    }
 
     internal override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
-        if (!IsApart)
+        Check(contentType, !body.IsEmpty, _turn.Stage != Stage.Nothing);
+        if (TakesOver())
         {
             RespondNow(contentType, body);
             return;
         }
 
-        lock (_gate!)
-            RespondNow(contentType, body);
+        Unsent copy = s_bodies.Take();
+        copy.Write(body);
+        RespondLater(contentType, copy);
+    }
+
+    private void RespondLater(ReadOnlySpan<byte> contentType, Unsent body)
+    {
+        _turn.Stage = Stage.Whole; // it is said, whenever it is written
+        _ = RespondLater(contentType.ToArray(), body);
+    }
+
+    private async Task RespondLater(byte[] contentType, Unsent body)
+    {
+        using (await EnterAsync())
+        {
+            try
+            {
+                if (body.IsOne && body.Length < WorthKeeping)
+                    RespondNow(contentType, body.Whole);
+                else
+                    RespondPiecesNow(contentType, body);
+            }
+            catch (Exception e)
+            {
+                Break(e);
+            }
+        }
+
+        body.GiveUp();
+        s_bodies.Give(body);
+    }
+
+    /// <summary>Something has failed that is nobody's doing but ours, and nobody is there to hear of it.</summary>
+    private void Break(Exception error)
+    {
+        watch.Observer.Tell(error, null, watch.Client);
+        watch.Abort(CutReasons.NoWay);
     }
 
     private void RespondNow(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
-        Check(contentType, !body.IsEmpty, _turn.Stage != Stage.Nothing);
         if (Verb != Verb.Head && !MayKeep(body.Length))
         {
             RespondNoRoom();
@@ -1143,19 +1238,20 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private protected override void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body)
     {
-        if (!_isShared)
+        Check(contentType, hasBody: true, _turn.Stage != Stage.Nothing);
+        if (TakesOver())
         {
             RespondPiecesNow(contentType, body);
             return;
         }
 
-        lock (_gate!)
-            RespondPiecesNow(contentType, body);
+        Unsent given = s_bodies.Take();
+        body.MoveTo(given);
+        RespondLater(contentType, given);
     }
 
     private void RespondPiecesNow(ReadOnlySpan<byte> contentType, Unsent body)
     {
-        Check(contentType, hasBody: true, _turn.Stage != Stage.Nothing);
         bool lends = body.Length >= WorthKeeping && Verb != Verb.Head && (_beside is null || TookBeside()); // else its client does not take what came before
         if (Verb != Verb.Head && !MayKeep(lends ? body.Held : body.Length))
         {
@@ -1305,24 +1401,35 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     internal override void Start(ReadOnlySpan<byte> contentType, long length)
     {
-        if (!IsApart)
-        {
+        Check(contentType, hasBody: false, _turn.Stage != Stage.Nothing);
+        if (HasNoBody)
+            length = 0;
+        _turn.ToWrite = length;
+        _turn.Stage = length < 0 && !_turn.IsOld ? Stage.StartedInChunks : Stage.Started;
+        if (TakesOver())
             StartNow(contentType, length);
-            return;
-        }
+        else
+            _ = StartLater(contentType.ToArray(), length);
+    }
 
-        lock (_gate!)
-            StartNow(contentType, length);
+    private async Task StartLater(byte[] contentType, long length)
+    {
+        using (await EnterAsync())
+        {
+            try
+            {
+                StartNow(contentType, length);
+            }
+            catch (Exception e)
+            {
+                Break(e);
+            }
+        }
     }
 
     private void StartNow(ReadOnlySpan<byte> contentType, long length)
     {
-        Check(contentType, hasBody: false, _turn.Stage != Stage.Nothing);
-        if (HasNoBody)
-            length = 0;
         WriteHead(contentType, length);
-        _turn.ToWrite = length;
-        _turn.Stage = length < 0 && !_turn.IsOld ? Stage.StartedInChunks : Stage.Started;
         _unflushed = true;
     }
 
@@ -1335,34 +1442,87 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             return default;
         }
 
-        if (!MayKeep(piece.Length))
+        if (!TakesOver())
+            return WriteLater(piece);
+        if (BeginPiece(piece.Length) is { } why)
         {
             piece.GiveBack();
+            throw why;
+        }
+
+        foreach (ReadOnlySpan<byte> one in piece)
+            WriteSome(one);
+        piece.GiveBack();
+        return EndPiece();
+    }
+
+    private ValueTask WriteLater(BodyPiece piece)
+    {
+        Unsent copy = s_bodies.Take();
+        piece.AddTo(copy); // of which nothing is kept once this returns
+        return WriteLater(copy);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask WriteLater(Unsent piece)
+    {
+        try
+        {
+            ValueTask leaves;
+            using (await EnterAsync())
+            {
+                if (BeginPiece(piece.Length) is { } why)
+                    throw why;
+                foreach (ReadOnlyMemory<byte> one in piece.ShowAll(ref _pieces))
+                    WriteSome(one.Span);
+                Array.Clear(_pieces);
+                leaves = EndPiece();
+            }
+
+            await leaves.ConfigureAwait(false);
+        }
+        finally
+        {
+            piece.GiveUp();
+            s_bodies.Give(piece);
+            await _lane!.OutAsync();
+        }
+    }
+
+    /// <summary>What comes before so many bytes of a body. Why there is none, if there is not to be.</summary>
+    private Exception? BeginPiece(long length)
+    {
+        if (!MayKeep(length))
+        {
             watch.Cut(CutReasons.NoMemory);
-            throw new ClientGoneException(CutReasons.NoMemory);
+            return new ClientGoneException(CutReasons.NoMemory);
         }
 
         if (_turn.Stage == Stage.StartedInChunks)
         {
             Span<byte> size = output.GetSpan(20);
-            Utf8Formatter.TryFormat(piece.Length, size, out int digits, 'X');
+            Utf8Formatter.TryFormat(length, size, out int digits, 'X');
             "\r\n"u8.CopyTo(size[digits..]);
             output.Advance(digits + 2);
         }
-        else if (_turn.ToWrite >= 0 && (_turn.ToWrite -= piece.Length) < 0)
+        else if (_turn.ToWrite >= 0 && (_turn.ToWrite -= length) < 0)
         {
-            throw new InvalidOperationException("The response is longer than was told.");
+            return new InvalidOperationException("The response is longer than was told.");
         }
 
-        foreach (ReadOnlySpan<byte> one in piece)
-        {
-            if (one.Length >= 4096)
-                WriteLarge(one);
-            else
-                output.Write(one);
-        }
+        return null;
+    }
 
-        piece.GiveBack();
+    private void WriteSome(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length >= 4096)
+            WriteLarge(bytes);
+        else
+            output.Write(bytes);
+    }
+
+    private ValueTask EndPiece()
+    {
         if (_turn.Stage == Stage.StartedInChunks)
             output.Write("\r\n"u8);
         _unflushed = true;
@@ -1373,8 +1533,27 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     internal override bool TakesFiles => _ring is not null && watch.IsServedByRing;
 
     [SupportedOSPlatform("linux")]
+    internal override ValueTask<int> WriteFileAsync(RingFileSource file, long offset, long count) => TakesOver() ? WriteFileNow(file, offset, count) : WriteFileLater(file, offset, count);
+
+    [SupportedOSPlatform("linux")]
+    private async ValueTask<int> WriteFileLater(RingFileSource file, long offset, long count)
+    {
+        try
+        {
+            ValueTask<int> leaves;
+            using (await EnterAsync())
+                leaves = WriteFileNow(file, offset, count);
+            return await leaves.ConfigureAwait(false);
+        }
+        finally
+        {
+            await _lane!.OutAsync();
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    internal override async ValueTask<int> WriteFileAsync(RingFileSource file, long offset, long count)
+    private async ValueTask<int> WriteFileNow(RingFileSource file, long offset, long count)
     {
         // Nothing of it is in our memory, or 64 KB at the most, once a disk has brought them: that is not counted. But a client that takes nothing is given a minute, for each piece
         const int Longest = 128 * 1024;
@@ -1395,37 +1574,39 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         return length;
     }
 
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private async ValueTask FlushOrThrow()
+    private ValueTask FlushOrThrow()
     {
-        if (!await Flush().ConfigureAwait(false))
+        ValueTask<bool> leaves = Flush();
+        if (!leaves.IsCompletedSuccessfully)
+            return WaitOrThrow(leaves);
+        return leaves.Result ? default : ValueTask.FromException(new ClientGoneException(Gone));
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private static async ValueTask WaitOrThrow(ValueTask<bool> leaves)
+    {
+        if (!await leaves.ConfigureAwait(false))
             throw new ClientGoneException(Gone);
     }
 
     /// <summary>False once the client is gone.</summary>
     private ValueTask<bool> Flush()
     {
-        if (!_isShared)
+        if (_beside is not { } beside || TookBeside())
             return FlushNow();
-        ValueTask<FlushResult> beside;
-        lock (_gate!)
-        {
-            if (_beside is null || TookBeside())
-                return FlushNow();
-            beside = _beside.Value;
-            _beside = null;
-        }
-
+        _beside = null;
         return FlushBehind(beside);
     }
 
-    /// <summary>What was answered before a handler that waits is not to wait for it.</summary>
+    /// <summary>What was answered before a handler that waits is not to wait for it. Once that one has taken over, it goes with what the handler has to say. What the handler leaves meanwhile is done as this ends.</summary>
     private void FlushBeside()
     {
-        lock (_gate!)
+        if (!_lane!.TryEnter(out Lane.Turn turn))
+            return; // the handler does so at this very moment
+        using (turn)
         {
-            if (!_unflushed || _beside is not null || _turn.Stage != Stage.Nothing)
-                return; // it goes with the response, that has begun
+            if (!_isShared || !_unflushed || (_beside is not null && !TookBeside()))
+                return;
             _unflushed = false;
             _beside = output.FlushAsync();
             TookBeside();
@@ -1444,6 +1625,26 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> FlushBehind(ValueTask<FlushResult> beside) => await FlushSlowly(beside, 0, 0).ConfigureAwait(false) && await Flush().ConfigureAwait(false);
+
+    /// <summary>
+    /// The connection ends while something of it is still on its way, for a handler has failed, or the client has asked for something that there is not. That is over before whoever has the transport next says anything there,
+    /// as the last word of TLS: it has one thing sent at a time. A client that takes none of it is waited for as any.
+    /// </summary>
+    private async ValueTask BeOver()
+    {
+        try
+        {
+            if (_beside is { } beside)
+                await FlushSlowly(beside, 0, 0).ConfigureAwait(false);
+            if (_lent is { } lent)
+                await FlushSlowly(lent, _copied, _lentBody!.Length).ConfigureAwait(false);
+        }
+        catch (ClientGoneException)
+        {
+        }
+
+        _beside = _lent = null;
+    }
 
     private ValueTask<bool> FlushNow()
     {
@@ -1517,18 +1718,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     // ---- WebSockets -----------------------------------------------------------------------------------------
 
-    internal override bool IsWebSocket => Verb == Verb.Get && !_turn.IsOld && TryGetHeader("upgrade"u8, out ReadOnlySpan<byte> upgrade) && Grammar.Has(upgrade, "websocket"u8)
-        && TryGetHeader("connection"u8, out ReadOnlySpan<byte> connection) && Grammar.Has(connection, "upgrade"u8);
+    internal override bool IsWebSocket => _turn.AsksToUpgrade && Verb == Verb.Get && !_turn.IsOld && TryGetHeader("upgrade"u8, out ReadOnlySpan<byte> upgrade) && Grammar.Has(upgrade, "websocket"u8);
 
     private protected override WebSocketLink Open(WebSocketAcceptContext context)
-    {
-        if (!IsApart)
-            return OpenNow(context);
-        lock (_gate!)
-            return OpenNow(context);
-    }
-
-    private WebSocketLink OpenNow(WebSocketAcceptContext context)
     {
         if (!IsWebSocket)
             throw RequestException.OfWebSocket(_turn.IsOld ? 400 : 426, RequestException.NoWebSocket);

@@ -3,6 +3,7 @@ using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Evariops.Http.Buffers;
+using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Tls;
 
@@ -10,7 +11,10 @@ namespace Evariops.Http.Tls;
 /// TLS between a connection of TCP and what serves it: the handshake, then the records (RFC 9846, 5). They are opened from where the transport received
 /// them, and made where it sends them from. All that is written between two flushes leaves in as few records as can be.
 /// </summary>
-/// <remarks>What reads and what writes may be two threads: each has its own keys, and the first tells the second what it has to say.</remarks>
+/// <remarks>
+/// What reads and what writes may be two threads: each has its own keys, and the first tells the second what it has to say. What writes goes by a lane, for nobody to use a key that is gone, nor two threads the same at once: that
+/// of the connection above, if it has one (<see cref="IHasLane"/>).
+/// </remarks>
 internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 {
     private const int MostSent = 16 * 1024 - RecordKeys.Overhead; // of text in a record: what it makes has 16 KB, and not some bytes more, for which pools give twice that
@@ -30,9 +34,10 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     private int _ofUpdate;   // the bytes that came of a KeyUpdate which is not whole
 
     // What writes
-    private readonly Lock _hold = new(); // for a handler that would still write when the connection has ended
+    private readonly Lane _lane = new();
     private RecordKeys? _ours;
-    private bool _isOver, _isDisguised;
+    private volatile bool _isOver; // a handler may still write then
+    private bool _isDisguised;
 
     // What the first tells the second
     private TlsAlert? _lastWord = TlsAlert.CloseNotify; // none, when the client ended by an error of its own
@@ -121,7 +126,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     /// <summary>Tells the client that nothing more comes, or why, and ends.</summary>
     public async ValueTask EndAsync()
     {
-        lock (_hold)
+        using (await _lane.ComeInAsync())
         {
             if (_isOver)
                 return;
@@ -153,17 +158,16 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 
     private void Free()
     {
-        lock (_hold)
+        _isOver = true;
+        _lane.Do(static p =>
         {
-            _isOver = true;
-            _ours?.Dispose();
-        }
-
+            p._ours?.Dispose();
+            ((Writer)p.Output).Release();
+        }, this);
         _theirs?.Dispose();
         _theirNext?.Dispose();
         _handshake?.Dispose();
         ((Reader)Input).Release();
-        ((Writer)Output).Release();
     }
 
     // ---- What the handshake says and gives --------------------------------------------------------------------
@@ -473,10 +477,20 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         _transport.Output.Write(text);
     }
 
+    /// <summary>Takes the turn of who writes. False: the connection is over, or about to be.</summary>
+    private bool TryWrite(out Lane.Turn turn)
+    {
+        if (_lane.TryEnter(out turn))
+            return true;
+        return _isOver ? false : throw new InvalidOperationException("Two threads write to a connection at once.");
+    }
+
     /// <summary>Nothing of it leaves once the connection is broken or over: a flush says so.</summary>
     private void Encrypt(ReadOnlySpan<byte> text)
     {
-        lock (_hold)
+        if (!TryWrite(out Lane.Turn turn))
+            return;
+        using (turn)
         {
             for (int length; !text.IsEmpty && !_isBroken && !_isOver; text = text[length..])
             {
@@ -491,7 +505,9 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
     private void Encrypt(PooledBuffer ours)
     {
         Span<byte> text = ours.WrittenAndMore;
-        lock (_hold)
+        if (!TryWrite(out Lane.Turn turn))
+            return;
+        using (turn)
         {
             for (int left = ours.Length, length; left > 0 && !_isBroken && !_isOver; left -= length, text = text[length..])
             {
@@ -523,7 +539,9 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
         long left = 0;
         foreach (ReadOnlyMemory<byte> one in pieces)
             left += one.Length;
-        lock (_hold)
+        if (!TryWrite(out Lane.Turn turn))
+            return;
+        using (turn)
         {
             for (int next = 0; !_isBroken && !_isOver;)
             {
@@ -667,8 +685,10 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 
     // ---- What writes --------------------------------------------------------------------------------------------
 
-    private sealed class Writer(TlsPipe pipe) : PipeWriter, IWritesWhole, ITakesPieces
+    private sealed class Writer(TlsPipe pipe) : PipeWriter, IWritesWhole, ITakesPieces, IHasLane
     {
+        public Lane Lane => pipe._lane;
+
         private readonly PooledBuffer _text = new();
 
         public void Release() => _text.Release();

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Tests;
@@ -6,6 +8,10 @@ namespace Evariops.Http.Tests;
 public sealed class LaneTests
 {
     private static readonly TimeSpan s_guard = TimeSpan.FromSeconds(20);
+
+    /// <summary>Nobody waits for anything while he has his turn: C# does not compile that, for what is so cannot be there across an await (CS4007).</summary>
+    [Fact]
+    public void A_turn_cannot_be_kept() => Assert.All([typeof(Lane.Turn), typeof(Lane.Guests)], static t => Assert.True(t.IsByRefLike));
 
     private static Lane.Turn Enter(Lane lane)
     {
@@ -16,9 +22,12 @@ public sealed class LaneTests
     /// <summary>Another thread does this, and is done with it once this returns.</summary>
     private static void Elsewhere(Action does)
     {
-        var other = new Thread(() => does());
+        Exception? failure = null;
+        var other = new Thread(() => failure = Record.Exception(does));
         other.Start();
         Assert.True(other.Join(s_guard));
+        if (failure is not null)
+            ExceptionDispatchInfo.Throw(failure); // here, where it is the test that fails, and not the process
     }
 
     /// <summary>A thread of its own, in the lane until it is told to go on.</summary>
@@ -102,9 +111,8 @@ public sealed class LaneTests
         {
             if (isHandler)
             {
-                Assert.False(lane.LetHandlersIn(true));
-                GoOn();
-                Assert.True(lane.LetHandlersIn(false));
+                using (lane.LetHandlersIn())
+                    GoOn();
             }
             else
             {
@@ -297,14 +305,109 @@ public sealed class LaneTests
         using (Enter(lane))
         {
             Assert.True(lane.KeepsHandlersOut);
-            Assert.False(lane.LetHandlersIn(true));
-            Assert.False(lane.KeepsHandlersOut);
-            Assert.True(lane.OutAsync().IsCompleted);
-            Assert.True(lane.LetHandlersIn(false));
+            using (lane.LetHandlersIn())
+            {
+                Assert.False(lane.KeepsHandlersOut);
+                Assert.True(lane.OutAsync().IsCompleted);
+                using (Enter(lane))
+                using (lane.LetHandlersIn()) // by what a handler does there, another goes on
+                    Assert.False(lane.KeepsHandlersOut);
+                Assert.False(lane.KeepsHandlersOut);
+            }
+
             Assert.True(lane.KeepsHandlersOut);
         }
 
         Assert.False(lane.KeepsHandlersOut);
+    }
+
+    /// <summary>
+    /// Who wants the lane for himself goes on by another thread than who was there, has it until he leaves, and is behind what was left. He waits beside that, and not in the way: who is there does all that was left, or what he
+    /// counts on would still be to do.
+    /// </summary>
+    [Fact]
+    public async Task The_lane_is_handed_over()
+    {
+        var done = new List<string>();
+        int leaves = 0, holder = 0;
+        var lane = new Lane(_ => leaves++);
+        Task comes = null!;
+        Elsewhere(() => // no thread of the pool, where who comes in goes on
+        {
+            using (Enter(lane))
+            {
+                Elsewhere(() =>
+                {
+                    lane.Do(static d => d.Add("before"), done);
+                    comes = ComeInAsync();
+                    lane.Do(static d => d.Add("behind"), done);
+                });
+                Assert.True(lane.HasLeft);
+                lane.DoLeft();
+                Assert.Equal(["before", "behind"], done);
+                Assert.False(lane.HasLeft);
+                using (lane.LetHandlersIn())
+                using (Enter(lane)) // and a handler is not kept from his turn
+                    Assert.False(comes.IsCompleted);
+                holder = Environment.CurrentManagedThreadId;
+            }
+        });
+
+        await comes.WaitAsync(s_guard, TestContext.Current.CancellationToken);
+        Assert.Equal(["before", "behind", "in"], done);
+        Assert.Equal(2, leaves);
+        await ComeInAsync(); // at once: nobody is there
+        Assert.Equal("in", done[^1]);
+
+        async Task ComeInAsync()
+        {
+            using (await lane.ComeInAsync())
+            {
+                Assert.True(lane.IsHere);
+                Assert.NotEqual(holder, Environment.CurrentManagedThreadId);
+                holder = 0;
+                done.Add("in");
+                Elsewhere(() => Assert.False(lane.TryEnter(out _)));
+                lane.Do(static d => Assert.NotEmpty(d), done); // his turn is his
+            }
+
+            Assert.False(lane.IsHere);
+        }
+    }
+
+    [Fact]
+    public async Task It_is_handed_over_to_each_who_wants_it()
+    {
+        var done = new ConcurrentQueue<int>();
+        var lane = new Lane();
+        Task[] all = [];
+        using (Enter(lane))
+            Elsewhere(() => all = [.. Enumerable.Range(0, 5).Select(ComeInAsync)]);
+        await Task.WhenAll(all).WaitAsync(s_guard, TestContext.Current.CancellationToken);
+        Assert.Equal(Enumerable.Range(0, 5), done); // in their order
+
+        async Task ComeInAsync(int number)
+        {
+            using (await lane.ComeInAsync())
+                done.Enqueue(number);
+        }
+    }
+
+    /// <summary>What was put off fails as somebody leaves: that is told of, and the next one finds the lane free.</summary>
+    [Fact]
+    public void Who_fails_to_leave_has_left()
+    {
+        var failures = new List<Exception>();
+        var lane = new Lane();
+        lane.Tell(static _ => throw new InvalidOperationException("on purpose"), failures.Add);
+        using (Enter(lane))
+            Assert.Empty(failures);
+        Assert.Equal("on purpose", Assert.Single(failures).Message);
+        Elsewhere(() =>
+        {
+            using (Enter(lane))
+                Assert.True(lane.IsHere);
+        });
     }
 
     /// <summary>Many threads, by all the ways in: nothing of theirs is atomic, and nothing of it is lost.</summary>
@@ -329,7 +432,7 @@ public sealed class LaneTests
         {
             for (int i = 1; i <= Turns; i++)
             {
-                switch ((flow + i) % 3)
+                switch ((flow + i) % 4)
                 {
                     case 0:
                         using (await lane.EnterAsync(Claim.OfConnection))
@@ -344,6 +447,10 @@ public sealed class LaneTests
                                 order++; // those of one thread are done in the order that it left them in
                             l[flow] = number;
                         }, last);
+                        break;
+                    case 2:
+                        using (await lane.ComeInAsync())
+                            Count();
                         break;
                     default:
                         if (lane.TryEnter(out Lane.Turn turn))

@@ -10,7 +10,7 @@ namespace Evariops.Http.Http2;
 
 /// <summary>
 /// A connection of HTTP/2 (RFC 9113). The frames that came together are read in one turn; a handler that does not wait runs in it, and its
-/// response leaves with the others of that turn. One that waits goes on wherever it is resumed: whoever writes to the connection holds it first.
+/// response leaves with the others of that turn. One that waits goes on wherever it is resumed, and what it does to the connection goes by its <see cref="Lane"/>, as all else.
 /// </summary>
 internal sealed class Http2Connection
 {
@@ -70,9 +70,6 @@ internal sealed class Http2Connection
     private readonly int _perTurn, _mostData;             // of the bodies that wait, between two flushes, and in a frame
     private readonly Stack<Http2Stream> _spare = new();
 
-    private readonly Lock _hold = new();
-    private int _holder; // the thread that holds the connection
-
     private bool _hasPreface, _hasSettings, _isOver, _isClosed, _isFlushing, _isStopping;
     private TaskCompletionSource? _room;
 
@@ -96,6 +93,8 @@ internal sealed class Http2Connection
         _output = output;
         _router = router;
         _watch = watch;
+        Lane = (output as IHasLane)?.Lane ?? new Lane();
+        Lane.Tell(Leaves, GiveUp);
         _taker = watch.PiecesTo(output);
         bool isReadLater = _taker is { ReadsLater: true };
         (_out, _sent) = (new Outbox(isReadLater), new Outbox(isReadLater));
@@ -106,6 +105,9 @@ internal sealed class Http2Connection
 
     public ConnectionWatch Watch => _watch;
 
+    /// <summary>Whoever does anything with the connection, or with a stream of it, is in there. What is below it has the same one, if it has any: what is sent there is of the turn that has it sent.</summary>
+    public Lane Lane { get; }
+
     private long _moved, _movedThen;     // bytes of bodies, sent and received
     private int _turns, _turnsThen;      // of frames read
     private int _flushes, _flushesThen;  // of what was written
@@ -113,17 +115,23 @@ internal sealed class Http2Connection
 
     /// <summary>
     /// Once a second. The next request, when none runs and no frame came either. Or its client, when a request waits for its body, or a response for the
-    /// client's window, and nothing comes.
+    /// client's window, and nothing comes. Nothing, when somebody is in the lane: that one looks.
     /// </summary>
     private ConnectionWatch.For WaitsFor()
     {
-        if (_noise > 0)
+        if (!Lane.TryEnter(out Lane.Turn turn))
         {
-            bool takenForThat = Enter();
-            _noise = Math.Max(0, _noise - NoiseForgotten);
-            Exit(takenForThat);
+            Lane.Do(static c => c.Look(), this);
+            return ConnectionWatch.For.Nothing;
         }
 
+        using (turn)
+            return Look();
+    }
+
+    private ConnectionWatch.For Look()
+    {
+        _noise = Math.Max(0, _noise - NoiseForgotten);
         int block = _blockStream;
         _blockSeconds = block != 0 && block == _blockThen ? _blockSeconds + 1 : 0;
         _blockThen = block;
@@ -133,27 +141,19 @@ internal sealed class Http2Connection
         _flushesThen = _flushes;
         if (isStuck)
             CountKernel();
-        if (_streams.Count == 0) // read without the connection: one that begins now is seen the next time
+        if (_streams.Count == 0)
         {
             bool came = _turns != _turnsThen;
             _turnsThen = _turns;
             return isStuck ? ConnectionWatch.For.Room : came ? ConnectionWatch.For.Nothing : ConnectionWatch.For.Request;
         }
 
-        bool taken = Enter();
-        try
-        {
-            ConnectionWatch.For waited = LookAtStreams();
-            if (_isStopping)
-                TellStreamsToStop(); // some may have become WebSockets since
-            bool hasMoved = _moved != _movedThen;
-            _movedThen = _moved;
-            return hasMoved ? ConnectionWatch.For.Nothing : isStuck ? ConnectionWatch.For.Room : waited;
-        }
-        finally
-        {
-            Exit(taken);
-        }
+        ConnectionWatch.For waited = LookAtStreams();
+        if (_isStopping)
+            TellStreamsToStop(); // some may have become WebSockets since
+        bool hasMoved = _moved != _movedThen;
+        _movedThen = _moved;
+        return hasMoved ? ConnectionWatch.For.Nothing : isStuck ? ConnectionWatch.For.Room : waited;
     }
 
     private const int MostLinger = 5; // seconds
@@ -202,34 +202,46 @@ internal sealed class Http2Connection
         Drop(stream);
     }
 
-    // ---- Who holds the connection ---------------------------------------------------------------------------
+    // ---- Who is in the lane ---------------------------------------------------------------------------------
 
-    /// <summary>Takes the connection, unless this thread has it already: false then.</summary>
-    public bool Enter()
+    private bool _serves; // in the lane: whether who is there serves the connection, and has nobody wait behind him: he may run a handler. Another is in the middle of one himself, and has others do so
+
+    /// <summary>Whoever was in the lane leaves it: what was written leaves with him.</summary>
+    private void Leaves(bool again)
     {
-        int here = Environment.CurrentManagedThreadId;
-        if (Volatile.Read(ref _holder) == here)
-            return false;
-        _hold.Enter();
-        _holder = here;
-        return true;
+        Send();
+        GiveHeadBack();
+        _serves = false;
     }
 
-    /// <summary>Gives it back, once what was written has left.</summary>
-    public void Exit(bool taken)
+    /// <summary>In the lane: who waits for that goes on, before this returns if he may do so here.</summary>
+    public void Raise(Signal signal)
     {
-        if (!taken)
+        if (!signal.TryHoldBack())
             return;
-        try
+        if (!_serves)
         {
-            Send();
-            GiveHeadBack();
+            signal.GoOn(here: false);
+            return;
         }
-        finally
+
+        using (Lane.LetHandlersIn())
+            signal.GoOn(here: true);
+    }
+
+    /// <summary>The same, in vain: it is told so.</summary>
+    public void GiveUp(Signal signal)
+    {
+        if (!signal.IsAwaited)
+            return;
+        if (!_serves)
         {
-            _holder = 0;
-            _hold.Exit();
+            signal.Fail(Http2Stream.Aborted());
+            return;
         }
+
+        using (Lane.LetHandlersIn())
+            signal.Fail(Http2Stream.Aborted(), here: true);
     }
 
     // The memory of a head goes from one request to the next, as long as there is one: most are answered before the next is read. Nothing is kept by a connection that waits
@@ -270,7 +282,8 @@ internal sealed class Http2Connection
     {
         try
         {
-            Begin();
+            using (await Lane.ComeInAsync())
+                Begin();
             while (true)
             {
                 ValueTask<ReadResult> reading = _input.ReadAsync();
@@ -278,9 +291,10 @@ internal sealed class Http2Connection
                     _watch.Waits(!_hasSettings ? ConnectionWatch.For.Head : ConnectionWatch.For.Nothing); // then see WaitsFor
                 ReadResult read = await reading.ConfigureAwait(false);
                 ReadOnlySequence<byte> buffer = read.Buffer;
-                Task? room = Turn(ref buffer, read.IsCanceled);
+                using (await Lane.ComeInAsync())
+                    TakeTurn(ref buffer, read.IsCanceled);
                 _input.AdvanceTo(buffer.Start, buffer.End);
-                if (room is not null)
+                if (_isFlushing && (_out.Length > MostUnsent || _isOver) && await RoomAsync().ConfigureAwait(false) is { } room)
                 {
                     _watch.WaitsForRoom(0);
                     await room.ConfigureAwait(false);
@@ -297,13 +311,20 @@ internal sealed class Http2Connection
         finally
         {
             _watch.Waits(ConnectionWatch.For.Nothing);
-            End();
+            using (await Lane.ComeInAsync())
+                End();
+            if (await RoomAsync().ConfigureAwait(false) is { } left)
+            {
+                // What is being sent is over before whoever has the transport next says anything there: it has one thing sent at a time. A client that takes none of it is waited for as any
+                _watch.WaitsForRoom(0);
+                await left.ConfigureAwait(false);
+                _watch.Waits(ConnectionWatch.For.Nothing);
+            }
         }
     }
 
     private void Begin()
     {
-        bool taken = Enter();
         Span<byte> settings = stackalloc byte[24];
         WriteSetting(settings, 3, MostStreams);
         WriteSetting(settings[6..], 4, StreamWindow);
@@ -311,7 +332,6 @@ internal sealed class Http2Connection
         WriteSetting(settings[18..], 8, 1); // WebSockets are served too (RFC 8441)
         WriteFrame(Settings, 0, 0, settings);
         WriteNumber(WindowUpdate, 0, ConnectionWindow - 65535);
-        Exit(taken);
     }
 
     private static void WriteSetting(Span<byte> span, ushort id, uint value)
@@ -323,7 +343,6 @@ internal sealed class Http2Connection
     /// <summary>The connection is over: so is whatever still waits for it.</summary>
     private void End()
     {
-        bool taken = Enter();
         _isOver = _isClosed = true;
         foreach (Http2Stream stream in _streams.Values.ToArray())
         {
@@ -337,16 +356,12 @@ internal sealed class Http2Connection
         _out.GiveUp(_isFlushing ? _sent : null);
         _share.TryHold(0);
         _isShareOver = true; // handlers that go on hold nothing more
-        GiveHeadBack();
-        _holder = 0;
-        if (taken)
-            _hold.Exit();
     }
 
-    /// <summary>Reads the frames that came. What it gives, if anything, is over once the client has read enough of what it was sent.</summary>
-    private Task? Turn(ref ReadOnlySequence<byte> buffer, bool stops)
+    /// <summary>Reads the frames that came, and serves what they ask.</summary>
+    private void TakeTurn(ref ReadOnlySequence<byte> buffer, bool stops)
     {
-        bool taken = Enter();
+        _serves = true;
         _turns++;
         try
         {
@@ -364,17 +379,13 @@ internal sealed class Http2Connection
         {
             Fail(Http2Error.Compression);
         }
-        finally
-        {
-            Exit(taken);
-        }
+    }
 
-        if (!_isFlushing || (_out.Length <= MostUnsent && !_isOver))
-            return null;
-        taken = Enter();
-        Task? room = _isFlushing ? (_room ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task : null;
-        Exit(taken);
-        return room;
+    /// <summary>What is over once the client has read enough of what it was sent, or null: it has.</summary>
+    private async ValueTask<Task?> RoomAsync()
+    {
+        using (await Lane.ComeInAsync())
+            return _isFlushing ? (_room ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task : null;
     }
 
     /// <summary>The server stops, or nothing was asked for long: the client begins no more requests here, those that run are answered.</summary>
@@ -723,9 +734,17 @@ internal sealed class Http2Connection
         _costs += stream.Counted = stream.Cost;
     }
 
-    /// <summary>The client took enough: its requests that wait are served, for as long as it holds.</summary>
+    /// <summary>The client took enough: its requests that wait are served, for as long as it holds. Each is called before the next is looked at, for what it holds to count.</summary>
     private void ServeParked()
     {
+        if (!_serves)
+        {
+            if (!_isServerCalled)
+                ThreadPool.UnsafeQueueUserWorkItem(static c => _ = c.ComeToServeAsync(), this, preferLocal: false);
+            _isServerCalled = true;
+            return;
+        }
+
         while (_held <= MostHeld && !_isOver && _parked.TryDequeue(out Http2Stream? stream))
         {
             if (stream.IsAborted)
@@ -733,6 +752,15 @@ internal sealed class Http2Connection
             else
                 Serve(stream);
         }
+    }
+
+    private bool _isServerCalled; // a thread that may serve them is on its way
+
+    /// <summary>For who is in the middle of something else: another thread serves them, as it leaves the lane.</summary>
+    private async Task ComeToServeAsync()
+    {
+        using (await Lane.ComeInAsync())
+            (_serves, _isServerCalled) = (true, false);
     }
 
     /// <summary>For a stream: so many more bytes of its response are to wait in memory of the connection. False: there is no room for them.</summary>
@@ -782,29 +810,36 @@ internal sealed class Http2Connection
         Noise(NoiseOfReset);
     }
 
+    /// <summary>By who serves the connection (<see cref="_serves"/>), and no other.</summary>
     private void Serve(Http2Stream stream)
     {
         ValueTask served = default;
         Exception? error = null;
-        try
+        bool isDone;
+        using (Lane.LetHandlersIn())
         {
-            if (stream.IsHeadTooLarge)
-                stream.Respond(431);
-            else if (stream.IsTargetTooLong)
-                stream.Respond(414);
-            else
-                served = _watch.Serve(_router, stream);
-        }
-        catch (Exception e)
-        {
-            error = e;
+            try
+            {
+                served = Call(stream);
+            }
+            catch (Exception e)
+            {
+                error = e;
+            }
+
+            isDone = served.IsCompletedSuccessfully; // as seen now: another thread may have written its response, and that was left before this
         }
 
-        if (served.IsCompletedSuccessfully && Complete(stream, error))
+        if (isDone)
         {
-            if (_out.Length >= _perTurn)
-                Flush();
-            return;
+            if (Lane.HasLeft)
+                Lane.DoLeft();
+            if (Complete(stream, error))
+            {
+                if (_out.Length >= _perTurn)
+                    Flush();
+                return;
+            }
         }
 
         if (stream.IsAborted)
@@ -812,24 +847,42 @@ internal sealed class Http2Connection
         else if (!stream.IsKept)
             Keep(stream);
 
-        if (!served.IsCompletedSuccessfully)
+        if (isDone)
+            return;
+        using (Lane.LetHandlersIn()) // it may be done by now, and what it has left is before that
             stream.Follow(served);
     }
 
-    /// <summary>A handler that waited is done (<see cref="Http2Stream.Follow"/>).</summary>
+    private ValueTask Call(Http2Stream stream)
+    {
+        if (stream.IsHeadTooLarge)
+            stream.Respond(431);
+        else if (stream.IsTargetTooLong)
+            stream.Respond(414);
+        else
+            return _watch.Serve(_router, stream);
+        return default;
+    }
+
+    /// <summary>A handler that waited is done (<see cref="Http2Stream.Follow"/>). What it has left is before that.</summary>
     public void HandlerIsDone(Http2Stream stream, Exception? error)
+    {
+        if (Lane.TryEnter(out Lane.Turn turn))
+        {
+            using (turn)
+                IsDone(stream, error);
+            return;
+        }
+
+        stream.Failure = error;
+        Lane.Do(static s => s.IsDoneHere(), stream);
+    }
+
+    public void IsDone(Http2Stream stream, Exception? error)
     {
         try
         {
-            bool taken = Enter();
-            try
-            {
-                Complete(stream, error);
-            }
-            finally
-            {
-                Exit(taken);
-            }
+            Complete(stream, error);
         }
         catch (Exception e)
         {
@@ -841,7 +894,7 @@ internal sealed class Http2Connection
     /// Something failed that is no failure of a handler, where nobody is there to catch it: this runs as a thread of the pool, or a ring, goes on with what waited. It ends the connection, as it does when that happens while
     /// its frames are read, and nothing else: what is thrown there ends the process.
     /// </summary>
-    private void GiveUp(Exception error)
+    public void GiveUp(Exception error)
     {
         _isOver = true;
         _watch.Observer.Tell(error, null, _watch.Client);
@@ -952,8 +1005,12 @@ internal sealed class Http2Connection
         stream.Uncredited += payload.Length;
         if (payload.Length < length)
             Read(stream, length - payload.Length, isPadding: true);
+        bool isKept = !stream.IsServed;
         if (!stream.Receive(payload, isLast))
+        {
+            KeepsNoMore(isKept ? payload.Length : 0); // it took none of it
             ResetAny(id, Http2Error.Protocol);
+        }
         else if (isLast && _begun.TryPeek(out Http2Stream? first) && first == stream)
             ServeFirst(); // its body is there, all of it
         else
@@ -1113,14 +1170,14 @@ internal sealed class Http2Connection
     /// <summary>The client may send its body: the head that ends the request comes later.</summary>
     public void WriteContinue(int id) => WriteFrame(Headers, EndHeaders, id, [0x08, 3, (byte)'1', (byte)'0', (byte)'0']);
 
-    /// <summary>Whether its responses had this type before (<see cref="HpackEncoder.IsKnown"/>).</summary>
-    public bool IsKnown(ReadOnlySpan<byte> contentType) => _encoder.IsKnown(contentType);
+    /// <summary>The number of a type that its responses had before, or below 0 (<see cref="HpackEncoder.TypeOf"/>).</summary>
+    public int TypeOf(ReadOnlySpan<byte> contentType) => _encoder.TypeOf(contentType);
 
     /// <summary>A whole response that is short, its head and its body by one stroke.</summary>
-    public void WriteShort(Http2Stream stream, int status, ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    public void WriteShort(Http2Stream stream, int status, ReadOnlySpan<byte> contentType, int type, ReadOnlySpan<byte> body)
     {
         Span<byte> span = _out.GetSpan(2 * FrameHeader + HpackEncoder.MostBytes(contentType.Length) + body.Length);
-        int size = _encoder.Write(span[FrameHeader..], status, contentType, body.Length, Clock.Now), id = stream.Id;
+        int size = _encoder.Write(span[FrameHeader..], status, contentType, type, body.Length, Clock.Now), id = stream.Id;
         WriteHeader(span, size, Headers, EndHeaders, id);
         Span<byte> rest = span[(FrameHeader + size)..];
         WriteHeader(rest, body.Length, Data, EndStream, id);
@@ -1308,30 +1365,34 @@ internal sealed class Http2Connection
             }
         }
 
-        TaskCompletionSource? room = null;
-        try
+        bool isAlone = !Lane.IsHere; // else whoever sends it goes on
+        if (Lane.TryEnter(out Lane.Turn turn))
         {
-            bool taken = Enter();
-            try
+            using (turn)
             {
-                _isFlushing = false;
-                (room, _room) = (_room, null);
-                HoldsNoMore(_sent.HasLeft());
-                _leaving = 0;
-                Counts(0);
-                _isOver |= isGone;
-            }
-            finally
-            {
-                Exit(taken);
+                _serves |= isAlone;
+                HasLeft(isGone);
             }
         }
-        catch (Exception e)
+        else if (isGone)
         {
-            GiveUp(e);
+            Lane.Do(static c => c.HasLeft(isGone: true), this);
         }
+        else
+        {
+            Lane.Do(static c => c.HasLeft(isGone: false), this);
+        }
+    }
 
-        room?.TrySetResult();
+    private void HasLeft(bool isGone)
+    {
+        _isFlushing = false;
+        _leaving = 0;
+        HoldsNoMore(_sent.HasLeft());
+        Counts(0);
+        _isOver |= isGone;
+        _room?.TrySetResult();
+        _room = null;
     }
 
     /// <summary>
@@ -1339,18 +1400,8 @@ internal sealed class Http2Connection
     /// </summary>
     private void CountKernel()
     {
-        bool taken = Enter();
-        try
-        {
-            if (!_isFlushing)
-                return;
-            _leaving = _sent.Held + HeldShare.OfKernel;
-            if (!Counts(0))
-                _watch.Cut(CutReasons.NoMemory);
-        }
-        finally
-        {
-            Exit(taken);
-        }
+        _leaving = _sent.Held + HeldShare.OfKernel;
+        if (!Counts(0))
+            _watch.Cut(CutReasons.NoMemory);
     }
 }

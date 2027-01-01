@@ -253,14 +253,15 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             if (port.IsHere)
             {
                 (int servedBy, _servedBy) = (_servedBy, Environment.CurrentManagedThreadId); // it may be called within a handler that waits
-                bool letsIn = Lane.LetHandlersIn(true);
-                while (_link.TryGetHeldBack(out Signal? next))
+                using (Lane.LetHandlersIn())
                 {
-                    next.GoOn(here: true);
-                    Lane.DoLeft(); // what others have left for those that are served here is before what the next ones do
+                    while (_link.TryGetHeldBack(out Signal? next))
+                    {
+                        next.GoOn(here: true);
+                        Lane.DoLeft(); // what others have left for those that are served here is before what the next ones do
+                    }
                 }
 
-                Lane.LetHandlersIn(letsIn);
                 _servedBy = servedBy;
                 _mustAnswer = true;
                 return;

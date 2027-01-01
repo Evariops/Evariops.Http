@@ -100,6 +100,19 @@ internal sealed class OpenSslStream : Stream
         return ("https", handler);
     }
 
+    /// <summary>Says that it writes nothing more. It may still read, and the connection is there.</summary>
+    public async Task EndWritingAsync(CancellationToken cancelled)
+    {
+        byte[] last;
+        lock (_client)
+        {
+            Open().End();
+            last = _client.Take();
+        }
+
+        await _network.WriteAsync(last, cancelled);
+    }
+
     private async ValueTask<bool> HearAsync(CancellationToken cancelled)
     {
         int length = await _network.ReadAsync(_records, cancelled);

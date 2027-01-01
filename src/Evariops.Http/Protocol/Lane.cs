@@ -19,13 +19,26 @@ namespace Evariops.Http.Protocol;
 /// <param name="failed">Who is told of a piece that has failed, for the one that left it is gone. Without, that ends the process, as what fails on a thread of the pool does.</param>
 internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? failed = null)
 {
+    private Action<bool>? _leaves = leaves;
+    private Action<Exception>? _failed = failed;
+
+    /// <summary>For who finds the lane of what is below him, and is the one who has something to do there: before anybody else enters it.</summary>
+    public void Tell(Action<bool> leaves, Action<Exception> failed) => (_leaves, _failed) = (leaves, failed);
+
+    /// <summary>What becomes of what was left.</summary>
+    private enum Kind : byte
+    {
+        Does,    // it is done, and that is all
+        GoesOn,  // it is code that waited for its turn, and has it until it says so: what it does after that is not of it
+        ComesIn, // it is code that wants the lane for itself, and is given it once all that was left is done: it goes on by a thread that has nothing else to do there
+    }
+
     /// <summary>What somebody has left to do.</summary>
-    private sealed class Piece(Action<object?> does, object? of, Claim claim, bool goesOn = false)
+    private sealed class Piece(Action<object?> does, object? of, Claim claim, Kind kind = Kind.Does)
     {
         public Piece? Next; // the one that was left before it; and once it was taken, behind it
 
-        /// <summary>Whether it is code that waited for its turn, and has it until it says so; what it does after that is not of it.</summary>
-        public bool GoesOn => goesOn;
+        public Kind Kind => kind;
 
         public void Do()
         {
@@ -38,6 +51,7 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
 
     private Piece? _left;   // the last. Null: nobody is in the lane; and s_nothing, or behind the first: somebody is
     private Piece? _next;   // in the lane: the first of those that were taken from there, and are still to be done
+    private Piece? _coming; // in the lane: the first of those who want it for themselves. They are beside the others: whoever is there still does what is left behind them, and may count on that
     private int _holder;    // the thread that is in it. Another never sees itself here, whatever it sees
     private bool _isTurn;   // in the lane: whether what runs is somebody's turn. Otherwise it is code that the same thread goes on with before it leaves, which has to have one of its own
     private bool _letsHandlersIn;
@@ -94,7 +108,7 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
             return TryTake() ? Way.Alone : Way.Left;
         if (_isTurn)
             return Way.Same;
-        if (_next is not null || Volatile.Read(ref _left) != s_nothing)
+        if (HasLeft)
             return Way.Left;
         _isTurn = true;
         return Way.Behind;
@@ -115,7 +129,15 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
         for (bool again = false; ; again = true)
         {
             DoLeft();
-            leaves?.Invoke(again);
+            SeeToTheRest(again);
+            if (_coming is { } other)
+            {
+                _coming = other.Next;
+                (_holder, _isTurn) = (0, false);
+                ThreadPool.UnsafeQueueUserWorkItem(static p => p.Do(), other, preferLocal: false); // it has the lane from here on: nobody finds it free
+                return;
+            }
+
             _holder = 0;
             if (Interlocked.CompareExchange(ref _left, null, s_nothing) == s_nothing)
                 return;
@@ -123,7 +145,37 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
         }
     }
 
-    /// <summary>In the lane. Does what was left until now, in the order that it was: for who is there for long, where nothing is half done.</summary>
+    /// <summary>However that ends, the lane is left: it would be nobody's otherwise, and for ever.</summary>
+    private void SeeToTheRest(bool again)
+    {
+        try
+        {
+            _leaves?.Invoke(again);
+        }
+        catch (Exception e)
+        {
+            Tell(e);
+        }
+    }
+
+    private void Tell(Exception e)
+    {
+        if (_failed is not null)
+            _failed(e);
+        else
+            ThreadPool.UnsafeQueueUserWorkItem(static e => ExceptionDispatchInfo.Throw(e), e, preferLocal: false);
+    }
+
+    /// <summary>In the lane: whether there is something that was left, and is not done yet.</summary>
+    public bool HasLeft
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _next is not null || Volatile.Read(ref _left) != s_nothing;
+    }
+
+    /// <summary>
+    /// In the lane. Does what was left until now, in the order that it was, all of it: for who is there for long, where nothing is half done. Who wants the lane for himself has it once this one has left.
+    /// </summary>
     public void DoLeft()
     {
         bool isTurn = _isTurn;
@@ -143,23 +195,32 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
             }
 
             _next = next.Next;
-            Do(next);
+            if (next.Kind == Kind.ComesIn)
+                IsToCome(next);
+            else
+                Do(next);
         }
+    }
+
+    private void IsToCome(Piece piece)
+    {
+        piece.Next = null;
+        ref Piece? last = ref _coming;
+        while (last is not null)
+            last = ref last.Next;
+        last = piece;
     }
 
     private void Do(Piece piece)
     {
-        _isTurn = !piece.GoesOn;
+        _isTurn = piece.Kind == Kind.Does;
         try
         {
             piece.Do();
         }
         catch (Exception e)
         {
-            if (failed is not null)
-                failed(e);
-            else
-                ThreadPool.UnsafeQueueUserWorkItem(static e => ExceptionDispatchInfo.Throw(e), e, preferLocal: false);
+            Tell(e);
         }
     }
 
@@ -191,6 +252,12 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
             {
                 if (!TryTake())
                     continue;
+                if (piece.Kind == Kind.ComesIn)
+                {
+                    piece.Do(); // he leaves it himself
+                    return;
+                }
+
                 Do(piece); // whoever was there has just left
                 Leave();
                 return;
@@ -212,8 +279,14 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
     /// <exception cref="ClientGoneException">That is over.</exception>
     public Entry EnterAsync(Claim claim) => new(this, claim);
 
+    /// <summary>
+    /// Waits for the lane itself: for who is there for long, or runs code of others, which is not to be done by a thread that only passes by. When somebody else is there, who leaves it to him, he goes on by a thread of the
+    /// pool; and not in the lane, or he would already have his turn there.
+    /// </summary>
+    public Entry ComeInAsync() => new(this, Claim.OfConnection, comesIn: true);
+
     /// <inheritdoc cref="EnterAsync"/>
-    public struct Entry(Lane lane, Claim claim) : ICriticalNotifyCompletion
+    public struct Entry(Lane lane, Claim claim, bool comesIn = false) : ICriticalNotifyCompletion
     {
         private Way _way;
 
@@ -223,9 +296,15 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
 
         public readonly Turn GetResult()
         {
-            if (_way == Way.Left)
+            Way way = _way;
+            if (way == Way.Left)
+            {
                 lane._isTurn = true; // it has come
-            Turn turn = _way == Way.Same ? default : new Turn(lane, _way == Way.Alone);
+                if (comesIn)
+                    (lane._holder, way) = (Environment.CurrentManagedThreadId, Way.Alone);
+            }
+
+            Turn turn = way == Way.Same ? default : new Turn(lane, way == Way.Alone);
             if (claim.Holds)
                 return turn;
             turn.Dispose();
@@ -235,7 +314,7 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
         public readonly void OnCompleted(Action continuation) => UnsafeOnCompleted(continuation);
 
         public readonly void UnsafeOnCompleted(Action continuation) =>
-            lane.LeaveTo(new Piece(static goesOn => ((Action)goesOn!)(), continuation, default, goesOn: true)); // in any case: he learns there that it is over
+            lane.LeaveTo(new Piece(static goesOn => ((Action)goesOn!)(), continuation, default, comesIn ? Kind.ComesIn : Kind.GoesOn)); // in any case: he learns there that it is over
     }
 
     // ---- For handlers --------------------------------------------------------------------------------------------
@@ -246,12 +325,18 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
     /// </summary>
     public bool KeepsHandlersOut => IsHere && !_letsHandlersIn;
 
-    /// <summary>In the lane: says whether handlers may run there from now on, each of which takes its own turn. Gives what was said before, to be said again.</summary>
-    public bool LetHandlersIn(bool lets)
+    /// <summary>In the lane: lets handlers run there until what this gives is disposed of, each of which takes its own turn.</summary>
+    public Guests LetHandlersIn()
     {
-        bool before = _letsHandlersIn;
-        (_letsHandlersIn, _isTurn) = (lets, !lets);
-        return before;
+        var guests = new Guests(this, _letsHandlersIn, _isTurn);
+        (_letsHandlersIn, _isTurn) = (true, false);
+        return guests;
+    }
+
+    /// <inheritdoc cref="LetHandlersIn"/>
+    public readonly ref struct Guests(Lane lane, bool letThemIn, bool wasTurn)
+    {
+        public void Dispose() => (lane._letsHandlersIn, lane._isTurn) = (letThemIn, wasTurn);
     }
 
     /// <summary>

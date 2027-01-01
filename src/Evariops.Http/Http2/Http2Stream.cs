@@ -8,8 +8,8 @@ using Evariops.Http.WebSockets;
 
 namespace Evariops.Http.Http2;
 
-/// <summary>A request of HTTP/2 and its response. Everything here is done by whoever holds the connection (<see cref="Http2Connection.Enter"/>).</summary>
-internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
+/// <summary>A request of HTTP/2 and its response. Everything here is done in the lane of the connection (<see cref="Http2Connection.Lane"/>).</summary>
+internal sealed class Http2Stream(Http2Connection connection) : StreamExchange(connection.Lane)
 {
     private const int MostWaiting = 64 * 1024; // of what is written before its writer waits
     private const int Ahead = 8;               // times what came of a body that is read whole is what it has room for
@@ -21,7 +21,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         public long SendWindow, ReceiveWindow;
         public int Credit;             // received and read, not told to the client yet
         public int Uncredited;         // received, and not read
-        public bool IsAborted, IsQueued, IsKept, IsServed;
+        public bool IsQueued, IsKept, IsServed;
         public int Counted;            // of what it costs, by its connection
         public int Lingered, Silent;   // seconds
 
@@ -33,8 +33,8 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         public int Waited, Stuck;      // seconds, for the body and for room
 
         // The response
-        public bool HasStarted, HasEnded;
-        public long ToWrite;
+        public bool HasEnded;
+        public Exception? Failure;     // of its handler, until the connection is told that it is done
     }
 
     private Turn _turn;
@@ -43,7 +43,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     private PooledBuffer _receiving = new(), _reading = new();
     private PooledBuffer? _fields, _trailers;
     private readonly Unsent _rest = new();
-    private readonly Signal _readable = new(), _writable = new();
+    private readonly Signal _readable = new(goesOnElsewhere: true), _writable = new(goesOnElsewhere: true);
 
     public int Id => _turn.Id;
     public ref long SendWindow => ref _turn.SendWindow;
@@ -54,7 +54,6 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     public ref bool IsKept => ref _turn.IsKept;
     public ref bool IsServed => ref _turn.IsServed;
     public ref int Counted => ref _turn.Counted;
-    public bool IsAborted => _turn.IsAborted;
 
     /// <summary>The seconds since all of its response left, while its client has not ended its side.</summary>
     public ref int Lingered => ref _turn.Lingered;
@@ -62,9 +61,10 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     /// <summary>What it takes of memory by itself, its head included.</summary>
     public int Cost => 2 * 1024 + Head.Bytes.Length;
 
-    internal override bool HasStarted => _turn.HasStarted;
+    internal override long? ContentLength => Length >= 0 ? Length : HasAllCome && _turn.BodyReceived == 0 ? 0 : null;
 
-    internal override long? ContentLength => Length >= 0 ? Length : RemoteEnded && _turn.BodyReceived == 0 ? 0 : null;
+    /// <summary>The same as <see cref="StreamExchange.RemoteEnded"/>, for who is not in the lane: what came before the end is there for him to see.</summary>
+    private bool HasAllCome => Volatile.Read(ref RemoteEnded);
 
     /// <summary>Whether all that the response is made of has left: the stream is over.</summary>
     public bool IsSent => _turn.HasEnded && Waiting == 0;
@@ -118,6 +118,10 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     public long Waiting => _rest.Length;
 
+    private protected override Unsent Waits => _rest;
+
+    private protected override void Break(Exception error) => connection.GiveUp(error);
+
     private protected override Head RentHead() => connection.RentHead();
 
     private protected override void ReturnHead(Head head) => connection.ReturnHead(head);
@@ -129,11 +133,13 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         _turn = default;
         _turn.Id = id;
         (_turn.SendWindow, _turn.ReceiveWindow) = (sendWindow, receiveWindow);
-        _turn.ToWrite = -1;
     }
 
     private ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter _served;
     private Action? _isDone;
+
+    /// <summary>Why its handler has failed, for the connection to be told.</summary>
+    public ref Exception? Failure => ref _turn.Failure;
 
     /// <summary>Its handler waits: the connection is told once it is done. By what the stream has already, for each that waits would make an object otherwise.</summary>
     public void Follow(ValueTask served)
@@ -162,6 +168,9 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         connection.HandlerIsDone(this, error);
     }
 
+    /// <summary>In the lane, behind what the handler has left.</summary>
+    public void IsDoneHere() => connection.IsDone(this, _turn.Failure);
+
     public void Release()
     {
         ReleaseHead();
@@ -186,7 +195,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         if (IsServed)
         {
             connection.Read(this, data.Length); // nobody reads it any more
-            RemoteEnded |= isLast;
+            Volatile.Write(ref RemoteEnded, RemoteEnded | isLast);
             return true;
         }
 
@@ -199,9 +208,9 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
                 connection.Read(this, data.Length); // the client is not to wait for the end before it sends it
         }
 
-        RemoteEnded |= isLast;
+        Volatile.Write(ref RemoteEnded, RemoteEnded | isLast); // after all that came, for who is not in the lane (HasAllCome)
         if (isLast || !_turn.WantsWhole || _receiving.Length > _turn.Most)
-            _readable.Set();
+            connection.Raise(_readable);
         return true;
     }
 
@@ -227,75 +236,81 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     {
         if (Length > most)
             RequestException.ThrowTooLarge(most);
-        if (!RemoteEnded || _receiving.Length > 0)
-            return ReadWhole(most);
+        if (!HasAllCome || _receiving.Length > 0)
+            return Out(ReadWholeHereAsync(most));
         CheckTrailers();
         return default;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<ReadOnlyMemory<byte>> ReadWhole(int most)
+    private async ValueTask<ReadOnlyMemory<byte>> ReadWholeHereAsync(int most)
     {
-        ValueTask waiting = default;
-        bool taken = connection.Enter();
-        try
+        var claim = new Claim(Turns);
+        ValueTask waiting;
+        using (await Lane.EnterAsync(claim))
         {
             _turn.WantsWhole = true;
             _turn.Most = most;
             connection.Read(this, Uncredited);
-            if (!RemoteEnded && _receiving.Length <= most)
-                waiting = WaitForBody();
-        }
-        finally
-        {
-            connection.Exit(taken);
+            if (RemoteEnded || _receiving.Length > most)
+                return Whole(most);
+            waiting = WaitForBody();
         }
 
         await waiting.ConfigureAwait(false);
+        using (await Lane.EnterAsync(claim))
+            return Whole(most);
+    }
+
+    private ReadOnlyMemory<byte> Whole(int most)
+    {
         if (_receiving.Length > most)
             RequestException.ThrowTooLarge(most);
         CheckTrailers();
         return _receiving.WrittenMemory;
     }
 
+    internal override ValueTask<ReadOnlyMemory<byte>> ReadAsync() => Out(ReadHereAsync());
+
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    internal override async ValueTask<ReadOnlyMemory<byte>> ReadAsync()
+    private async ValueTask<ReadOnlyMemory<byte>> ReadHereAsync()
     {
+        var claim = new Claim(Turns);
         while (true)
         {
             ValueTask waiting;
-            bool taken = connection.Enter();
-            try
+            using (await Lane.EnterAsync(claim))
             {
-                connection.KeepsNoMore(_reading.Length);
-                _reading.Clear();
-                (_reading, _receiving) = (_receiving, _reading);
-                if (_reading.Length > 0)
-                {
-                    connection.Read(this, _reading.Length);
-                    if (!IsSocket && Math.Max(Length, _turn.Given += _reading.Length) > MostOfBody)
-                        RequestException.ThrowTooLarge(MostOfBody);
+                if (TryRead())
                     return _reading.WrittenMemory;
-                }
-
-                if (RemoteEnded || IsToldToStop)
-                {
-                    CheckTrailers();
-                    return default;
-                }
-
                 waiting = WaitForBody();
-            }
-            finally
-            {
-                connection.Exit(taken);
             }
 
             await waiting.ConfigureAwait(false);
         }
     }
 
-    private protected override void WakeReader() => _readable.Set();
+    /// <summary>In the lane: takes what has come, or sees that nothing more does. False: there is nothing yet.</summary>
+    private bool TryRead()
+    {
+        connection.KeepsNoMore(_reading.Length);
+        _reading.Clear();
+        (_reading, _receiving) = (_receiving, _reading);
+        if (_reading.Length > 0)
+        {
+            connection.Read(this, _reading.Length);
+            if (!IsSocket && Math.Max(Length, _turn.Given += _reading.Length) > MostOfBody)
+                RequestException.ThrowTooLarge(MostOfBody);
+            return true;
+        }
+
+        if (!RemoteEnded && !IsToldToStop)
+            return false;
+        CheckTrailers();
+        return true;
+    }
+
+    private protected override void WakeReader() => connection.Raise(_readable);
 
     private protected override Exception TooMuch() => new Http2Exception(Http2Error.EnhanceYourCalm, "The headers are too large.");
 
@@ -303,7 +318,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     private ValueTask WaitForBody()
     {
         ValueTask waiting = Wait(_readable);
-        if (!_turn.HasTold && !_turn.HasStarted && AsksWhetherToSend)
+        if (!_turn.HasTold && !HasStarted && AsksWhetherToSend)
             connection.WriteContinue(Id);
         _turn.HasTold = true;
         return waiting;
@@ -311,24 +326,22 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
 
     private ValueTask Wait(Signal signal) => IsAborted ? throw Aborted() : signal.Wait();
 
-    private static ClientGoneException Aborted() => new("The stream was reset.");
-
     internal override void EndTurn()
     {
         base.EndTurn();
         IsLost |= _writable.IsAwaited;
-        _readable.Fail(this, static _ => Aborted());
-        _writable.Fail(this, static _ => Aborted());
+        connection.GiveUp(_readable);
+        connection.GiveUp(_writable);
     }
 
     /// <summary>The stream is over before its response: whoever waits for it learns it.</summary>
     public void Abort()
     {
-        _turn.IsAborted = true;
+        IsNowAborted();
         TellLeft();
         GiveUpRest();
-        _readable.Fail(this, static _ => Aborted());
-        _writable.Fail(this, static _ => Aborted());
+        connection.GiveUp(_readable);
+        connection.GiveUp(_writable);
     }
 
     // ---- The response ---------------------------------------------------------------------------------------
@@ -359,87 +372,65 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         Log?.Sends(contentType, length);
         connection.WriteHeaders(Id, StatusToTell, contentType, length, _fields is null ? default : _fields.Written, isLast);
         _fields?.Release();
-        _turn.HasStarted = true;
         _turn.HasEnded = isLast;
     }
 
-    internal override void Respond(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    private protected override void RespondHere(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
-        bool taken = connection.Enter();
-        try
+        int type = connection.TypeOf(contentType);
+        SaysAll(type >= 0 ? default : contentType, !body.IsEmpty); // what it has written before is right
+        bool hasBody = !body.IsEmpty && Verb != Verb.Head, waits = hasBody && !connection.MayWriteWhole(this, body.Length);
+        if (hasBody && !waits && _fields is not { Length: > 0 } && Log is null && connection.Watch.Announces is null)
         {
-            if (IsAborted)
-                return;
-            Check(connection.IsKnown(contentType) ? default : contentType, !body.IsEmpty, _turn.HasStarted);
-            bool hasBody = !body.IsEmpty && Verb != Verb.Head, waits = hasBody && !connection.MayWriteWhole(this, body.Length);
-            if (hasBody && !waits && _fields is not { Length: > 0 } && Log is null && connection.Watch.Announces is null)
-            {
-                connection.WriteShort(this, StatusToTell, contentType, body);
-                _turn.HasStarted = _turn.HasEnded = true;
-                return;
-            }
-
-            if (waits && !connection.TryHold(body.Length))
-            {
-                Refuse();
-                return;
-            }
-
-            WriteHead(contentType, body.Length, !hasBody);
-            if (!hasBody)
-                return;
+            connection.WriteShort(this, StatusToTell, contentType, type, body);
             _turn.HasEnded = true;
-            if (!waits)
-            {
-                connection.WriteData(this, body, isLast: true);
-                return;
-            }
+            return;
+        }
 
-            _rest.Write(body);
-            connection.Queue(this);
-        }
-        finally
+        if (waits && !connection.TryHold(body.Length))
         {
-            connection.Exit(taken);
+            Refuse();
+            return;
         }
+
+        WriteHead(contentType, body.Length, !hasBody);
+        if (!hasBody)
+            return;
+        _turn.HasEnded = true;
+        if (!waits)
+        {
+            connection.WriteData(this, body, isLast: true);
+            return;
+        }
+
+        _rest.Write(body);
+        connection.Queue(this);
     }
 
     internal override int WorthKeeping => Unsent.WorthShowing;
 
-    private protected override void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body)
+    private protected override void RespondHere(ReadOnlySpan<byte> contentType, Unsent body)
     {
         int length = checked((int)body.Length);
-        bool taken = connection.Enter();
-        try
+        if (length == 0 || Verb == Verb.Head)
         {
-            if (IsAborted)
-                return;
-            Check(contentType, hasBody: true, _turn.HasStarted);
-            if (Verb == Verb.Head)
-            {
-                WriteHead(contentType, length, isLast: true);
-                return;
-            }
-
-            if (!connection.TryHold(body.Held))
-            {
-                Refuse();
-                return;
-            }
-
-            WriteHead(contentType, length, isLast: false);
-            _turn.HasEnded = true;
-            bool isWhole = connection.MayWriteWhole(this, length);
-            body.MoveTo(_rest);
-            while (isWhole && Waiting > 0)
-                SendNext(length);
-            connection.Queue(this);
+            WriteHead(contentType, length, isLast: true);
+            return;
         }
-        finally
+
+        if (!connection.TryHold(body.Held))
         {
-            body.GiveUp();
-            connection.Exit(taken);
+            Refuse();
+            return;
         }
+
+        WriteHead(contentType, length, isLast: false);
+        _turn.HasEnded = true;
+        bool isWhole = connection.MayWriteWhole(this, length);
+        body.MoveTo(_rest);
+        while (isWhole && Waiting > 0)
+            SendNext(length);
+        connection.Queue(this);
     }
 
     /// <summary>The client does not take the response, and there is no memory left for it to wait in.</summary>
@@ -450,60 +441,20 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
         WriteHead(default, 0, isLast: true);
     }
 
-    internal override void Start(ReadOnlySpan<byte> contentType, long length)
+    private protected override void StartHere(ReadOnlySpan<byte> contentType, long length) => WriteHead(contentType, length, isLast: false);
+
+    private protected override bool TryBeginPiece(long length)
     {
-        Check(contentType, hasBody: false, _turn.HasStarted);
-        if (HasNoBody)
-            length = 0;
-        bool taken = connection.Enter();
-        try
-        {
-            if (!IsAborted)
-                WriteHead(contentType, length, isLast: false);
-            _turn.HasStarted = true;
-            _turn.ToWrite = length;
-        }
-        finally
-        {
-            connection.Exit(taken);
-        }
+        if (connection.TryHold(length))
+            return true;
+        connection.GiveUp(this, Http2Error.EnhanceYourCalm);
+        return false;
     }
 
-    internal override ValueTask WriteAsync(BodyPiece piece)
+    private protected override ValueTask EndPiece()
     {
-        CheckPiece(_turn.HasStarted && !_turn.HasEnded);
-        if (piece.Length == 0 || Verb == Verb.Head)
-        {
-            piece.GiveBack();
-            return default;
-        }
-
-        bool taken = connection.Enter();
-        try
-        {
-            if (IsAborted)
-            {
-                piece.GiveBack();
-                throw Aborted();
-            }
-
-            if (_turn.ToWrite >= 0 && (_turn.ToWrite -= piece.Length) < 0)
-                throw new InvalidOperationException("The response is longer than was told.");
-            if (!connection.TryHold(piece.Length))
-            {
-                piece.GiveBack();
-                connection.GiveUp(this, Http2Error.EnhanceYourCalm);
-                throw Aborted();
-            }
-
-            piece.AddTo(_rest);
-            connection.Queue(this);
-            return _rest.Held < MostWaiting ? default : Wait(_writable);
-        }
-        finally
-        {
-            connection.Exit(taken);
-        }
+        connection.Queue(this);
+        return _rest.Held < MostWaiting ? default : Wait(_writable);
     }
 
     /// <summary>The handler is done.</summary>
@@ -511,13 +462,13 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     {
         if (IsAborted)
             return;
-        if (!_turn.HasStarted)
+        if (!HasStarted)
         {
             if (error is not null)
                 _fields?.Release();
             RespondTo(error);
         }
-        else if (error is not null || (_turn.ToWrite > 0 && Verb != Verb.Head))
+        else if (error is not null || IsShort)
         {
             connection.Reset(this, Http2Error.InternalError); // it is not whole, and the client has to see that
         }
@@ -549,7 +500,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     /// <summary>The writer that waited for room goes on.</summary>
     public void TellRoom()
     {
-        if (_writable.IsAwaited && _rest.Held < MostWaiting / 2)
-            _writable.Set();
+        if (_rest.Held < MostWaiting / 2)
+            connection.Raise(_writable);
     }
 }

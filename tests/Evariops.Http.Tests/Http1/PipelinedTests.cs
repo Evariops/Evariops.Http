@@ -60,6 +60,18 @@ public sealed class PipelinedTests
         }
     }
 
+    private sealed class Segment : ReadOnlySequenceSegment<byte>
+    {
+        public Segment(byte[] bytes) => Memory = bytes;
+
+        public Segment Add(byte[] bytes)
+        {
+            var next = new Segment(bytes) { RunningIndex = RunningIndex + Memory.Length };
+            Next = next;
+            return next;
+        }
+    }
+
     [Theory]
     [InlineData("whole")]
     [InlineData("static")]
@@ -67,19 +79,52 @@ public sealed class PipelinedTests
     [InlineData("status")]
     [InlineData("body")]
     [InlineData("socket")]
+    [InlineData("head")]
+    [InlineData("flush")]
+    [InlineData("given")]
+    [InlineData("begun")]
+    [InlineData("many")]
+    [InlineData("fails")]
     public async Task A_handler_that_goes_on_as_the_response_before_it_leaves_waits_its_turn(string what)
     {
         var output = new OneAtATime();
         var connection = new EngineConnection(new Router()
             .MapGet("/first", static x => x.Response.Text("first"u8))
-            .Map(what == "body" ? Verb.Post : Verb.Get, "/second", async x =>
+            .Map(what switch { "body" => Verb.Post, "head" => Verb.Head, _ => Verb.Get }, "/second", async x =>
             {
                 await output.Leaves;
+                if (what != "socket")
+                    Assert.False(x.Response.HasStarted);
                 switch (what)
                 {
-                    case "whole":
+                    case "whole" or "head":
                         x.Response.Text("second"u8);
+                        Assert.True(x.Response.HasStarted);
+                        Assert.Throws<InvalidOperationException>(() => x.Response.Text("third"u8)); // written or not, it is said
                         break;
+                    case "flush":
+                        x.Response.Start("text/plain"u8, 6);
+                        await x.Response.FlushAsync();
+                        await x.Response.WriteAsync("second"u8);
+                        break;
+                    case "begun":
+                        x.Response.Start("text/plain"u8, 6);
+                        await Task.Delay(200); // what came before has left: nobody is there any more
+                        await x.Response.WriteAsync("second"u8);
+                        break;
+                    case "given":
+                        x.Response.Start("text/plain"u8, 6);
+                        await x.Response.WriteAsync("second");
+                        break;
+                    case "many":
+                        x.Response.Start("text/plain"u8, 6);
+                        var first = new Segment("sec"u8.ToArray());
+                        Segment last = first.Add("ond"u8.ToArray());
+                        await x.Response.WriteAsync(new ReadOnlySequence<byte>(first, 0, last, 3));
+                        break;
+                    case "fails":
+                        x.Response.Start("text/plain"u8, 6);
+                        throw new InvalidOperationException("It has begun, and goes no further.");
                     case "static":
                         x.Response.SendStatic("text/plain"u8, "second"u8.ToArray());
                         break;
@@ -106,7 +151,7 @@ public sealed class PipelinedTests
             "socket" => "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
             _ => "",
         };
-        await connection.SendAsync($"GET /first HTTP/1.1\r\nHost: a\r\n\r\n{(what == "body" ? "POST" : "GET")} /second HTTP/1.1\r\nHost: a\r\n{fields}\r\n");
+        await connection.SendAsync($"GET /first HTTP/1.1\r\nHost: a\r\n\r\n{what switch { "body" => "POST", "head" => "HEAD", _ => "GET" }} /second HTTP/1.1\r\nHost: a\r\n{fields}\r\n");
         await output.Leaves;
         if (what == "body")
         {
@@ -115,15 +160,71 @@ public sealed class PipelinedTests
         }
 
         await connection.LeaveAsync();
-        await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Task served = connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        if (what == "fails")
+            await Assert.ThrowsAsync<InvalidOperationException>(() => served);
+        else
+            await served;
         string all = await output.ReadAllAsync();
         Assert.False(output.WasShared);
         string[] parts = all.Split("HTTP/1.1 ", StringSplitOptions.RemoveEmptyEntries);
         Assert.EndsWith("\r\n\r\nfirst", parts[0]);
+        if (what == "fails")
+        {
+            Assert.EndsWith("Content-Length: 6\r\n\r\n", parts[1]); // and no more: its client sees that it is not whole
+            return;
+        }
+
         Assert.Equal(what == "body" ? 3 : 2, parts.Length);
         Assert.StartsWith(what switch { "status" => "204 ", "socket" => "101 ", _ => "200 " }, parts[^1]);
-        if (what is not ("status" or "socket"))
+        if (what == "head")
+            Assert.EndsWith("Content-Length: 6\r\n\r\n", parts[^1]);
+        else if (what is not ("status" or "socket"))
             Assert.EndsWith("\r\n\r\nsecond", parts[^1]);
+    }
+
+    /// <summary>The handler does not wait for what it has begun, and is done: all of it is in its own response, and the next one is whole.</summary>
+    [Theory]
+    [InlineData("writes")]
+    [InlineData("reads")]
+    [InlineData("reads first")]
+    public async Task What_a_handler_does_not_wait_for_is_not_in_the_next_response(string what)
+    {
+        var output = new OneAtATime();
+        var connection = new EngineConnection(new Router()
+            .MapGet("/first", static x => x.Response.Text("first"u8))
+            .MapPost("/second", async x =>
+            {
+                await output.Leaves;
+                if (what == "reads first")
+                    _ = x.Request.ReadAsync();
+                if (what == "writes")
+                {
+                    x.Response.Start("text/plain"u8, -1);
+                    _ = x.Response.WriteAsync("sec"u8);
+                    _ = x.Response.WriteAsync("ond");
+                    _ = x.Response.FlushAsync();
+                    return;
+                }
+
+                x.Response.SendStatus(413);
+                if (what == "reads")
+                    _ = x.Request.ReadAsync();
+            }), output: output);
+        const string First = "GET /first HTTP/1.1\r\nHost: a\r\n\r\n";
+        await connection.SendAsync($"{First}POST /second HTTP/1.1\r\nHost: a\r\nContent-Length: 6\r\n\r\n");
+        await output.Leaves;
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        await connection.SendAsync("second" + First);
+        await connection.LeaveAsync();
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.False(output.WasShared);
+        string[] parts = (await output.ReadAllAsync()).Split("HTTP/1.1 ", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, parts.Length);
+        Assert.EndsWith("\r\n\r\nfirst", parts[0]);
+        Assert.EndsWith(what == "writes" ? "\r\n\r\n3\r\nsec\r\n3\r\nond\r\n0\r\n\r\n" : "Content-Length: 0\r\n\r\n", parts[1]);
+        Assert.StartsWith(what == "writes" ? "200" : "413", parts[1]);
+        Assert.EndsWith("\r\n\r\nfirst", parts[2]);
     }
 
     /// <summary>A client that does not take what was answered first: the next response waits behind it, and nothing is lost.</summary>

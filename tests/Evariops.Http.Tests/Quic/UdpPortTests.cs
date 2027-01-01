@@ -29,7 +29,8 @@ public sealed class UdpPortTests : IAsyncDisposable
         public RingPool? Rings;
         public readonly ConcurrentQueue<(TimeSpan After, RingAlarm Alarm)> Alarms = new();
         public int AskedElsewhere;
-        public volatile bool IsIdle; // it takes nothing meanwhile
+        public volatile bool IsIdle; // it takes nothing meanwhile...
+        public volatile bool Rests;  // ... from here on: it is done with what it had taken
 
         public override bool IsRing => Rings is not null;
 
@@ -107,7 +108,8 @@ public sealed class UdpPortTests : IAsyncDisposable
             var from = new SocketAddress(AddressFamily.InterNetwork);
             while (!stops.IsCancellationRequested)
             {
-                if (IsIdle || !_socket.Poll(1000, SelectMode.SelectRead))
+                Rests = IsIdle;
+                if (Rests || !_socket.Poll(1000, SelectMode.SelectRead))
                     continue;
                 while (_socket.Available > 0)
                 {
@@ -262,51 +264,71 @@ public sealed class UdpPortTests : IAsyncDisposable
         Assert.SkipUnless(OperatingSystem.IsLinux(), "There are rings on Linux alone.");
         await using var rings = new RingPool(new RingPoolOptions { Rings = 1 });
         _port.Rings = rings;
-        var goesOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource waits = null!, goesOn = null!;
         Router router = new Router().Map(Verb.Get, "/", async exchange =>
         {
+            waits.SetResult();
+            await goesOn.Task;
             exchange.Response.Start("text/plain"u8, -1);
             await exchange.Response.WriteAsync("first"u8.ToArray());
             await exchange.Response.FlushAsync();
-            await goesOn.Task;
             await exchange.Response.WriteAsync("second"u8.ToArray());
         });
-        Task serving = Task.Run(async () =>
-        {
-            ServerConnection connection = (await _endpoint.AcceptAsync())!;
-            await connection.ServeAsync(router, null, isHttp2: false);
-            await connection.EndAsync();
-        }, TestContext.Current.CancellationToken);
         using var stops = new CancellationTokenSource();
         Task carrying = Task.Factory.StartNew(() => _port.Carry(_endpoint, stops.Token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        await using (OpenSslQuic client = await OpenSslQuic.ConnectAsync(_port.Address, _identity.CertificateFile))
+        int tries = 1;
+        while (!await TriesAsync())
+            Assert.InRange(++tries, 1, 20);
+        await stops.CancelAsync();
+        await carrying;
+
+        // False: it is not the ring that keeps the time of this connection, as when it was busy as that was last looked at. There is nothing to see there
+        async Task<bool> TriesAsync()
         {
+            waits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            goesOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _port.Alarms.Clear();
+            _port.IsIdle = false;
+            Task serving = Task.Run(async () =>
+            {
+                ServerConnection connection = (await _endpoint.AcceptAsync())!;
+                await connection.ServeAsync(router, null, isHttp2: false);
+                await connection.EndAsync();
+            }, TestContext.Current.CancellationToken);
+            await using OpenSslQuic client = await OpenSslQuic.ConnectAsync(_port.Address, _identity.CertificateFile);
             await (await client.OpenAsync(isBidirectional: false)).WriteAsync((byte[])[0, .. Frame(Settings)]);
             using OpenSslQuic.Stream stream = await client.OpenAsync();
             await stream.WriteAsync(Block(Request("GET")), ends: true);
-            await UntilAsync(() => _port.Alarms.LastOrDefault().After > TimeSpan.FromSeconds(5)); // nothing is on its way any more: what is left is the time after which a client is gone
+            await waits.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken); // its request has come
+            bool isOfRing = await IsSoonAsync(() => _port.Alarms.LastOrDefault().After > TimeSpan.FromSeconds(5)); // nothing is on its way any more: what is left is the time after which a client is gone
             _port.IsIdle = true;
-            await Task.Delay(20, TestContext.Current.CancellationToken);
+            Assert.True(await IsSoonAsync(() => _port.Rests, 2000));
+            await Task.Delay(20, TestContext.Current.CancellationToken); // nor is anybody else at it
+            isOfRing &= _port.Alarms.LastOrDefault().After > TimeSpan.FromSeconds(5);
+
             int asked = Volatile.Read(ref _port.AskedElsewhere);
-            RingAlarm alarm = _port.Alarms.Last().Alarm;
+            RingAlarm? alarm = _port.Alarms.LastOrDefault().Alarm;
             goesOn.SetResult();
-            await UntilAsync(() => Volatile.Read(ref _port.AskedElsewhere) > asked);
-            await Task.Delay(20, TestContext.Current.CancellationToken); // what would be done with it follows at once
-            Assert.True(alarm.Cancel());
+            if (isOfRing)
+            {
+                Assert.True(await IsSoonAsync(() => Volatile.Read(ref _port.AskedElsewhere) > asked, 2000));
+                await Task.Delay(20, TestContext.Current.CancellationToken); // what would be done with it follows at once
+                bool isThere = alarm!.Cancel();
+                Assert.True(isThere || _port.Alarms.Last().Alarm != alarm); // the ring may have set another in its place since: the timer of that thread has it look after a while
+            }
+
             _port.IsIdle = false;
             Assert.Equal("firstsecond"u8.ToArray(), BodyOf(Read(await stream.ReadAllAsync())));
             client.Close(0x100);
             await serving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            return isOfRing;
         }
 
-        await stops.CancelAsync();
-        await carrying;
-
-        static async Task UntilAsync(Func<bool> isSo)
+        static async Task<bool> IsSoonAsync(Func<bool> isSo, int most = 60)
         {
-            for (int i = 0; i < 2000 && !isSo(); i++)
+            for (int i = 0; i < most && !isSo(); i++)
                 await Task.Delay(5, TestContext.Current.CancellationToken);
-            Assert.True(isSo());
+            return isSo();
         }
     }
 
