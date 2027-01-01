@@ -30,6 +30,9 @@ public sealed class FileCache
 
         /// <summary>One that a disk has to bring, for who may not wait for it. Once it is in the system's cache, it can be asked for again.</summary>
         OnDisk,
+
+        /// <summary>One that somebody else reads at this moment. It is to be asked for again once he has.</summary>
+        Coming,
     }
 
     /// <summary>
@@ -38,10 +41,18 @@ public sealed class FileCache
     /// </summary>
     private const long Unsettled = 100 * TimeSpan.TicksPerMillisecond;
 
-    private readonly Lock _gate = new(); // of what is added and removed. Who reads a file that is there never waits for it
+    private readonly Lane _lane = new(); // of what is added and removed. Who looks for a file has nothing to do with it
 
-    /// <summary>One of these is held while a file is read, by the hash of its path: of many that ask for the same one, all but the first find it in memory. They wait for no longer than it takes to read it.</summary>
-    private readonly Lock[] _loading = [.. Enumerable.Range(0, 64).Select(static _ => new Lock())];
+    /// <summary>A file that somebody reads, for those who want it too: it comes into memory once, and not once for each of them.</summary>
+    private sealed class Reading(byte[] path)
+    {
+        public readonly byte[] Path = path;
+
+        /// <summary>It is read. False: it was not for here, and each of them reads it himself.</summary>
+        public readonly TaskCompletionSource<bool> IsOver = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private readonly Reading?[] _readings = new Reading?[64]; // by the hash of the path. Of two that have the same place, one is nobody's to wait for
 
     private readonly FileTable _files = new();
     private readonly RecencyOrder _order = new();
@@ -65,18 +76,15 @@ public sealed class FileCache
         MostPerFile = Math.Min(mostPerFile, Array.MaxLength);
     }
 
-    /// <summary>The bytes that it holds at most. When it is given less than it holds, what is too much leaves at once, the files that nobody has asked for since the longest time first.</summary>
+    /// <summary>The bytes that it holds at most. When it is given less than it holds, what is too much leaves at once, the files that nobody has asked for since the longest time first: or a moment later, by the thread that puts one there just then.</summary>
     public long Capacity
     {
         get => Volatile.Read(ref _capacity);
         set
         {
             ArgumentOutOfRangeException.ThrowIfNegative(value);
-            lock (_gate)
-            {
-                Volatile.Write(ref _capacity, value);
-                MakeRoom(0);
-            }
+            Volatile.Write(ref _capacity, value);
+            _lane.Do(static c => c.MakeRoom(), this);
         }
     }
 
@@ -87,14 +95,7 @@ public sealed class FileCache
     public long HeldBytes => Volatile.Read(ref _held);
 
     /// <summary>The files that it holds now.</summary>
-    public int Count
-    {
-        get
-        {
-            lock (_gate)
-                return _files.Count;
-        }
-    }
+    public int Count => _files.Count;
 
     /// <summary>How many times a file was asked for and was there, since the beginning, but for a few when more than 64 threads ask.</summary>
     public long Hits => _hits.Sum;
@@ -136,37 +137,42 @@ public sealed class FileCache
         if (!FileIdentity.TryRead(path, out FileIdentity now))
             return false;
         int hash = FileTable.HashOf(path);
-        if (_files.Find(hash, now) is not null)
+        if (_files.Find(hash, now) is { IsGone: false })
             return true;
+        if (_files.Find(hash, path) is not null)
+            Remove(path); // what it was is nobody's any more, and is not to keep this one out
         if (!MayKeep(path, now) || HeldBytes + KeptFile.CostOf(path.Length, (long)now.Size) > Capacity)
             return false; // not even read
-        return Load(path, hash, mayWait: true, out KeptFile? file, out bool isSettled) == Found.Contents && isSettled && Keep(file!, mayEvict: false);
+        if (Load(path, hash, mayWait: true, out KeptFile? file, out bool isSettled) != Found.Contents || !isSettled)
+            return false;
+        if (!TryHold(file!.Cost))
+            return false;
+        _lane.Do(static one => one.Cache.PutHeld(one.File), new Preloaded(this, file)); // it has its room, whoever puts it there
+        return true;
     }
+
+    private sealed record Preloaded(FileCache Cache, KeptFile File);
 
     /// <summary>Gives up the contents of a file. It is read again if somebody asks for it: this is for the memory that it takes.</summary>
     /// <param name="path">Its path.</param>
-    /// <returns>Whether it was there.</returns>
-    public bool Remove(string path)
+    /// <returns>Whether it was there. While another thread puts files there, one may not be seen: it is given up all the same.</returns>
+    public bool Remove(string path) => Remove(FileNames.KeyOf(path));
+
+    private bool Remove(byte[] name)
     {
-        byte[] name = FileNames.KeyOf(path);
-        lock (_gate)
-        {
-            if (_files.Find(FileTable.HashOf(name), name) is not { } file)
-                return false;
-            Drop(file);
-            return true;
-        }
+        bool wasThere = _files.Find(FileTable.HashOf(name), name) is { } file && GiveUp(file); // nobody finds it from here on
+        _lane.Do(static one => one.Cache.Drop(one.Name), new Removed(this, name));
+        return wasThere;
     }
 
-    /// <summary>Gives up all of them. What is being sent is sent whole.</summary>
-    public void Clear()
+    private sealed record Removed(FileCache Cache, byte[] Name);
+
+    /// <summary>Gives up all of them, as <see cref="Capacity"/> does when there is less. What is being sent is sent whole.</summary>
+    public void Clear() => _lane.Do(static c =>
     {
-        lock (_gate)
-        {
-            while (_files.Count > 0)
-                Drop(_order.First());
-        }
-    }
+        while (c._files.Count > 0)
+            c.Drop(c._order.First());
+    }, this);
 
     /// <summary>A file as it is on the disk now. It is read on the caller's thread, the first time and after each change.</summary>
     /// <param name="path">Its path, in UTF-8, without a 0: the kernel would read no further.</param>
@@ -174,10 +180,16 @@ public sealed class FileCache
     /// <param name="cameBefore">When who asks for it had done so (<see cref="ExchangeCore.CameBefore"/>): what the disk was found to have after that is what it is given.</param>
     /// <param name="mayWait">Whether that thread may wait for the disk: a ring's may not.</param>
     /// <param name="file">Its contents, when that is what was found. Nobody changes them any more: a response may be sent from them while the file is replaced, or leaves.</param>
-    internal Found Find(ReadOnlySpan<byte> path, ReadOnlySpan<byte> variantOf, long cameBefore, bool mayWait, out KeptFile? file)
+    internal Found Find(ReadOnlySpan<byte> path, ReadOnlySpan<byte> variantOf, long cameBefore, bool mayWait, out KeptFile? file) =>
+        FindOrJoin(path, variantOf, cameBefore, mayWait, joins: false, out file, out _);
+
+    /// <summary>The same, for who can do something else while another reads it (<see cref="Found.Coming"/>). Told not to join, he reads it too.</summary>
+    /// <returns>And in <paramref name="reading"/>, when somebody reads it: what is over once he has, and says whether to join again then, if it is to be read once more.</returns>
+    internal Found FindOrJoin(ReadOnlySpan<byte> path, ReadOnlySpan<byte> variantOf, long cameBefore, bool mayWait, bool joins, out KeptFile? file, out Task<bool>? reading)
     {
+        reading = null;
         int hash = FileTable.HashOf(path);
-        if (_files.Find(hash, path) is { } kept && kept.WasSoAt >= cameBefore)
+        if (_files.Find(hash, path) is { IsGone: false } kept && kept.WasSoAt >= cameBefore)
         {
             Use(file = kept);
             return Found.Contents;
@@ -198,27 +210,53 @@ public sealed class FileCache
             return Found.Contents;
         if (!MayKeep(path, now))
             return Found.File;
-        lock (_loading[hash & (_loading.Length - 1)])
-        {
-            if (TryGive(path, hash, now, asked, out file))
-                return Found.Contents; // somebody else has read it meanwhile
-            Found found = Load(path, hash, mayWait, out file, out bool isSettled);
-            if (found == Found.Contents)
-            {
-                Interlocked.Increment(ref _misses);
-                file!.WasSoAt = asked;
-                if (isSettled)
-                    Keep(file!, mayEvict: true);
-            }
+        if (!joins)
+            return Read(path, hash, asked, mayWait, out file, out _);
 
-            return found;
+        ref Reading? place = ref _readings[hash & (_readings.Length - 1)];
+        Reading? own = null;
+        if ((Volatile.Read(ref place) ?? Interlocked.CompareExchange(ref place, own = new Reading(path.ToArray()), null)) is { } other)
+        {
+            if (!path.SequenceEqual(other.Path))
+                return Read(path, hash, asked, mayWait, out file, out _);
+            reading = other.IsOver.Task;
+            return Found.Coming;
         }
+
+        bool joinsAgain = true;
+        try
+        {
+            return TryGive(path, hash, now, asked, out file) ? Found.Contents : Read(path, hash, asked, mayWait, out file, out joinsAgain); // somebody else may have read it just before
+        }
+        finally
+        {
+            Volatile.Write(ref place, null);
+            own!.IsOver.SetResult(joinsAgain);
+        }
+    }
+
+    /// <summary>Reads a file for who asks, and keeps it. Tells whether those who want it too find it here now, or are to have it read by one of them: otherwise it is not for here.</summary>
+    private Found Read(ReadOnlySpan<byte> path, int hash, long asked, bool mayWait, out KeptFile? file, out bool joinsAgain)
+    {
+        Found found = Load(path, hash, mayWait, out file, out bool isSettled);
+        joinsAgain = found == Found.OnDisk;
+        if (found != Found.Contents)
+            return found;
+        Interlocked.Increment(ref _misses);
+        file!.WasSoAt = asked;
+        if (isSettled && _lane.TryEnter(out Lane.Turn turn)) // or else somebody puts another one there: this one is kept the next time that it is asked for
+        {
+            using (turn)
+                joinsAgain = Keep(file);
+        }
+
+        return found;
     }
 
     private bool TryGive(ReadOnlySpan<byte> path, int hash, in FileIdentity now, long asked, out KeptFile? file)
     {
         file = _files.Find(hash, now);
-        if (file is null)
+        if (file is null or { IsGone: true })
             return false;
         if (path.SequenceEqual(file.Path)) // and not another name of the same file, of which nothing was asked
             file.WasSoAt = asked;
@@ -287,45 +325,102 @@ public sealed class FileCache
             || (changed <= second && now - changed * TimeSpan.TicksPerSecond - Math.Max(file.ChangedNanoseconds, file.ModifiedNanoseconds) / TimeSpan.NanosecondsPerTick > Unsettled);
     }
 
-    /// <summary>Whether it is kept: it may be larger than all there is, or find no room if no other may leave.</summary>
-    private bool Keep(KeptFile file, bool mayEvict)
+    // ---- What is added and removed: in the lane, but for these two ----------------------------------------------
+
+    /// <summary>Takes room for so many bytes, if there is. It is for a file that is put there then.</summary>
+    private bool TryHold(long cost)
     {
-        long cost = file.Cost;
-        lock (_gate)
+        long held;
+        do
         {
-            KeptFile? former = _files.Find(file.Hash, file.Path);
-            if (former is not null && former.Identity == file.Identity)
-                return true; // somebody else read it at the same time
-            if (cost > _capacity || (!mayEvict && _held - (former?.Cost ?? 0) + cost > _capacity))
+            held = Volatile.Read(ref _held);
+            if (held + cost > Volatile.Read(ref _capacity))
                 return false;
-            if (former is not null)
-                Drop(former);
-            MakeRoom(cost);
-            file.UsedAt = Now;
-            Volatile.Write(ref _turn, file.UsedAt + 1);
-            _files.Add(file);
-            _order.Add(file);
-            Volatile.Write(ref _held, _held + cost);
-            return true;
         }
+        while (Interlocked.CompareExchange(ref _held, held + cost, held) != held);
+        return true;
     }
 
-    /// <summary>For <paramref name="cost"/> bytes more, which is no more than all there is. The gate is held.</summary>
-    private void MakeRoom(long cost)
+    /// <summary>Nobody finds this file any more, and its room is another's. Whoever reads it has it still. False: that was done before.</summary>
+    private bool GiveUp(KeptFile file)
     {
-        while (_held + cost > _capacity)
-        {
-            Drop(_order.First());
-            Volatile.Write(ref _evictions, _evictions + 1);
-        }
+        if (!file.TryGo())
+            return false;
+        Interlocked.Add(ref _held, -file.Cost);
+        return true;
     }
 
-    /// <summary>Whoever reads it has it still. The gate is held.</summary>
     private void Drop(KeptFile file)
     {
+        GiveUp(file);
         _files.Remove(file);
         _order.Remove(file);
-        Volatile.Write(ref _held, _held - file.Cost);
+    }
+
+    private void Drop(byte[] path)
+    {
+        if (_files.Find(FileTable.HashOf(path), path) is { } file)
+            Drop(file);
+    }
+
+    private void Evict()
+    {
+        Drop(_order.First());
+        Volatile.Write(ref _evictions, _evictions + 1);
+    }
+
+    /// <summary>There may be less than it holds.</summary>
+    private void MakeRoom()
+    {
+        while (Volatile.Read(ref _held) > Volatile.Read(ref _capacity) && _files.Count > 0)
+            Evict();
+    }
+
+    /// <summary>Whether there is one of that path that is as new. One that is not leaves.</summary>
+    private bool IsThere(KeptFile file)
+    {
+        if (_files.Find(file.Hash, file.Path) is not { } former)
+            return false;
+        if (!former.IsGone && former.Identity == file.Identity)
+            return true;
+        Drop(former);
+        return false;
+    }
+
+    /// <summary>Keeps a file that somebody has asked for: others leave for it. False: it is larger than all there is.</summary>
+    private bool Keep(KeptFile file)
+    {
+        if (IsThere(file))
+            return true; // somebody else has read it at the same time
+        if (file.Cost > Capacity)
+            return false;
+        while (!TryHold(file.Cost))
+        {
+            if (_files.Count == 0)
+                return false; // what is being put there has all the room
+            Evict();
+        }
+
+        Put(file);
+        return true;
+    }
+
+    /// <summary>Keeps one that has its room already.</summary>
+    private void PutHeld(KeptFile file)
+    {
+        if (IsThere(file))
+            Interlocked.Add(ref _held, -file.Cost);
+        else
+            Put(file);
+        MakeRoom(); // there may be less than when it was given it
+    }
+
+    private void Put(KeptFile file)
+    {
+        file.UsedAt = Now;
+        Volatile.Write(ref _turn, file.UsedAt + 1);
+        _files.Add(file);
+        _order.Add(file);
     }
 
     /// <summary>

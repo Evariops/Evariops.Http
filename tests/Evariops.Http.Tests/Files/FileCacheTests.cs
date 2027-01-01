@@ -280,6 +280,24 @@ public sealed class FileCacheTests : IDisposable
         Assert.Equal(0, new FileCache(mostPerFile: 100).Preload(_directory));
     }
 
+    /// <summary>What a file was does not keep out what it is, which is larger.</summary>
+    [Fact]
+    public async Task A_file_has_the_room_of_what_it_was()
+    {
+        string[] paths = await MakeAsync(10_000, "a", "b");
+        var cache = new FileCache(capacity: 25_000);
+        Assert.Equal(2, cache.Preload(_directory));
+        await File.WriteAllBytesAsync(paths[0], new byte[13_000], TestContext.Current.CancellationToken);
+        await SettleAsync();
+        Assert.Equal(1, cache.Preload(paths[0]));
+        Assert.Equal((2, 0), (cache.Count, cache.Evictions));
+        await File.WriteAllBytesAsync(paths[0], new byte[20_000], TestContext.Current.CancellationToken);
+        await SettleAsync();
+        Assert.Equal(0, cache.Preload(paths[0])); // there is none for so much
+        Assert.Equal(1, cache.Count);
+        Assert.InRange(cache.HeldBytes, 10_000, 11_000);
+    }
+
     [Fact]
     public async Task What_is_given_up_is_read_again_and_what_was_given_stays()
     {
@@ -327,14 +345,82 @@ public sealed class FileCacheTests : IDisposable
                 await Task.Yield();
             }
         }, stop.Token);
+        Task preloader = Task.Run(() =>
+        {
+            for (int n = 0; !stop.IsCancellationRequested; n++)
+            {
+                cache.Preload(paths[n * 7 % Count]);
+                Assert.InRange(cache.HeldBytes, 0, 20_000); // at any time
+            }
+        }, TestContext.Current.CancellationToken);
         await Task.WhenAll(readers);
         await stop.CancelAsync();
         await changer;
+        await preloader;
         cache.Capacity = 20_000;
         Assert.InRange(cache.HeldBytes, 0, 20_000);
         cache.Clear();
         Assert.Equal((0, 0), (cache.Count, cache.HeldBytes)); // what came in is what went out
         Assert.InRange(cache.Hits + cache.Misses, 79_000, 80_000); // two threads may count as one now and then
+    }
+
+    /// <summary>However many want a file at once, one reads it: the others are told when he has, and find it. No thread waits for that.</summary>
+    [Theory]
+    [InlineData(900_000, 6, 1)]
+    [InlineData(1, 200, 5)] // so small that one may have read it between two looks of another
+    public async Task What_somebody_reads_is_read_once(int size, int count, int times)
+    {
+        const int Threads = 8;
+        byte[][] names = [.. (await MakeAsync(size, [.. Enumerable.Range(0, count).Select(static n => $"{n}")])).Select(FileNames.KeyOf)];
+        var cache = new FileCache();
+        int joined = 0, wrong = 0;
+        using var all = new Barrier(Threads, b =>
+        {
+            if (b.CurrentPhaseNumber % count == 0)
+                cache.Clear(); // once more
+        });
+        await Task.WhenAll(Enumerable.Range(0, Threads).Select(_ => Task.Factory.StartNew(() =>
+        {
+            for (int i = 0; i < count * times; i++)
+            {
+                all.SignalAndWait(TimeSpan.FromSeconds(30));
+                FileCache.Found found;
+                KeptFile? file;
+                while ((found = cache.FindOrJoin(names[i % count], default, long.MaxValue, mayWait: true, joins: true, out file, out Task<bool>? reading)) == FileCache.Found.Coming)
+                {
+                    Interlocked.Increment(ref joined);
+                    if (!reading!.Result)
+                        Interlocked.Increment(ref wrong);
+                }
+
+                if (found != FileCache.Found.Contents || file!.Contents.Length != size)
+                    Interlocked.Increment(ref wrong);
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+        Assert.Equal((0, count * times, count), (wrong, cache.Misses, cache.Count));
+        Assert.InRange(joined, 1, int.MaxValue);
+    }
+
+    /// <summary>A file that is not kept is read by each of those who have waited for it: they do not come one after the other for it.</summary>
+    [Fact]
+    public async Task What_is_not_for_here_is_not_waited_for_twice()
+    {
+        string path = PathOf("new");
+        var cache = new FileCache();
+        bool? joinsAgain = null;
+        for (int i = 0; i < 400 && joinsAgain != false; i++)
+        {
+            await File.WriteAllBytesAsync(path, new byte[900_000], TestContext.Current.CancellationToken); // just now: it is not kept, unless that was a tenth of a second ago
+            using var both = new Barrier(2);
+            await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => Task.Run(async () =>
+            {
+                both.SignalAndWait(TestContext.Current.CancellationToken);
+                if (cache.FindOrJoin(FileNames.KeyOf(path), default, long.MaxValue, mayWait: true, joins: true, out KeptFile? _, out Task<bool>? reading) == FileCache.Found.Coming)
+                    joinsAgain = await reading!;
+            }, TestContext.Current.CancellationToken)));
+        }
+
+        Assert.False(joinsAgain);
     }
 
     /// <summary>A thread that serves others asks without waiting, and nothing of the file is in memory for it.</summary>

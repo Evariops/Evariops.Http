@@ -1,7 +1,7 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using Evariops.Http.Hosting;
 
 namespace Evariops.Http.Tls;
 
@@ -19,9 +19,8 @@ internal enum HostMatch
 /// <summary>Who the server is: its certificate with those that vouch for it, as clients are sent them, and the key that signs for it.</summary>
 internal sealed class ServerIdentity : IDisposable
 {
-
     private readonly X509Certificate2 _certificate;
-    private readonly ConcurrentDictionary<TlsCryptography, TlsSigner> _signers = new(); // one for each that a server has, and they are one or two
+    private readonly Few<TlsCryptography, TlsSigner> _signers = new(); // one for each that a server has, and they are one or two
 
     /// <summary>How it signs, which is by the key that the certificate is of.</summary>
     public TlsSignature Signature { get; }
@@ -168,7 +167,7 @@ internal sealed class ServerIdentity : IDisposable
     }
 
     /// <summary>For tests: whether a connection was signed for by these algorithms.</summary>
-    internal bool IsSignedBy(TlsCryptography cryptography) => _signers.ContainsKey(cryptography);
+    internal bool IsSignedBy(TlsCryptography cryptography) => _signers.Find(cryptography) is not null;
 
     /// <summary>Signs by whose algorithms the server has, and gives the bytes of the signature.</summary>
     public int Sign(TlsCryptography cryptography, ReadOnlySpan<byte> content, Span<byte> into) =>
@@ -176,7 +175,7 @@ internal sealed class ServerIdentity : IDisposable
 
     public void Dispose()
     {
-        foreach (TlsSigner signer in _signers.Values)
+        foreach ((_, TlsSigner signer) in _signers.All)
             signer.Dispose();
         _certificate.Dispose();
         Sessions.Dispose();

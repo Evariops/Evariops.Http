@@ -1,11 +1,8 @@
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
-using System.Threading.Channels;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
 using Evariops.Http.Tls;
@@ -31,8 +28,8 @@ internal sealed class QuicEndpoint : ServerListener
     private readonly Action<Exception> _failed;
     private readonly Action<TlsRefusal, IPEndPoint?>? _refused;
     private readonly EndpointSecrets _secrets = new();
-    private readonly ConcurrentDictionary<ulong, QuicConnection> _connections = new();
-    private readonly Channel<ServerConnection> _accepted = Channel.CreateUnbounded<ServerConnection>();
+    private readonly KeyTable<QuicConnection> _connections = new();
+    private readonly Handover<ServerConnection> _accepted = new();
     private readonly bool _isServedByRings;
     private volatile bool _isUnbound;
     private int _handshakes;  // under way
@@ -117,13 +114,13 @@ internal sealed class QuicEndpoint : ServerListener
     }
 
     private QuicConnection? Find(ReadOnlySpan<byte> name) =>
-        name.Length == EndpointSecrets.NameLength && _connections.TryGetValue(BinaryPrimitives.ReadUInt64LittleEndian(name), out QuicConnection? connection) ? connection : null;
+        name.Length == EndpointSecrets.NameLength ? _connections.Find(BinaryPrimitives.ReadUInt64LittleEndian(name)) : null;
 
     /// <summary>The connection that a first packet is of: it may be the second of them, for a hello takes several. Null when it gets none.</summary>
     private QuicConnection? Begin(UdpPort port, in PacketHeader header, in RingDatagramPath from, long now)
     {
         ulong name = _secrets.NameOf(header.Destination, from.Remote);
-        if (_connections.TryGetValue(name, out QuicConnection? connection))
+        if (_connections.Find(name) is { } connection)
             return connection;
         if (_isUnbound)
         {
@@ -196,7 +193,7 @@ internal sealed class QuicEndpoint : ServerListener
     public void Accept(QuicConnection connection)
     {
         Interlocked.Increment(ref _served);
-        if (!_accepted.Writer.TryWrite(connection))
+        if (!_accepted.TryGive(connection))
             connection.Refuse(_failed); // the server has begun to stop
     }
 
@@ -209,12 +206,12 @@ internal sealed class QuicEndpoint : ServerListener
         if (Interlocked.Decrement(ref _served) != 0)
             return;
         await _ports.DisposeAsync().ConfigureAwait(false);
-        foreach (QuicConnection connection in _connections.Values)
+        foreach (QuicConnection connection in _connections.All())
             connection.Forget();
     }
 
     /// <summary>Nothing more is to be known of a connection.</summary>
-    public void Forget(ulong name, QuicConnection connection) => _connections.TryRemove(new KeyValuePair<ulong, QuicConnection>(name, connection));
+    public void Forget(ulong name, QuicConnection connection) => _connections.Remove(name, connection);
 
     public void Tell(Exception e) => _failed(e);
 
@@ -223,22 +220,12 @@ internal sealed class QuicEndpoint : ServerListener
     // ---- For the server --------------------------------------------------------------------------------------------------
 
     /// <summary>Those whose handshake is over. One that fails is its client's doing, and the next is waited for.</summary>
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public override async ValueTask<ServerConnection?> AcceptAsync()
-    {
-        while (await _accepted.Reader.WaitToReadAsync().ConfigureAwait(false))
-        {
-            if (_accepted.Reader.TryRead(out ServerConnection? connection))
-                return connection;
-        }
-
-        return null;
-    }
+    public override ValueTask<ServerConnection?> AcceptAsync() => _accepted.TakeAsync();
 
     public override ValueTask UnbindAsync()
     {
         _isUnbound = true;
-        _accepted.Writer.TryComplete();
+        _accepted.Close();
         return default;
     }
 
@@ -246,7 +233,7 @@ internal sealed class QuicEndpoint : ServerListener
     public override async ValueTask DisposeAsync()
     {
         await UnbindAsync().ConfigureAwait(false);
-        while (_accepted.Reader.TryRead(out ServerConnection? connection))
+        while (_accepted.TryTake() is { } connection)
             connection.Refuse(_failed); // nobody waits for it: the server did not start
         if (Interlocked.Exchange(ref _isDisposed, 1) == 0)
             await ReleaseAsync().ConfigureAwait(false);

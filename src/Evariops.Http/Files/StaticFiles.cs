@@ -75,7 +75,7 @@ public static class StaticFiles
         exchange.CheckNotStarted();
         ValueTask sent = default;
         if (FileNames.KeyBelow(directory, name) is not { } path
-            || !TryRespond(exchange, s_none, words, path, contentType is null ? FileTypes.Of(path) : Encoding.UTF8.GetBytes(contentType), isVariant: false, mayWait: true, out sent))
+            || !TryRespond(exchange, s_none, words, path, contentType is null ? FileTypes.Of(path) : Encoding.UTF8.GetBytes(contentType), isVariant: false, mayWait: true, joins: false, out sent))
             exchange.Respond(404);
         return sent;
     }
@@ -92,40 +92,43 @@ public static class StaticFiles
 
         exchange.AddKnown("vary"u8, "accept-encoding"u8);
         bool takesBrotli = exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) && Grammar.Accepts(accepted, "br"u8);
-        return Respond(exchange, cache, words, path[..(root.Length + length + Brotli.Length)], takesBrotli, mayWait: !exchange.Watch.IsServedByRing);
+        return Respond(exchange, cache, words, path[..(root.Length + length + Brotli.Length)], takesBrotli, mayWait: !exchange.Watch.IsServedByRing, joins: true);
     }
 
     private static ReadOnlySpan<byte> Brotli => ".br"u8;
 
     /// <summary>Sends a file, or its variant. Its path has room behind it for what the name of the variant has more. A thread that may not wait for the disk has a ring do it.</summary>
-    private static ValueTask Respond(ExchangeCore exchange, FileCache cache, Words words, Span<byte> path, bool takesBrotli, bool mayWait)
+    private static ValueTask Respond(ExchangeCore exchange, FileCache cache, Words words, Span<byte> path, bool takesBrotli, bool mayWait, bool joins)
     {
         ReadOnlySpan<byte> name = path[..^Brotli.Length];
         if (takesBrotli)
         {
             Brotli.CopyTo(path[name.Length..]);
-            if (TryRespond(exchange, cache, words, path, FileTypes.Of(name), isVariant: true, mayWait, out ValueTask compressed))
+            if (TryRespond(exchange, cache, words, path, FileTypes.Of(name), isVariant: true, mayWait, joins, out ValueTask compressed))
                 return compressed;
         }
 
-        if (!TryRespond(exchange, cache, words, name, FileTypes.Of(name), isVariant: false, mayWait, out ValueTask sent))
+        if (!TryRespond(exchange, cache, words, name, FileTypes.Of(name), isVariant: false, mayWait, joins, out ValueTask sent))
             exchange.Respond(404);
         return sent;
     }
 
     /// <summary>False when there is no such file.</summary>
     [SkipLocalsInit]
-    private static bool TryRespond(ExchangeCore exchange, FileCache cache, Words words, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, bool isVariant, bool mayWait, out ValueTask sent)
+    private static bool TryRespond(ExchangeCore exchange, FileCache cache, Words words, ReadOnlySpan<byte> path, ReadOnlySpan<byte> type, bool isVariant, bool mayWait, bool joins, out ValueTask sent)
     {
         sent = default;
         OpenFile file = default;
-        switch (cache.Find(path, isVariant ? path[..^Brotli.Length] : default, exchange.IsOfFiles ? exchange.CameBefore : long.MaxValue, mayWait, out KeptFile? kept))
+        switch (cache.FindOrJoin(path, isVariant ? path[..^Brotli.Length] : default, exchange.IsOfFiles ? exchange.CameBefore : long.MaxValue, mayWait, joins, out KeptFile? kept, out Task<bool>? reading))
         {
             case FileCache.Found.Nothing:
             case FileCache.Found.File when !(file = Open(path, isVariant)).IsOpen:
                 return false;
             case FileCache.Found.OnDisk when OperatingSystem.IsLinux(): // nobody else is told so
                 sent = Fetch(new Exchange(exchange), cache, words, [.. path, .. isVariant ? default : Brotli], isVariant);
+                return true;
+            case FileCache.Found.Coming:
+                sent = Join(new Exchange(exchange), cache, words, [.. path, .. isVariant ? default : Brotli], isVariant, mayWait, reading!);
                 return true;
         }
 
@@ -260,7 +263,14 @@ public static class StaticFiles
             HeldBytes.Give(Piece);
         }
 
-        await Respond(exchange.Core, cache, words, path, takesBrotli: isVariant, mayWait: true).ConfigureAwait(false);
+        await Respond(exchange.Core, cache, words, path, takesBrotli: isVariant, mayWait: true, joins: true).ConfigureAwait(false);
+    }
+
+    /// <summary>Sends a file that another request has read at this moment, once that is done. No thread waits for that.</summary>
+    private static async ValueTask Join(Exchange exchange, FileCache cache, Words words, byte[] path, bool isVariant, bool mayWait, Task<bool> reading)
+    {
+        bool joins = await reading.ConfigureAwait(false);
+        await Respond(exchange.Core, cache, words, path, takesBrotli: isVariant, mayWait, joins).ConfigureAwait(false);
     }
 
     /// <summary>One that is not kept, or a part of it.</summary>

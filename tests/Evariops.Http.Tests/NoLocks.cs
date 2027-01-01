@@ -36,7 +36,7 @@ internal static class NoLocks
                 HandleKind.TypeSpecification => NameOf(metadata, (TypeSpecificationHandle)member.Parent),
                 _ => "",
             };
-            if (s_types.Contains(type) || type.StartsWith("System.Collections.Concurrent.", StringComparison.Ordinal) || s_members.Contains($"{type}.{metadata.GetString(member.Name)}"))
+            if (s_types.Contains(type) || type.StartsWith("System.Collections.Concurrent.", StringComparison.Ordinal) || type.StartsWith("System.Threading.Channels.", StringComparison.Ordinal) || s_members.Contains($"{type}.{metadata.GetString(member.Name)}"))
                 uses.Add(MetadataTokens.GetToken(handle), type.Split('.')[^1].Split('`')[0]);
         }
 

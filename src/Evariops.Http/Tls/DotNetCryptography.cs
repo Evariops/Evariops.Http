@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -150,7 +149,7 @@ internal sealed class DotNetCryptography : TlsCryptography
 
     private sealed class Signer(X509Certificate2 certificate, TlsSignature signature) : TlsSigner
     {
-        private readonly ConcurrentBag<IDisposable> _keys = []; // the same key, for one connection at a time each
+        private readonly Idle<IDisposable> _keys = new(); // the same key, for one connection at a time each
 
 #pragma warning disable SYSLIB5006 // it was experimental in .NET 10, and is not in .NET 11
         private IDisposable NewKey() => signature == TlsSignature.MLDsa87 ? certificate.GetMLDsaPrivateKey()! : signature == TlsSignature.EcdsaP384 ? certificate.GetECDsaPrivateKey()! : certificate.GetRSAPrivateKey()!;
@@ -158,8 +157,7 @@ internal sealed class DotNetCryptography : TlsCryptography
 
         public override int Sign(ReadOnlySpan<byte> content, Span<byte> into)
         {
-            if (!_keys.TryTake(out IDisposable? key))
-                key = NewKey();
+            IDisposable key = _keys.Take() ?? NewKey();
             int length;
             if (key is MLDsa lattice)
             {
@@ -172,14 +170,10 @@ internal sealed class DotNetCryptography : TlsCryptography
                 throw new CryptographicException("The certificate cannot sign.");
             }
 
-            _keys.Add(key);
+            _keys.Give(key);
             return length;
         }
 
-        public override void Dispose()
-        {
-            while (_keys.TryTake(out IDisposable? key))
-                key.Dispose();
-        }
+        public override void Dispose() => _keys.Dispose();
     }
 }

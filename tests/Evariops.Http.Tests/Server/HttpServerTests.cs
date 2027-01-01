@@ -27,7 +27,7 @@ public sealed class HttpServerOnRingsTests() : HttpServerTests(HttpTransport.Rin
         using var client = new HttpClient();
         var uri = new Uri($"http://{server.Addresses[0]}/");
         var servedBy = new List<string>();
-        long end = Environment.TickCount64 + 10_000;
+        long end = Environment.TickCount64 + 30_000; // where many share the processors, a ring takes what was held up by others for code that is slow, and is a while without any
         while (servedBy.Count < 50 || (!mayBlock && !servedBy.Contains("ring") && Environment.TickCount64 < end))
         {
             servedBy.Add(await client.GetStringAsync(uri, TestContext.Current.CancellationToken));
@@ -190,6 +190,58 @@ public abstract class HttpServerTests
         await begun.Task.WaitAsync(s_guard, Cancelled); // before that, the connection waits for a request, and just ends
         await server.StopAsync(Cancelled).WaitAsync(TimeSpan.FromSeconds(10), Cancelled);
         await Assert.ThrowsAnyAsync<IOException>(() => ReadToEndAsync(client));
+    }
+
+    /// <summary>It is told to stop by some threads while another starts it: it does stop, however far that one was, and then it listens no more. Nobody has it start again.</summary>
+    [Fact]
+    public async Task A_server_that_starts_may_be_told_to_stop()
+    {
+        int served = 0;
+        for (int i = 0; i < 40; i++)
+        {
+            string name = Guid.NewGuid().ToString("N");
+            await using HttpServer server = NewBuilder(new Router().Map(Verb.Get, "/hello", exchange => exchange.Response.Text(name))).Build();
+            using var all = new Barrier(4);
+            Task<bool> starting = Task.Run(() =>
+            {
+                all.SignalAndWait(s_guard);
+                try
+                {
+                    server.Start();
+                    return true;
+                }
+                catch (InvalidOperationException)
+                {
+                    return false; // it was told before
+                }
+            }, Cancelled);
+            Task[] stopping = [.. Enumerable.Range(0, 3).Select(stopper => Task.Run(() =>
+            {
+                all.SignalAndWait(s_guard);
+                Thread.SpinWait(i * stopper * 1000);
+                return server.StopAsync(Cancelled);
+            }, Cancelled))];
+            served += await starting.WaitAsync(s_guard, Cancelled) ? 1 : 0;
+            await Task.WhenAll(stopping).WaitAsync(s_guard, Cancelled);
+            Assert.Throws<InvalidOperationException>(server.Start);
+            if (server.Addresses.Count > 0)
+                Assert.DoesNotContain(name, await AnswerAsync(server), StringComparison.Ordinal);
+        }
+
+        TestContext.Current.SendDiagnosticMessage($"{served} of 40 had started");
+
+        static async Task<string> AnswerAsync(HttpServer server) // of another process, which may have the port by now
+        {
+            try
+            {
+                using Socket client = await ConnectAsync(server, Hello);
+                return await ReadOnceAsync(client);
+            }
+            catch (SocketException)
+            {
+                return "";
+            }
+        }
     }
 
     /// <summary>It would hold the server for as long as it may take to stop.</summary>

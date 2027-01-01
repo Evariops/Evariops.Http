@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
 using Evariops.Http.Buffers;
+using Evariops.Http.Protocol;
 using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
@@ -38,15 +39,23 @@ internal sealed class UdpSocket : UdpPort, IDisposable
     private const int MostBytes = 65_535; // of the largest datagram that there is
     private const int MostTouched = 32;   // connections that something came for, before any answers
     private const int MostWait = 20;      // milliseconds, for the kernel to have room for what leaves
+    private const int MostWaiting = 64;   // of what other threads have to send, while one does
 
     private const int BufferSize = 4 * 1024 * 1024; // of the kernel, which gives no more than it is told to (net.core.rmem_max)
 
     private readonly Socket _socket;
-    private readonly Lock _cutting = new();
-    private int _cutsAt = QuicLink.LeastDatagram; // what is longer, into datagrams of so many bytes: never less than what every path takes
+    private readonly Lane _cutting;     // of what is longer than one datagram
+    private int _cutsAt = QuicLink.LeastDatagram; // what is longer, into datagrams of so many bytes: never less than what every path takes. Of that lane
+    private int _waiting;                         // for who is in that lane to send them
     private volatile bool _sendsTogether, _isClosed;
 
-    private UdpSocket(Socket socket) => _socket = socket;
+    private volatile Action<Exception>? _failed;
+
+    private UdpSocket(Socket socket)
+    {
+        _socket = socket;
+        _cutting = new Lane(failed: e => _failed?.Invoke(e), mostForOthers: 4); // who sends has a connection that waits for him
+    }
 
     public IPEndPoint Address => (IPEndPoint)_socket.LocalEndPoint!;
 
@@ -144,7 +153,7 @@ internal sealed class UdpSocket : UdpPort, IDisposable
             Set(level, name, value);
             return true;
         }
-        catch (SocketException)
+        catch (Exception e) when (e is SocketException or ObjectDisposedException)
         {
             return false;
         }
@@ -177,6 +186,7 @@ internal sealed class UdpSocket : UdpPort, IDisposable
     /// <summary>Gives the endpoint what comes, until the socket is closed. What it brings about is sent once nothing more waits here: several datagrams have one answer.</summary>
     public async Task ReceiveAllAsync(QuicEndpoint endpoint)
     {
+        _failed = endpoint.Tell;
         var from = new SocketAddress(_socket.AddressFamily);
         while (!_isClosed)
         {
@@ -206,8 +216,39 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 
     public override void Send(UdpRoom room, int length, int size, UdpPeer to, Mark mark = Mark.None)
     {
-        using (room)
-            Send(room.Memory.Span[..length], size, to.Address);
+        if (length <= QuicLink.LeastDatagram)
+        {
+            using (room)
+                TrySend(room.Memory.Span[..length], to.Address); // which nothing cuts, whatever others send meanwhile
+            return;
+        }
+
+        if (_cutting.TryEnter(out Lane.Turn turn)) // where the socket cuts is the same for all that it sends
+        {
+            using (turn)
+            using (room)
+                SendCut(room.Memory.Span[..length], size, to.Address);
+            return;
+        }
+
+        if (Interlocked.Increment(ref _waiting) <= MostWaiting)
+        {
+            _cutting.Do(static l => l.Port.Send(l), new Left(this, room, length, size, to));
+            return;
+        }
+
+        Interlocked.Decrement(ref _waiting);
+        room.Dispose(); // as the kernel does when it has no room for more, and as any router: whoever sends too much hears nothing of it
+    }
+
+    /// <summary>What somebody had to send while another thread did.</summary>
+    private sealed record Left(UdpSocket Port, UdpRoom Room, int Length, int Size, UdpPeer To);
+
+    private void Send(Left left)
+    {
+        Interlocked.Decrement(ref _waiting);
+        using (left.Room)
+            SendCut(left.Room.Memory.Span[..left.Length], left.Size, left.To.Address);
     }
 
     public override void Send(ReadOnlySpan<byte> datagram, UdpPeer to) => TrySend(datagram, to.Address);
@@ -216,29 +257,20 @@ internal sealed class UdpSocket : UdpPort, IDisposable
     /// By the call that does not come back before the kernel has the datagrams, which it nearly always takes at once: it waits for <see cref="MostWait"/> at the most, and they are lost then. Those of
     /// .NET that are awaited share what they send with among all the threads that send by a socket, and one may take the address of another away (.NET 10 and 11: SendToAsync, with a SocketAddress).
     /// </summary>
-    private void Send(ReadOnlySpan<byte> datagrams, int size, SocketAddress to)
+    private void SendCut(ReadOnlySpan<byte> datagrams, int size, SocketAddress to)
     {
-        if (datagrams.Length <= QuicLink.LeastDatagram)
+        if (_cutsAt != size && TryCut(size))
+            _cutsAt = size;
+        if (datagrams.Length > size && _sendsTogether && _cutsAt == size)
         {
-            TrySend(datagrams, to); // which nothing cuts, whatever others send meanwhile
-            return;
+            SocketError error = TrySend(datagrams, to);
+            if (error is SocketError.Success or SocketError.TimedOut or SocketError.OperationAborted)
+                return;
+            _sendsTogether &= error == SocketError.MessageSize; // else this network card does not cut them, nor does the kernel for it
         }
 
-        lock (_cutting) // where the socket cuts is the same for all that it sends
-        {
-            if (_cutsAt != size && TryCut(size))
-                _cutsAt = size;
-            if (datagrams.Length > size && _sendsTogether && _cutsAt == size)
-            {
-                SocketError error = TrySend(datagrams, to);
-                if (error is SocketError.Success or SocketError.TimedOut or SocketError.OperationAborted)
-                    return;
-                _sendsTogether &= error == SocketError.MessageSize; // else this network card does not cut them, nor does the kernel for it
-            }
-
-            for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(datagrams.Length, size)..])
-                TrySend(datagrams[..Math.Min(datagrams.Length, size)], to);
-        }
+        for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(datagrams.Length, size)..])
+            TrySend(datagrams[..Math.Min(datagrams.Length, size)], to);
     }
 
     private SocketError TrySend(ReadOnlySpan<byte> datagrams, SocketAddress to)

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -40,16 +39,17 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     private readonly Router _router;
     private readonly HttpServerOptions _options;
     private readonly Journal _journal;
-    private readonly List<Endpoint> _endpoints = [];
-    private readonly Lock _hold = new(); // of what follows, up to the connections
     private readonly Http3Beside? _http3;
+    private volatile Phase _phase;
+    private Endpoint[] _endpoints = []; // one more is another array
     private (ServerListener Listener, Endpoint Endpoint)[] _listeners = [];
     private Task[] _accepting = [];
     private TlsCertificate[] _certificates = [];
     private Timer? _timer;
-    private Task? _stopped;
+    private TaskCompletionSource? _stopped; // for all those that have it stop
+    private CancellationToken _cuts;        // of the first of them
 
-    private readonly ConcurrentDictionary<ServerConnection, Endpoint> _connections = new();
+    private readonly Roster<ServerConnection> _connections = new();
     private readonly ClientCounts? _clients; // null: an address may have them all
     private readonly TrustedProxies? _proxies;
     private readonly CancellationTokenSource _stopping = new();
@@ -84,24 +84,35 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             _proxies = new TrustedProxies(_options.TrustedProxies);
     }
 
+    /// <summary>Where the server is. Who takes it from one of these to the next does what is to be done there, and nobody else.</summary>
+    private enum Phase
+    {
+        Built,
+        Starts,
+        StartsToStop, // it was told to stop before it had started: who starts it has it stop
+        Runs,
+        Stops,
+    }
+
+    private bool TryGo(Phase from, Phase to) => Interlocked.CompareExchange(ref _phase, to, from) == from;
+
     void IRoutes.Add(Verb verb, string path, Handler handler) => ((IRoutes)_router).Add(verb, path, handler);
 
     /// <summary>One more address, for its builder.</summary>
     internal void Add(Endpoint endpoint)
     {
-        lock (_hold)
+        endpoint.Observer = new Observer(_options, endpoint.Tls is not null, _journal);
+        Endpoint[] before;
+        do
         {
-            ThrowIfStarted();
-            endpoint.Observer = new Observer(_options, endpoint.Tls is not null, _journal);
-            _endpoints.Add(endpoint);
+            if (_phase != Phase.Built)
+                throw HasStarted();
+            before = Volatile.Read(ref _endpoints);
         }
+        while (Interlocked.CompareExchange(ref _endpoints, [.. before, endpoint], before) != before);
     }
 
-    private void ThrowIfStarted()
-    {
-        if (_timer is not null || _stopped is not null)
-            throw new InvalidOperationException("The server has started.");
-    }
+    private static InvalidOperationException HasStarted() => new("The server has started.");
 
     /// <summary>Where the server listens, in the order that it was told, <c>localhost</c> being two; and then where HTTP/3 is beside them. Empty until it starts.</summary>
     public IReadOnlyList<IPEndPoint> Addresses { get; private set; } = [];
@@ -118,46 +129,61 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     /// </exception>
     public void Start()
     {
-        lock (_hold)
+        if (!TryGo(Phase.Built, Phase.Starts))
+            throw HasStarted();
+        try
         {
-            ThrowIfStarted();
-            if (_endpoints.Count == 0)
-                throw new InvalidOperationException("The server has nowhere to listen: HttpServer.CreateBuilder().Listen(\"http://localhost:8080\") says where, or RunAsync(\"http://localhost:8080\").");
-            foreach (Endpoint endpoint in _endpoints)
-                endpoint.Tls?.ThrowUnlessSupported();
-            RingTransport? rings = RingsToUse();
-            var context = new ListenerContext(_options, rings, _stopping.Token, Tell, (refusal, client) => _endpoints[0].Observer.HandshakeFailed(refusal, client));
-            List<(ServerListener Listener, Endpoint Endpoint)> listeners = [], http3 = [];
-            try
+            StartOnce();
+        }
+        finally
+        {
+            bool runs = _timer is not null;
+            if (!TryGo(Phase.Starts, runs ? Phase.Runs : Phase.Built))
             {
-                foreach (Endpoint endpoint in _endpoints)
+                _phase = Phase.Stops;
+                Stop(runs);
+            }
+        }
+    }
+
+    private void StartOnce()
+    {
+        if (_endpoints.Length == 0)
+            throw new InvalidOperationException("The server has nowhere to listen: HttpServer.CreateBuilder().Listen(\"http://localhost:8080\") says where, or RunAsync(\"http://localhost:8080\").");
+        foreach (Endpoint endpoint in _endpoints)
+            endpoint.Tls?.ThrowUnlessSupported();
+        RingTransport? rings = RingsToUse();
+        var context = new ListenerContext(_options, rings, _stopping.Token, Tell, (refusal, client) => _endpoints[0].Observer.HandshakeFailed(refusal, client));
+        List<(ServerListener Listener, Endpoint Endpoint)> listeners = [], http3 = [];
+        try
+        {
+            foreach (Endpoint endpoint in _endpoints)
+            {
+                try
                 {
-                    try
-                    {
-                        ListenTo(endpoint, context, listeners, http3);
-                    }
-                    catch (SocketException e) when (endpoint.MayBeMissing && e.SocketErrorCode == SocketError.AddressNotAvailable)
-                    {
-                    }
+                    ListenTo(endpoint, context, listeners, http3);
+                }
+                catch (SocketException e) when (endpoint.MayBeMissing && e.SocketErrorCode == SocketError.AddressNotAvailable)
+                {
                 }
             }
-            catch
-            {
-                foreach ((ServerListener listener, _) in listeners.Concat(http3))
-                    Forsake(listener);
-                throw;
-            }
-
-            HeldBytes.Limit(_options.Limits.MaxTotalBufferSize);
-            IsOnRings = rings is not null;
-            _listeners = [.. listeners, .. http3];
-            _certificates = [.. _endpoints.SelectMany(static e => e.Tls?.Certificates ?? []).Distinct()];
-            Addresses = [.. _listeners.Select(static l => l.Listener.Address)];
-            _router.Close();
-            _timer = new Timer(static s => ((HttpServer)s!).Look(), this, 1000, 1000);
-            _accepting = [.. _listeners.Select(l => Task.Run(() => TellAsync(() => new(AcceptAsync(l.Listener, l.Endpoint)))))];
-            TellStart();
         }
+        catch
+        {
+            foreach ((ServerListener listener, _) in listeners.Concat(http3))
+                Forsake(listener);
+            throw;
+        }
+
+        HeldBytes.Limit(_options.Limits.MaxTotalBufferSize);
+        IsOnRings = rings is not null;
+        _listeners = [.. listeners, .. http3];
+        _certificates = [.. _endpoints.SelectMany(static e => e.Tls?.Certificates ?? []).Distinct()];
+        Addresses = [.. _listeners.Select(static l => l.Listener.Address)];
+        _router.Close();
+        _timer = new Timer(static s => ((HttpServer)s!).Look(), this, 1000, 1000);
+        _accepting = [.. _listeners.Select(l => Task.Run(() => TellAsync(() => new(AcceptAsync(l.Listener, l.Endpoint)))))];
+        TellStart();
     }
 
     private void TellStart()
@@ -277,7 +303,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             connection.CompressesResponses = _options.CompressesResponses;
             connection.Announces = endpoint.Announces;
             endpoint.Observer.Opened();
-            _connections[connection] = endpoint;
+            connection.Place = _connections.Add(connection);
             ThreadPool.UnsafeQueueUserWorkItem(static c => _ = c.Server.ServeAsync(c.Connection, c.Endpoint), (Server: this, Connection: connection, Endpoint: endpoint), preferLocal: false);
         }
     }
@@ -339,7 +365,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         }
 
         endpoint.Observer.Closed();
-        _connections.TryRemove(connection, out _);
+        _connections.Remove(connection.Place, connection);
         if (connection.CountsFor is { } key)
             _clients!.Remove(key);
         Release();
@@ -377,11 +403,11 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             if (++_looks % SecondsBetweenFiles == 0 && _certificates.Length > 0 && Interlocked.Exchange(ref _isFollowing, 1) == 0)
                 ThreadPool.UnsafeQueueUserWorkItem(static s => s.FollowCertificates(), this, preferLocal: false); // a disk may take its time, and the connections do not wait for it
             _journal.TellCounts();
-            foreach (KeyValuePair<ServerConnection, Endpoint> one in _connections)
+            foreach (ServerConnection one in _connections.All())
             {
                 try
                 {
-                    one.Key.Tick();
+                    one.Tick();
                 }
                 catch (Exception e)
                 {
@@ -427,8 +453,41 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
     /// <param name="cancellationToken">Cuts at once what still runs.</param>
     public Task StopAsync(CancellationToken cancellationToken = default)
     {
-        lock (_hold)
-            return _stopped ??= _timer is null ? Task.CompletedTask : Task.Run(() => StopOnceAsync(cancellationToken), CancellationToken.None);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (Interlocked.CompareExchange(ref _stopped, stopped, null) is { } before)
+            return before.Task;
+        _cuts = cancellationToken;
+        while (true) // once, or again when it has just started, or failed to
+        {
+            if (TryGo(Phase.Built, Phase.Stops))
+                Stop(runs: false);
+            else if (TryGo(Phase.Runs, Phase.Stops))
+                Stop(runs: true);
+            else if (!TryGo(Phase.Starts, Phase.StartsToStop))
+                continue;
+            return stopped.Task;
+        }
+    }
+
+    private void Stop(bool runs)
+    {
+        if (runs)
+            Task.Run(StopOnceAsync);
+        else
+            _stopped!.SetResult();
+    }
+
+    private async Task StopOnceAsync()
+    {
+        try
+        {
+            await StopOnceAsync(_cuts).ConfigureAwait(false);
+            _stopped!.SetResult();
+        }
+        catch (Exception e)
+        {
+            _stopped!.SetException(e);
+        }
     }
 
     private async Task StopOnceAsync(CancellationToken cancellationToken)
@@ -451,8 +510,8 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         catch (OperationCanceledException)
         {
             _journal.CutToStop(ConnectionCount);
-            foreach (KeyValuePair<ServerConnection, Endpoint> one in _connections)
-                one.Key.Cut(CutReasons.ServerStops);
+            foreach (ServerConnection one in _connections.All())
+                one.Cut(CutReasons.ServerStops);
             await Task.WhenAny(_over.Task, Task.Delay(1000, CancellationToken.None)).ConfigureAwait(false); // a handler that never ends is left behind
         }
 

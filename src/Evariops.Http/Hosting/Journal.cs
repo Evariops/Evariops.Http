@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Net;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -138,7 +137,7 @@ internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = nul
         public long LineAt = long.MinValue; // by the clock
     }
 
-    private readonly ConcurrentDictionary<(Of What, string Reason), Tally> _ofClients = new(); // the reasons are the server's own words, and so many
+    private readonly Few<(Of What, string Reason), Tally> _ofClients = new(); // the reasons are the server's own words, and so many
 
     /// <summary>The first has its line at once, for whoever tries something and wonders. Those that follow are counted.</summary>
     /// <param name="what">What became of it.</param>
@@ -148,7 +147,7 @@ internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = nul
     {
         if (!_logger.IsEnabled(what == Of.Refusal ? LogLevel.Warning : LogLevel.Information))
             return;
-        Tally tally = _ofClients.GetOrAdd((what, reason), static _ => new Tally());
+        Tally tally = _ofClients.GetOrAdd((what, reason), static (_, _) => new Tally(), 0);
         if (!TryTakeLine(tally))
         {
             Interlocked.Increment(ref tally.Count);
@@ -180,7 +179,7 @@ internal sealed partial class Journal(ILogger? logger, TimeProvider? clock = nul
     /// <param name="isLast">Whether the server stops, and tells all that it has.</param>
     public void TellCounts(bool isLast = false)
     {
-        foreach (((Of what, string reason), Tally tally) in _ofClients)
+        foreach (((Of what, string reason), Tally tally) in _ofClients.All)
         {
             if (Volatile.Read(ref tally.Count) == 0 || !(isLast || TryTakeLine(tally)))
                 continue;

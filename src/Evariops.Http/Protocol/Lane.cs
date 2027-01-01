@@ -17,7 +17,8 @@ namespace Evariops.Http.Protocol;
 /// keep him there for as long as they have something to do.
 /// </param>
 /// <param name="failed">Who is told of a piece that has failed, for the one that left it is gone. Without, that ends the process, as what fails on a thread of the pool does.</param>
-internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? failed = null)
+/// <param name="mostForOthers">How many pieces somebody who leaves does for others, at the most: a thread that has nothing else to do goes on with the rest. For a lane that many have in common, who leave something without end.</param>
+internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? failed = null, int mostForOthers = int.MaxValue)
 {
     private Action<bool>? _leaves = leaves;
     private Action<Exception>? _failed = failed;
@@ -128,7 +129,13 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
         _isTurn = true; // that of what was put off
         for (bool again = false; ; again = true)
         {
-            DoLeft();
+            if (!DoLeft(mostForOthers))
+            {
+                (_holder, _isTurn) = (0, false);
+                ThreadPool.UnsafeQueueUserWorkItem(static lane => lane.GoOn(), this, preferLocal: false); // it is in the lane from here on: nobody finds it free
+                return;
+            }
+
             SeeToTheRest(again);
             if (_coming is { } other)
             {
@@ -143,6 +150,12 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
                 return;
             _holder = Environment.CurrentManagedThreadId; // something was left meanwhile
         }
+    }
+
+    private void GoOn()
+    {
+        _holder = Environment.CurrentManagedThreadId;
+        Leave();
     }
 
     /// <summary>However that ends, the lane is left: it would be nobody's otherwise, and for ever.</summary>
@@ -176,7 +189,10 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
     /// <summary>
     /// In the lane. Does what was left until now, in the order that it was, all of it: for who is there for long, where nothing is half done. Who wants the lane for himself has it once this one has left.
     /// </summary>
-    public void DoLeft()
+    public void DoLeft() => DoLeft(int.MaxValue);
+
+    /// <summary>The same, and so many pieces at the most. False: there is more.</summary>
+    private bool DoLeft(int most)
     {
         bool isTurn = _isTurn;
         while (true)
@@ -186,12 +202,18 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
                 if (Volatile.Read(ref _left) == s_nothing)
                 {
                     _isTurn = isTurn;
-                    return;
+                    return true;
                 }
 
                 for (Piece last = Interlocked.Exchange(ref _left, s_nothing)!; last != s_nothing;)
                     (last.Next, _next, last) = (_next, last, last.Next!);
                 continue;
+            }
+
+            if (most-- == 0)
+            {
+                _isTurn = isTurn;
+                return false;
             }
 
             _next = next.Next;

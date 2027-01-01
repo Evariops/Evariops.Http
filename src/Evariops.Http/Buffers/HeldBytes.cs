@@ -9,35 +9,48 @@ internal static class HeldBytes
     /// <summary>The bound, unless a server is told another.</summary>
     public static readonly long Default = Math.Max(16 << 20, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 4);
 
-    private static readonly List<long> s_told = []; // by the servers that run
-    private static long s_most = Default;
+    /// <summary>The bound, and those that the servers that run were told. Nobody changes them: others take their place at once.</summary>
+    private sealed class Bound(long most, long[] told)
+    {
+        public readonly long Most = most;
+        public readonly long[] Told = told;
+    }
+
+    private static Bound s_bound = new(Default, []);
     private static long s_held;
 
     /// <summary>What is held now.</summary>
     public static long Now => Volatile.Read(ref s_held);
 
     /// <summary>A server that starts was told a bound, <see cref="HttpServerLimits.MaxTotalBufferSize"/>. The memory is that of the process, and so is this: of several, the least counts.</summary>
-    public static void Limit(long most) => Change(most, static most => s_told.Add(most));
+    public static void Limit(long most) => Change(most, static (told, most) => [.. told, most]);
 
     /// <summary>It has stopped.</summary>
-    public static void Forget(long most) => Change(most, static most => s_told.Remove(most));
+    public static void Forget(long most) => Change(most, static (told, most) =>
+    {
+        int at = Array.IndexOf(told, most);
+        return at < 0 ? told : [.. told[..at], .. told[(at + 1)..]];
+    });
 
-    private static void Change(long most, Action<long> change)
+    private static void Change(long most, Func<long[], long, long[]> change)
     {
         if (most == Default)
             return;
-        lock (s_told)
+        Bound before;
+        long[] told;
+        do
         {
-            change(most);
-            Most = s_told.Count == 0 ? Default : s_told.Min();
+            before = Volatile.Read(ref s_bound);
+            told = change(before.Told, most);
         }
+        while (Interlocked.CompareExchange(ref s_bound, new Bound(told.Length == 0 ? Default : told.Min(), told), before) != before);
     }
 
     /// <summary>The bound. Beside the servers, tests alone set it.</summary>
     public static long Most
     {
-        get => Volatile.Read(ref s_most);
-        set => Volatile.Write(ref s_most, value);
+        get => Volatile.Read(ref s_bound).Most;
+        set => Volatile.Write(ref s_bound, new Bound(value, Volatile.Read(ref s_bound).Told));
     }
 
     /// <summary>Whether little room is left: a client that keeps the server waiting has less time then.</summary>

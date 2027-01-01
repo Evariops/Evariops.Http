@@ -17,15 +17,22 @@ public sealed class TlsCertificate
 {
     private readonly string _certificateFile, _keyFile;
     private readonly TimeProvider _clock;
-    private readonly Lock _hold = new(); // of what follows. Handshakes take the identity as it is, and keep it to their end
 
     private readonly record struct Files(FileIdentity Certificate, FileIdentity Key);
 
-    private volatile ServerIdentity _identity;
-    private Files _read, _seen, _told; // what the identity was made of, what there was at the last look, and what was told to be wrong
+    /// <summary>Who the server is by this certificate, and the files that it was last read from. Another takes its place when it is renewed: handshakes take the identity as it is, and keep it to their end.</summary>
+    private sealed class Version(ServerIdentity identity, Files read)
+    {
+        public readonly ServerIdentity Identity = identity;
+        public readonly Files Read = read;
+    }
+
+    private volatile Version _version;
+    private Files _seen, _told; // what there was at the last look, and what was told to be wrong: of who follows the files, one at a time
+    private int _isFollowed;
 
     /// <summary>Who the server is now, by this certificate.</summary>
-    internal ServerIdentity Identity => _identity;
+    internal ServerIdentity Identity => _version.Identity;
 
     /// <summary>Reads the certificate and its key.</summary>
     /// <param name="certificate">The file of the certificate and of those that vouch for it, in PEM.</param>
@@ -43,8 +50,8 @@ public sealed class TlsCertificate
     {
         (_certificateFile, _keyFile) = (Path.GetFullPath(certificate), Path.GetFullPath(key));
         _clock = clock;
-        _read = _seen = Look();
-        _identity = Read(before: null);
+        _seen = Look(); // first: what changes while it is read is read again
+        _version = new Version(Read(before: null), _seen);
     }
 
     /// <summary>
@@ -60,10 +67,10 @@ public sealed class TlsCertificate
     public static TlsCertificate ForDevelopment(string? directory = null) => DevelopmentCertificate.In(Path.GetFullPath(directory ?? DevelopmentCertificate.DefaultDirectory), TimeProvider.System);
 
     /// <summary>How the server signs with it, which stays the same however often it is renewed.</summary>
-    internal TlsSignature Signature => _identity.Signature;
+    internal TlsSignature Signature => Identity.Signature;
 
     /// <summary>Until when the certificate that new connections get is good. It is another once the certificate is renewed.</summary>
-    public DateTimeOffset NotAfter => _identity.NotAfter;
+    public DateTimeOffset NotAfter => Identity.NotAfter;
 
     // ---- Renewing -----------------------------------------------------------------------------------------------
 
@@ -77,15 +84,20 @@ public sealed class TlsCertificate
     /// <exception cref="NotSupportedException">The key is of another kind than that before.</exception>
     public void Renew()
     {
-        lock (_hold)
+        while (true)
         {
-            Files now = Look(); // first: what changes while it is read is read again
-            ServerIdentity next = Read(Signature);
-            _read = now;
-            if (next.Message.AsSpan().SequenceEqual(_identity.Message))
-                next.Dispose(); // the files are others, and the certificate is not: its sessions go on
-            else
-                _identity = next; // that from before is left to the collector, for handshakes have it
+            Version before = _version;
+            Files now = Look();
+            ServerIdentity next = Read(before.Identity.Signature);
+            bool isOther = !next.Message.AsSpan().SequenceEqual(before.Identity.Message);
+            if (Interlocked.CompareExchange(ref _version, new Version(isOther ? next : before.Identity, now), before) == before)
+            {
+                if (!isOther)
+                    next.Dispose(); // the files are others, and the certificate is not: its sessions go on. Otherwise the one from before is left to the collector, for handshakes have it
+                return;
+            }
+
+            next.Dispose(); // somebody else has renewed it meanwhile, maybe by what there was before
         }
     }
 
@@ -97,32 +109,43 @@ public sealed class TlsCertificate
     /// <exception cref="CryptographicException">They are wrong.</exception>
     internal bool Follow()
     {
-        lock (_hold)
+        if (Interlocked.Exchange(ref _isFollowed, 1) != 0)
+            return false; // another server that has it does just that
+        try
         {
-            Files now = Look();
-            bool isStill = now == _seen;
-            _seen = now;
-            if (now == _read || !isStill)
-                return false;
-            ServerIdentity before = _identity;
-            try
-            {
-                Renew();
-            }
-            catch (Exception)
-            {
-                if (now == _told)
-                    return false;
-                _told = now;
-                throw;
-            }
-
-            _warnedAt = null;
-            return _identity != before;
+            return FollowOnce();
+        }
+        finally
+        {
+            Volatile.Write(ref _isFollowed, 0);
         }
     }
 
-    private DateTimeOffset? _warnedAt;
+    private bool FollowOnce()
+    {
+        Files now = Look();
+        bool isStill = now == _seen;
+        _seen = now;
+        Version before = _version;
+        if (now == before.Read || !isStill)
+            return false;
+        try
+        {
+            Renew();
+        }
+        catch (Exception)
+        {
+            if (now == _told)
+                return false;
+            _told = now;
+            throw;
+        }
+
+        Volatile.Write(ref _warnedAt, 0);
+        return Identity != before.Identity;
+    }
+
+    private long _warnedAt; // by the clock, or 0: nobody was
 
     /// <summary>
     /// Whether somebody is to be told, once a day, that nobody renews it: when a fifth of its time is left, or a month if that is less. Those that renew do it before, with a third of it left for most.
@@ -130,12 +153,12 @@ public sealed class TlsCertificate
     internal bool IsToBeRenewed()
     {
         DateTimeOffset now = _clock.GetUtcNow();
-        ServerIdentity identity = _identity;
+        ServerIdentity identity = Identity;
+        long warnedAt = Volatile.Read(ref _warnedAt);
         TimeSpan fifth = (identity.NotAfter - identity.NotBefore) / 5, month = TimeSpan.FromDays(30);
-        if (identity.NotAfter - now > (fifth < month ? fifth : month) || now - _warnedAt < TimeSpan.FromDays(1))
+        if (identity.NotAfter - now > (fifth < month ? fifth : month) || now.UtcTicks - warnedAt < TimeSpan.TicksPerDay)
             return false;
-        _warnedAt = now;
-        return true;
+        return Interlocked.CompareExchange(ref _warnedAt, now.UtcTicks, warnedAt) == warnedAt; // of several servers that have it, one tells
     }
 
     /// <summary>Whether it is good no more.</summary>

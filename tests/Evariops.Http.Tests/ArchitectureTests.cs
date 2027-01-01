@@ -109,19 +109,16 @@ public sealed class ArchitectureTests
     /// </summary>
     private static readonly string[] s_mayWait =
     [
-        // What is done for each request, or for each connection
-        "ClientCounts: ConcurrentDictionary", "DotNetCryptography: ConcurrentBag", "FileCache: Lock", "HeldBytes: Monitor", "HttpServer: ConcurrentDictionary", "Sessions: Lock",
-
-        // And as the server begins and ends, takes another certificate, or tells of a failure
-        "DevelopmentCertificate: Thread", "HttpServer: Lock", "HttpServer: Task", "Journal: ConcurrentDictionary", "ServerIdentity: ConcurrentDictionary", "StandardError: Thread", "TlsCertificate: Lock",
+        // Another process that makes the same certificate for development; a server that does not start, until its address is free; and the last lines of a process that ends
+        "DevelopmentCertificate: Thread", "HttpServer: Task", "StandardError: Thread",
     ];
 
     [Fact]
     public void Nothing_more_makes_a_thread_wait_for_another()
     {
         Assert.Equal(s_mayWait.Order(StringComparer.Ordinal), NoLocks.In(s_engine));
-        Assert.Equal(["QuicEndpoint: ConcurrentDictionary", "UdpSocket: Lock"], NoLocks.In(typeof(Evariops.Http.Quic.PacketKeys).Assembly)); // a connection that begins or is over, and a path that takes smaller datagrams
-        Assert.Equal(["AwsLcCryptography: Lazy"], NoLocks.In(typeof(Evariops.Http.Tls.AwsLcCryptography).Assembly)); // once
+        Assert.Equal([], NoLocks.In(typeof(Evariops.Http.Quic.PacketKeys).Assembly));
+        Assert.Equal([], NoLocks.In(typeof(Evariops.Http.Tls.AwsLcCryptography).Assembly));
     }
 
     /// <summary>What is of the wire is nobody's to use: only these namespaces are public.</summary>

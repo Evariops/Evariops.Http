@@ -70,6 +70,27 @@ public sealed class UdpSocketTests
         }, TestContext.Current.CancellationToken))).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
     }
 
+    /// <summary>A handshake goes on while the server stops, and its datagrams go nowhere: that is no failure, neither for who sends them nor for who does it for another.</summary>
+    [Fact]
+    public async Task A_port_that_is_closed_takes_what_is_sent()
+    {
+        for (int i = 0; i < 50; i++)
+        {
+            UdpSocket port = UdpSocket.Open(new IPEndPoint(IPAddress.Loopback, 0), 1)[0];
+            var to = new UdpPeer(new RingDatagramPath(port.Address.Serialize()));
+            using var all = new Barrier(5);
+            Task[] sending = [.. ((int[])[1200, 1452, 1232, 8952]).Select(size => Task.Factory.StartNew(() =>
+            {
+                all.SignalAndWait(TimeSpan.FromSeconds(20));
+                for (int n = 0; n < 50; n++)
+                    port.Send(UdpRoom.Take(), 2 * size + 1, size, to);
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default))];
+            all.SignalAndWait(Cancelled);
+            port.Dispose();
+            await Task.WhenAll(sending).WaitAsync(TimeSpan.FromSeconds(20), Cancelled);
+        }
+    }
+
     /// <summary>The sockets of a port share its clients, whoever they are.</summary>
     [Fact]
     public async Task A_port_has_several_sockets()

@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Net;
 
 namespace Evariops.Http.Hosting;
@@ -9,7 +8,15 @@ namespace Evariops.Http.Hosting;
 /// </summary>
 internal sealed class ClientCounts(int most)
 {
-    private readonly ConcurrentDictionary<ulong, int> _counts = new();
+    private const int Forgotten = -1;
+
+    /// <summary>The connections of one address. Once it has none, this is over: whoever has just found it looks for another.</summary>
+    private sealed class Counter
+    {
+        public int Count = 1;
+    }
+
+    private readonly KeyTable<Counter> _counts = new();
 
     /// <summary>The addresses that have a connection.</summary>
     public int Count => _counts.Count;
@@ -30,31 +37,27 @@ internal sealed class ClientCounts(int most)
     /// <summary>One more, unless it has as many as it may.</summary>
     public bool TryAdd(ulong key)
     {
+        Counter? own = null;
         while (true)
         {
-            if (!_counts.TryGetValue(key, out int count))
-            {
-                if (_counts.TryAdd(key, 1))
-                    return true;
-            }
+            Counter counter = _counts.Find(key) ?? _counts.GetOrAdd(key, own ??= new Counter());
+            if (counter == own)
+                return true; // it has the first one
+            int count = Volatile.Read(ref counter.Count);
+            if (count == Forgotten)
+                _counts.Remove(key, counter); // by who has found it so, and does not wait for the one that is about to
             else if (count >= most)
-            {
                 return false;
-            }
-            else if (_counts.TryUpdate(key, count + 1, count))
-            {
+            else if (Interlocked.CompareExchange(ref counter.Count, count + 1, count) == count)
                 return true;
-            }
         }
     }
 
-    /// <summary>One less. An address that has none left is forgotten.</summary>
+    /// <summary>One less, of those that it has. An address that has none left is forgotten.</summary>
     public void Remove(ulong key)
     {
-        while (_counts.TryGetValue(key, out int count))
-        {
-            if (count > 1 ? _counts.TryUpdate(key, count - 1, count) : _counts.TryRemove(new KeyValuePair<ulong, int>(key, count)))
-                return;
-        }
+        Counter counter = _counts.Find(key)!;
+        if (Interlocked.Decrement(ref counter.Count) == 0 && Interlocked.CompareExchange(ref counter.Count, Forgotten, 0) == 0)
+            _counts.Remove(key, counter);
     }
 }

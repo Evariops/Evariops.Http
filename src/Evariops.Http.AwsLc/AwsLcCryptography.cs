@@ -16,13 +16,12 @@ public sealed unsafe class AwsLcCryptography : TlsCryptography
     /// <summary>The version that this was written for (AwsLc.targets), as the library says it. The sizes and the numbers of <see cref="Native"/> are its own: another might write past what it is given.</summary>
     private static readonly string s_wanted = "AWS-LC " + typeof(Native).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(static a => a.Key == "AwsLcVersion").Value;
 
-    private static readonly Lazy<string?> s_version = new(static () =>
+    /// <summary>Looked for once, by who asks first.</summary>
+    private static class There
     {
         // By its name alone, as the calls find it: beside the program, or where its package has it for this system
-        if (!NativeLibrary.TryLoad(Native.Library, typeof(Native).Assembly, null, out _))
-            return null;
-        return Marshal.PtrToStringUTF8((nint)Native.awslc_version_string());
-    });
+        public static readonly string? Version = NativeLibrary.TryLoad(Native.Library, typeof(Native).Assembly, null, out _) ? Marshal.PtrToStringUTF8((nint)Native.awslc_version_string()) : null;
+    }
 
     private AwsLcCryptography()
     {
@@ -32,10 +31,10 @@ public sealed unsafe class AwsLcCryptography : TlsCryptography
     public static AwsLcCryptography Instance { get; } = new();
 
     /// <summary>Whether AWS-LC is there for this system, in the very version that this library was written for: Linux, with glibc or with musl, and Windows, on x64 and on arm64.</summary>
-    public static bool IsSupported => s_version.Value == s_wanted;
+    public static bool IsSupported => There.Version == s_wanted;
 
     /// <summary>The version of AWS-LC that is there, as it says it itself, or null when there is none.</summary>
-    public static string? Version => s_version.Value;
+    public static string? Version => There.Version;
 
     /// <inheritdoc/>
     /// <remarks>It has them all, with .NET 10 too. The certificates are read by .NET, that knows those of ML-DSA with OpenSSL 3.5 alone, or with an up-to-date Windows 11 or Server 2025.</remarks>

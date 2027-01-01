@@ -13,7 +13,10 @@ internal sealed class FileTable
 
     private KeptFile?[] _places = new KeptFile?[Fewest]; // a power of two, with one file for each at most on average
 
-    public int Count { get; private set; }
+    private int _count;
+
+    /// <summary>How many there are. Any thread.</summary>
+    public int Count => Volatile.Read(ref _count);
 
     public static int HashOf(ReadOnlySpan<byte> path) => FileNames.HashOf(path, OperatingSystem.IsWindows());
 
@@ -42,7 +45,7 @@ internal sealed class FileTable
     /// <summary>One more, whose path is not there.</summary>
     public void Add(KeptFile file)
     {
-        if (++Count > _places.Length)
+        if (++_count > _places.Length)
             Grow();
         Put(_places, file);
     }
@@ -50,7 +53,7 @@ internal sealed class FileTable
     /// <summary>One less. Who is looking at it goes on from there.</summary>
     public void Remove(KeptFile file)
     {
-        Count--;
+        _count--;
         ref KeptFile? place = ref _places[file.Hash & (_places.Length - 1)];
         while (place != file)
             place = ref place!.Next;

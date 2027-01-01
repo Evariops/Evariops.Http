@@ -43,6 +43,9 @@ internal abstract class ServerConnection : ConnectionWatch
     /// <summary>Where the client is by what a proxy has said as the connection began (<see cref="ProxyHeader"/>), or null: nothing was said of one.</summary>
     public IPEndPoint? Proxied { get; protected set; }
 
+    /// <summary>Its place among those of the server (<see cref="Roster{T}"/>).</summary>
+    public int Place { get; set; }
+
     /// <summary>The address that it counts for, once it does (<see cref="ClientCounts"/>).</summary>
     public ulong? CountsFor { get; set; }
 

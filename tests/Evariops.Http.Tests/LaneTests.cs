@@ -411,14 +411,68 @@ public sealed class LaneTests
     }
 
     /// <summary>Many threads, by all the ways in: nothing of theirs is atomic, and nothing of it is lost.</summary>
+    /// <summary>Who leaves a lane that many have in common is not kept there by them: he does some of what they left, and a thread that has nothing else to do goes on with the rest, in its order.</summary>
     [Fact]
-    public async Task Many_at_once()
+    public async Task Who_leaves_does_so_much_for_others_and_no_more()
+    {
+        const int Most = 3, All = 10;
+        using ManualResetEventSlim entered = new(), leaves = new();
+        var done = new ConcurrentQueue<(int Number, int Thread)>();
+        var over = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lane = new Lane(mostForOthers: Most);
+        int holder = 0;
+        Task holds = Task.Factory.StartNew(() =>
+        {
+            holder = Environment.CurrentManagedThreadId;
+            using (Enter(lane))
+            {
+                entered.Set();
+                Assert.True(leaves.Wait(s_guard));
+            }
+
+            Assert.False(lane.IsHere);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Assert.True(entered.Wait(s_guard, TestContext.Current.CancellationToken));
+        for (int i = 0; i < All; i++)
+        {
+            int number = i;
+            lane.Do(d =>
+            {
+                Assert.True(lane.IsHere);
+                d.Enqueue((number, Environment.CurrentManagedThreadId));
+                if (number == All - 1)
+                    over.SetResult();
+            }, done);
+        }
+
+        leaves.Set();
+        await holds;
+        await over.Task.WaitAsync(s_guard, TestContext.Current.CancellationToken);
+        Assert.Equal(Enumerable.Range(0, All), done.Select(static d => d.Number));
+        Assert.Equal(Most, done.Count(d => d.Thread == holder));
+        for (long end = Environment.TickCount64 + 10_000; ;) // it is left once it is done
+        {
+            if (lane.TryEnter(out Lane.Turn turn))
+            {
+                turn.Dispose();
+                break;
+            }
+
+            Assert.True(Environment.TickCount64 < end);
+            await Task.Yield();
+        }
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue)]
+    [InlineData(2)] // who leaves it hands it over again and again
+    public async Task Many_at_once(int mostForOthers)
     {
         const int Flows = 24, Turns = 20_000;
         int inside = 0, two = 0, total = 0, looks = 0;
         long order = 0;
         var last = new int[Flows];
-        var lane = new Lane(_ => looks++);
+        var lane = new Lane(_ => looks++, mostForOthers: mostForOthers);
 
         void Count()
         {
@@ -470,7 +524,7 @@ public sealed class LaneTests
                     await lane.OutAsync();
             }
         }))).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
-        using (Enter(lane))
+        using (await lane.ComeInAsync()) // a thread of the pool may be there still, that leaves
             Assert.Equal((0, Flows * Turns, 0L), (two, total, order));
         Assert.InRange(looks, 1, Flows * Turns + 1);
     }

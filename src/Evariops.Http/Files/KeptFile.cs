@@ -28,6 +28,14 @@ internal sealed class KeptFile(byte[] path, int hash, FileIdentity identity, byt
     /// <summary>Its place there.</summary>
     public int Place;
 
+    private int _isGone;
+
+    /// <summary>Whether it was given up. It may be in its place for a moment still, and nobody is to be given it.</summary>
+    public bool IsGone => Volatile.Read(ref _isGone) != 0;
+
+    /// <summary>Gives it up. False: somebody else has done so.</summary>
+    public bool TryGo() => Interlocked.Exchange(ref _isGone, 1) == 0;
+
     private long _wasSoAt, _hadNoVariantAt;
 
     /// <summary>
