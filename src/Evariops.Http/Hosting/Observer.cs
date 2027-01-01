@@ -59,7 +59,7 @@ internal sealed class Observer(HttpServerOptions? options, bool isTls, Journal? 
         get => _isTold || s_duration.Enabled || s_active.Enabled || s_source.HasListeners();
     }
 
-    /// <summary>Has a request served. <see cref="End"/> follows once it has its response, if <see cref="ExchangeCore.IsWatched"/>.</summary>
+    /// <summary>Has a request served, by <see cref="ConnectionWatch.Serve"/>. <see cref="End"/> follows once it has its response, if <see cref="ExchangeCore.IsWatched"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ValueTask Serve(Router router, ExchangeCore exchange) => IsWanted ? ServeWatched(router, exchange) : router.Serve(exchange);
 

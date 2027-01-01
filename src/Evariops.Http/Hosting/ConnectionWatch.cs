@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Net;
+using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
 using Evariops.IO.Rings.Network;
 
@@ -117,6 +118,34 @@ public abstract class ConnectionWatch
 
     /// <summary>The failure that <see cref="Observer"/> was told of already: it ends the connection too.</summary>
     internal Exception? Told { get; set; }
+
+    private ExecutionContext? _around; // what was around the connection as it began, before any handler had put something there
+
+    /// <summary>
+    /// Has a request served. This is the one way to a handler, and each begins with nothing around it but what the connection began with: what another has put around its own code, its user for one
+    /// (<see cref="AsyncLocal{T}"/>), may still be there on this thread, and is of somebody else.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ValueTask Serve(Router router, ExchangeCore exchange)
+    {
+        if (ExecutionContext.Capture() != _around)
+            GoBack();
+        return Observer.Serve(router, exchange);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GoBack() => ExecutionContext.Restore(_around!);
+
+    /// <summary>It is served from here on.</summary>
+    internal void Begins()
+    {
+        bool isSuppressed = ExecutionContext.IsFlowSuppressed(); // by its host: that is not told otherwise
+        if (isSuppressed)
+            ExecutionContext.RestoreFlow();
+        _around = ExecutionContext.Capture();
+        if (isSuppressed)
+            ExecutionContext.SuppressFlow();
+    }
 
     private static long s_lastId = DateTime.UtcNow.Ticks; // for those of another run to be others
 

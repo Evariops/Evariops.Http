@@ -793,7 +793,7 @@ internal sealed class Http2Connection
             else if (stream.IsTargetTooLong)
                 stream.Respond(414);
             else
-                served = _watch.Observer.Serve(_router, stream);
+                served = _watch.Serve(_router, stream);
         }
         catch (Exception e)
         {
@@ -1275,7 +1275,7 @@ internal sealed class Http2Connection
             if (_flushing.IsCompleted)
                 HasLeft();
             else
-                _flushing.OnCompleted(_hasLeft ??= HasLeft);
+                _flushing.UnsafeOnCompleted(_hasLeft ??= HasLeft); // not in the context of the handler that may be writing here: others are served there
         }
         else
         {

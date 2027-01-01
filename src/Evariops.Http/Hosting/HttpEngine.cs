@@ -84,6 +84,7 @@ public static class HttpEngine
     {
         PipeReader input = transport.Input;
         PipeWriter output = transport.Output;
+        watch.Begins();
         return isHttp2 ? new Http2Connection(input, output, router, watch).RunAsync() : new Http1Connection(input, output, router, watch, mayBeHttp2).RunAsync();
     }
 

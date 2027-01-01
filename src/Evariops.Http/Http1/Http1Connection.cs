@@ -280,7 +280,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         try
         {
-            return watch.Observer.Serve(router, this);
+            return watch.Serve(router, this);
         }
         catch (Exception e) when (e is not RequestException)
         {

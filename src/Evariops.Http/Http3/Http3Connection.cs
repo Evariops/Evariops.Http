@@ -112,6 +112,7 @@ internal sealed class Http3Connection
 
     public async Task RunAsync()
     {
+        _watch.Begins();
         try
         {
             Lane.Do(static c => c.Tell(SettingsOf(c._watch.Limits)), this);
@@ -358,7 +359,7 @@ internal sealed class Http3Connection
         else if (stream.IsTargetTooLong)
             stream.Respond(414);
         else
-            return _watch.Observer.Serve(_router, stream);
+            return _watch.Serve(_router, stream);
         return default;
     }
 
