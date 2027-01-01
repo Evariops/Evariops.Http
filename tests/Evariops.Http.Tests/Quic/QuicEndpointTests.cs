@@ -479,9 +479,47 @@ public abstract class QuicEndpointTests : IAsyncDisposable
             Task<byte[]> answer = AskAsync(client, body);
             await Task.Delay(i, Cancelled);
             relay.Move(IPAddress.Parse(address)); // meanwhile
+            Assert.Equal("root"u8.ToArray(), await AskAsync(client)); // it may have had nothing more to say, and is heard from where it is as soon as it has
             Assert.Equal(body, await answer);
         }
 
+        Assert.Equal(1, _endpoint.Known);
+    }
+
+    /// <summary>
+    /// The client has said all that it had to, and the answer goes where it is no more: nobody knows that before it says something, and it gets the rest at once then, however long the server has
+    /// asked in vain. OpenSSL by itself does so after 15 seconds.
+    /// </summary>
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("127.0.0.9")]
+    public async Task A_client_that_was_silent_elsewhere_gets_the_rest(string address)
+    {
+        var mayAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var body = new byte[300_000];
+        new Random(1).NextBytes(body);
+        _router.Map(Verb.Put, "/", async exchange =>
+        {
+            await mayAnswer.Task;
+            exchange.Response.Send("text/plain"u8, body);
+        });
+        Listen();
+        using var relay = new UdpRelay(_endpoint!.Address);
+        await using OpenSslQuic client = await ConnectAsync(relay.Address);
+        using OpenSslQuic.Stream stream = await client.OpenAsync();
+        await stream.WriteAsync(Block(Request("PUT")), ends: true);
+        Assert.Equal("root"u8.ToArray(), await AskAsync(client));
+        Task<byte[]> answer = stream.ReadAllAsync();
+        await Task.Delay(200, Cancelled); // each has what the other has said, and knows it
+
+        relay.LoseAnswers();
+        mayAnswer.SetResult();
+        await Task.Delay(500, Cancelled);
+        relay.Move(IPAddress.Parse(address));
+        await Task.Delay(500, Cancelled);
+        Assert.False(answer.IsCompleted);
+        Assert.Equal("root"u8.ToArray(), await AskAsync(client));
+        Assert.Equal(body, BodyOf(Read(await answer.WaitAsync(TimeSpan.FromSeconds(5), Cancelled))));
         Assert.Equal(1, _endpoint.Known);
     }
 

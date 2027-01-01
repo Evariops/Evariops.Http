@@ -319,12 +319,14 @@ public sealed class FileCacheTests : IDisposable
     [Fact]
     public async Task Threads_that_read_while_it_is_changed_get_the_right_file()
     {
-        const int Count = 60;
+        const int Count = 60, Readers = 4;
         string[] paths = await MakeAsync(500, [.. Enumerable.Range(0, Count).Select(static n => $"{n}")]);
         var cache = new FileCache(capacity: 20_000);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        Task[] readers = [.. Enumerable.Range(0, 4).Select(seed => Task.Run(() =>
+        bool isOver = false;
+        using var all = new Barrier(Readers + 2);
+        Task[] readers = [.. Enumerable.Range(0, Readers).Select(seed => OnItsOwn(() =>
         {
+            all.SignalAndWait(TestContext.Current.CancellationToken);
             var random = new Random(seed);
             for (int n = 0; n < 20_000; n++)
             {
@@ -333,28 +335,37 @@ public sealed class FileCacheTests : IDisposable
                 if (read is null || read.Length != 500 || read.AsSpan().ContainsAnyExcept((char)('a' + which % 26)))
                     Assert.Fail($"{which}: {read}");
             }
-        }, stop.Token))];
-        Task changer = Task.Run(async () =>
+        }))];
+        Task changer = OnItsOwn(() =>
         {
-            for (int n = 0; !stop.IsCancellationRequested; n++)
+            all.SignalAndWait(TestContext.Current.CancellationToken);
+            for (int n = 0; !Volatile.Read(ref isOver); n++)
             {
                 cache.Capacity = n % 2 == 0 ? 5_000 : 20_000;
                 cache.Remove(paths[n % Count]);
                 if (n % 50 == 0)
                     cache.Clear();
-                await Task.Yield();
+                Thread.Yield();
             }
-        }, stop.Token);
-        Task preloader = Task.Run(() =>
+        });
+        Task preloader = OnItsOwn(() =>
         {
-            for (int n = 0; !stop.IsCancellationRequested; n++)
+            all.SignalAndWait(TestContext.Current.CancellationToken);
+            for (int n = 0; !Volatile.Read(ref isOver); n++)
             {
                 cache.Preload(paths[n * 7 % Count]);
                 Assert.InRange(cache.HeldBytes, 0, 20_000); // at any time
             }
-        }, TestContext.Current.CancellationToken);
-        await Task.WhenAll(readers);
-        await stop.CancelAsync();
+        });
+        try
+        {
+            await Task.WhenAll(readers);
+        }
+        finally
+        {
+            Volatile.Write(ref isOver, true);
+        }
+
         await changer;
         await preloader;
         cache.Capacity = 20_000;
@@ -362,6 +373,8 @@ public sealed class FileCacheTests : IDisposable
         cache.Clear();
         Assert.Equal((0, 0), (cache.Count, cache.HeldBytes)); // what came in is what went out
         Assert.InRange(cache.Hits + cache.Misses, 79_000, 80_000); // two threads may count as one now and then
+
+        static Task OnItsOwn(Action does) => Task.Factory.StartNew(does, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default); // the pool may have as many as there are processors, and all would read
     }
 
     /// <summary>However many want a file at once, one reads it: the others are told when he has, and find it. No thread waits for that.</summary>

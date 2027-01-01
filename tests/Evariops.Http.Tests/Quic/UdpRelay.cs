@@ -28,6 +28,11 @@ internal sealed class UdpRelay : IDisposable
 
     public int Carried;
 
+    private volatile bool _losesAnswers;
+
+    /// <summary>The client gets nothing more of the server before it is elsewhere.</summary>
+    public void LoseAnswers() => _losesAnswers = true;
+
     /// <summary>Where the server's datagrams have come from.</summary>
     public ConcurrentDictionary<EndPoint, int> Heard { get; } = new();
 
@@ -39,6 +44,7 @@ internal sealed class UdpRelay : IDisposable
     {
         Socket before = _moved ?? _forServer;
         _moved = New(address);
+        _losesAnswers = false;
         before.Dispose();
         _ = GoAsync(_moved, fromClient: false);
     }
@@ -73,7 +79,7 @@ internal sealed class UdpRelay : IDisposable
                 bool isLost;
                 lock (_random)
                     isLost = _random.NextDouble() < Lost;
-                if (!isLost)
+                if (!isLost && (fromClient || !_losesAnswers))
                     await (fromClient ? _moved ?? _forServer : _forClient).SendToAsync(datagram.AsMemory(0, came.ReceivedBytes), SocketFlags.None, fromClient ? _server : _client!);
             }
             catch (Exception e) when (e is SocketException or ObjectDisposedException)

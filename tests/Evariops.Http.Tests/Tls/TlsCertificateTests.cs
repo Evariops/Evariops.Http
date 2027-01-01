@@ -102,6 +102,9 @@ public sealed class TlsCertificateTests
         Assert.InRange(certificate.NotAfter, DateTimeOffset.UtcNow.AddHours(23), DateTimeOffset.UtcNow.AddHours(25));
     }
 
+    /// <summary>The times of files move by steps, of a sixtieth of a second on Windows: what is to be seen to have changed is written at another than before.</summary>
+    private static void WaitForAnotherTime() => Thread.Sleep(50);
+
     /// <summary>One file is written before the other. What has changed is read once nothing changes any more, and not between the two.</summary>
     [Fact]
     public void Files_are_read_once_they_are_left_alone()
@@ -114,10 +117,10 @@ public sealed class TlsCertificateTests
         Assert.Same(before, certificate.Identity);
 
         (string text, string key) = one.Make();
-        Thread.Sleep(50); // the times of files move by steps, of a sixtieth of a second on Windows: each is to be written at its own
+        WaitForAnotherTime();
         File.WriteAllText(one.CertificateFile, text);
         certificate.Follow(); // it has changed since the last look: somebody writes
-        Thread.Sleep(50);
+        WaitForAnotherTime();
         File.WriteAllText(one.KeyFile, key);
         certificate.Follow(); // and again
         Assert.Same(before, certificate.Identity);
@@ -136,6 +139,7 @@ public sealed class TlsCertificateTests
         TlsCertificate certificate = one.ToCertificate();
         ServerIdentity before = certificate.Identity;
         (string text, string key) = one.Make();
+        WaitForAnotherTime();
         File.WriteAllText(one.CertificateFile, text);
         Assert.False(certificate.Follow());
         Assert.ThrowsAny<CryptographicException>(() => certificate.Follow());
