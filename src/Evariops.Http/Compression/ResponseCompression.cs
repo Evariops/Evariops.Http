@@ -3,6 +3,7 @@ using System.Buffers.Text;
 using System.Text;
 using ManagedCompressions.Brotli;
 using ManagedCompressions.Zlib;
+using ManagedCompressions.Zstd;
 using Evariops.Http.Buffers;
 using Evariops.Http.Protocol;
 
@@ -16,16 +17,22 @@ internal static class ResponseCompression
         None,
         Gzip,
         Brotli,
+        Zstandard,
     }
 
     private const int Least = 256; // below, the headers weigh more than what is gained
 
+    /// <summary>The bytes from which on Zstandard takes no more time than gzip. It makes less of a body at any length, 2 to 10 % on JSON and on text, and below it a server answers 3 to 6 % fewer requests for that.</summary>
+    private const int LeastForZstandard = 16 * 1024;
+
     /// <summary>
-    /// The bytes from which on Brotli makes less of a body than gzip does, both at the level that takes the least time. Below, gzip makes less of it, 2 to 12 % on JSON and on text, in less time at any length: what it finds
-    /// again is near, and its codes are for the whole of it.
+    /// The bytes from which on Brotli makes less of a body than gzip does, all at the level that takes the least time. Below, gzip makes less of it, 2 to 12 % on JSON and on text, in less time at any length: what it finds
+    /// again is near, and its codes are for the whole of it. Zstandard does better than Brotli in both, at any length.
     /// </summary>
     private const int LeastForBrotli = 64 * 1024;
 
+    /// <summary>At its first level, whose window is of 512 KB at most: a client may refuse one of more than 8 MB (RFC 9659).</summary>
+    private static readonly Spare<ZstdCompressor> s_zstandard = new(static () => new ZstdCompressor(level: 1), most: 2);
     private static readonly Spare<BrotliCompressor> s_brotli = new(static () => new BrotliCompressor(quality: 1), most: 2);
     private static readonly Spare<ZlibCompressor> s_gzip = new(static () => new ZlibCompressor(1, ZlibFormat.Gzip), most: 2);
 
@@ -81,23 +88,13 @@ internal static class ResponseCompression
         if (coding == Coding.None)
             return false;
 
-        byte[] into = ArrayPool<byte>.Shared.Rent(coding == Coding.Brotli ? BrotliCompressor.GetMaxCompressedLength(body.Length) : ZlibCompressor.GetMaxCompressedLength(body.Length, ZlibFormat.Gzip));
-        bool isDone;
-        int length;
-        if (coding == Coding.Brotli)
+        byte[] into = ArrayPool<byte>.Shared.Rent(coding switch
         {
-            BrotliCompressor compressor = s_brotli.Take();
-            isDone = compressor.TryCompress(body, into, out length);
-            s_brotli.Give(compressor);
-        }
-        else
-        {
-            ZlibCompressor compressor = s_gzip.Take();
-            isDone = compressor.TryCompress(body, into, out length);
-            s_gzip.Give(compressor);
-        }
-
-        isDone &= length < body.Length;
+            Coding.Zstandard => ZstdCompressor.GetMaxCompressedLength(body.Length),
+            Coding.Brotli => BrotliCompressor.GetMaxCompressedLength(body.Length),
+            _ => ZlibCompressor.GetMaxCompressedLength(body.Length, ZlibFormat.Gzip),
+        });
+        bool isDone = Compress(coding, body, into, out int length) && length < body.Length;
         exchange.AddKnown("vary"u8, "accept-encoding"u8);
         if (!isDone)
         {
@@ -105,18 +102,46 @@ internal static class ResponseCompression
             return false;
         }
 
-        exchange.AddKnown("content-encoding"u8, coding == Coding.Brotli ? "br"u8 : "gzip"u8);
+        exchange.AddKnown("content-encoding"u8, coding switch
+        {
+            Coding.Zstandard => "zstd"u8,
+            Coding.Brotli => "br"u8,
+            _ => "gzip"u8,
+        });
         exchange.RespondWith(contentType, into.AsMemory(0, length), into);
         return true;
     }
 
+    private static bool Compress(Coding coding, ReadOnlySpan<byte> body, Span<byte> into, out int length)
+    {
+        bool isDone;
+        switch (coding)
+        {
+            case Coding.Zstandard:
+                ZstdCompressor zstandard = s_zstandard.Take();
+                isDone = zstandard.Compress(body, into, out _, out length) == OperationStatus.Done;
+                s_zstandard.Give(zstandard);
+                return isDone;
+            case Coding.Brotli:
+                BrotliCompressor brotli = s_brotli.Take();
+                isDone = brotli.TryCompress(body, into, out length);
+                s_brotli.Give(brotli);
+                return isDone;
+            default:
+                ZlibCompressor gzip = s_gzip.Take();
+                isDone = gzip.TryCompress(body, into, out length);
+                s_gzip.Give(gzip);
+                return isDone;
+        }
+    }
+
     /// <summary>
-    /// The coding that a client would rather have, of those that there are (RFC 9110, 12.5.3): the one of the greatest weight, and of two that are the same to it, the one that makes less of so many bytes. A star is for those that
-    /// are not named. None, when it would rather have the response as it is.
+    /// The coding that a client would rather have, of those that there are (RFC 9110, 12.5.3): the one of the greatest weight, and of those that are the same to it, the one that is best for so many bytes. A star is for those that
+    /// are not named, but for Zstandard: who takes anything may well have been there before it. None, when the client would rather have the response as it is.
     /// </summary>
     internal static Coding Choose(ReadOnlySpan<byte> accepted, long length)
     {
-        double brotli = -1, gzip = -1, asItIs = -1, others = 0; // -1: not named
+        double zstandard = 0, brotli = -1, gzip = -1, asItIs = -1, others = 0; // -1: not named
         while (!accepted.IsEmpty)
         {
             int comma = accepted.IndexOf((byte)',');
@@ -125,7 +150,9 @@ internal static class ResponseCompression
             int parameter = one.IndexOf((byte)';');
             ReadOnlySpan<byte> name = parameter < 0 ? one : Grammar.Trim(one[..parameter]);
             double weight = parameter < 0 ? 1 : WeightOf(Grammar.Trim(one[(parameter + 1)..]));
-            if (Ascii.EqualsIgnoreCase(name, "br"u8))
+            if (Ascii.EqualsIgnoreCase(name, "zstd"u8))
+                zstandard = weight;
+            else if (Ascii.EqualsIgnoreCase(name, "br"u8))
                 brotli = weight;
             else if (Ascii.EqualsIgnoreCase(name, "gzip"u8))
                 gzip = weight;
@@ -139,10 +166,13 @@ internal static class ResponseCompression
             brotli = others;
         if (gzip < 0)
             gzip = others;
-        double best = Math.Max(brotli, gzip);
+        double best = Math.Max(zstandard, Math.Max(brotli, gzip));
         if (best <= 0 || asItIs > best)
             return Coding.None;
-        return brotli > gzip || (brotli == gzip && length >= LeastForBrotli) ? Coding.Brotli : Coding.Gzip;
+        bool takesGzip = gzip == best;
+        if (zstandard == best && (length >= LeastForZstandard || !takesGzip))
+            return Coding.Zstandard;
+        return brotli == best && (length >= LeastForBrotli || !takesGzip) ? Coding.Brotli : Coding.Gzip;
     }
 
     private static double WeightOf(ReadOnlySpan<byte> parameter) =>

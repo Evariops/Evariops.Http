@@ -20,6 +20,7 @@
     <!-- From their sources too, for what 0.6.0 does not have yet -->
     <ProjectReference Include="$(CompressionsSource)/src/ManagedCompressions.Brotli/ManagedCompressions.Brotli.csproj" />
     <ProjectReference Include="$(CompressionsSource)/src/ManagedCompressions.Zlib/ManagedCompressions.Zlib.csproj" />
+    <ProjectReference Include="$(CompressionsSource)/src/ManagedCompressions.Zstd/ManagedCompressions.Zstd.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />

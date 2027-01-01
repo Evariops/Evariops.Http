@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text;
 using Evariops.Http.Tests.Http2;
 
 namespace Evariops.Http.Tests;
@@ -18,6 +19,33 @@ public sealed class AllocationTests
     {
         await exchange.Request.ReadWholeAsync(100);
         exchange.Response.Number(exchange.Request.Body.Length);
+    }
+
+    private static readonly byte[] s_page = [.. Enumerable.Range(0, 2000).Select(static i => (byte)("<p>"[i % 3] + i / 300))];
+
+    /// <summary>A compressor has tables, which are kept, and its response goes from an array of the pool.</summary>
+    [Theory]
+    [InlineData("zstd")]
+    [InlineData("br")]
+    [InlineData("gzip")]
+    public async Task A_response_that_is_compressed_makes_no_object(string coding)
+    {
+        var connection = new EngineConnection(new Router().MapGet("/", static x => x.Response.SendCompressed("text/html"u8, s_page)));
+        byte[] some = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat($"GET / HTTP/1.1\r\nHost: a\r\nAccept-Encoding: {coding}\r\n\r\n", Together)));
+        long least = long.MaxValue;
+        for (int i = 0; i < 200; i++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            Task sending = connection.SendAsync(some);
+            long made = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(sending.IsCompletedSuccessfully);
+            least = Math.Min(least, made);
+            Assert.Equal(Together, Encoding.Latin1.GetString(connection.TakeAnswer()).Split($"content-encoding: {coding}\r\n").Length - 1);
+        }
+
+        Assert.InRange(least, 0, Together * 8);
+        await connection.LeaveAsync();
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
     [Theory]

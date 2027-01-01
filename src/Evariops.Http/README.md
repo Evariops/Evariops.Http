@@ -278,8 +278,8 @@ without a question, and not this. To be read, it takes about ten times its lengt
 
 ## Compression
 
-What the server writes itself, JSON and pages of HTML, is compressed as each client asks (`accept-encoding`): by Brotli or gzip, whichever it would rather have, and not at all for who takes neither. Most clients take both alike: they
-get gzip below 64 KB, where it makes less of JSON and of text, and Brotli from there on. A response of less than 256 bytes is left as it is, and nobody looks at what the client takes. Bytes of your own go by `exchange.Response.SendCompressed(type, bytes)` for the same, and by `Send` as they are.
+What the server writes itself, JSON and pages of HTML, is compressed as each client asks (`accept-encoding`): by Zstandard, Brotli or gzip, whichever it would rather have, and not at all for who takes none of them. Most browsers take
+all three alike: they get gzip below 16 KB, which takes the least time, and Zstandard from there on, which makes less of JSON and of text in no more time. Who takes gzip and Brotli alike gets gzip below 64 KB, where it makes less than Brotli does, and Brotli from there on. A response of less than 256 bytes is left as it is, and nobody looks at what the client takes. Bytes of your own go by `exchange.Response.SendCompressed(type, bytes)` for the same, and by `Send` as they are.
 
 Behind a proxy that compresses, or to spare the processor, `options.CompressesResponses = false` turns it off for the server.
 

@@ -174,7 +174,7 @@ public readonly struct HttpResponse
         _exchange.Core.RespondWith(contentType, whole.AsMemory(0, length), whole);
     }
 
-    /// <summary>The whole response, compressed by Brotli or gzip for a client that takes it so, whichever it would rather have. <see cref="Json{T}(T)"/> and <see cref="Html(string)"/> do so by themselves.</summary>
+    /// <summary>The whole response, compressed by Zstandard, Brotli or gzip for a client that takes it so, whichever it would rather have. <see cref="Json{T}(T)"/> and <see cref="Html(string)"/> do so by themselves.</summary>
     public void SendCompressed(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body) => ResponseCompression.Respond(_exchange.Core, contentType, body);
 
     /// <summary>The whole response, a text.</summary>

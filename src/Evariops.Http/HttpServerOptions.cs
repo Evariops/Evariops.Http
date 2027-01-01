@@ -38,7 +38,7 @@ public sealed class HttpServerOptions
     public HttpServerLimits Limits { get; internal set; } = new();
 
     /// <summary>
-    /// Whether the JSON and the pages that the server writes are compressed, by Brotli or gzip, for the clients that take them so (<c>accept-encoding</c>): true, unless it is told otherwise. False is for a server behind a proxy
+    /// Whether the JSON and the pages that the server writes are compressed, by Zstandard, Brotli or gzip, for the clients that take them so (<c>accept-encoding</c>): true, unless it is told otherwise. False is for a server behind a proxy
     /// that does it, or one that has better to do with its processor. A handler may say otherwise of its own response (<see cref="HttpResponse.MayBeCompressed"/>).
     /// </summary>
     public bool CompressesResponses { get; set => field = InTime(value); } = true;
