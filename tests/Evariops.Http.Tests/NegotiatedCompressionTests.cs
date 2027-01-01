@@ -19,12 +19,13 @@ public sealed class NegotiatedCompressionTests
         return bytes;
     }
 
-    private static readonly string s_page = string.Concat(Enumerable.Repeat("<p>é</p>", 100));
+    private static readonly string s_page = string.Concat(Enumerable.Repeat("<p>é</p>", 100)), s_largePage = string.Concat(Enumerable.Repeat(s_page, 100));
 
     private static readonly Router s_router = new Router()
         .MapGet("/users", () => s_users)
         .MapGet("/exchange", static x => x.Response.Json(s_users.AsSpan()))
         .MapGet("/page", () => Reply.Html(s_page))
+        .MapGet("/large", () => Reply.Html(s_largePage))
         .MapGet("/small", () => s_users[0])
         .MapGet("/secret", static x =>
         {
@@ -69,12 +70,18 @@ public sealed class NegotiatedCompressionTests
     {
         Answer plain = await AskAsync(path, null);
         Assert.Equal((null, null), (plain.Coding, plain.Vary));
-        Assert.Equal(new Answer("br", "accept-encoding", plain.Body), await AskAsync(path, "gzip, deflate, br, zstd"));
+        Assert.Equal(new Answer("gzip", "accept-encoding", plain.Body), await AskAsync(path, "gzip, deflate, br, zstd"));
+        Assert.Equal(new Answer("br", "accept-encoding", plain.Body), await AskAsync(path, "gzip;q=0.5, br"));
         Assert.Equal(new Answer("gzip", "accept-encoding", plain.Body), await AskAsync(path, "gzip"));
         Assert.Equal(new Answer("gzip", "accept-encoding", plain.Body), await AskAsync(path, "br;q=0.5, gzip"));
         Assert.Equal(plain, await AskAsync(path, "deflate, zstd"));
         Assert.Equal(plain, await AskAsync(path, "identity"));
     }
+
+    [Theory]
+    [InlineData("gzip, br", "br")]
+    [InlineData("gzip, br;q=0.9", "gzip")]
+    public async Task A_large_one_is_compressed_by_Brotli_for_who_takes_both_alike(string accepted, string coding) => Assert.Equal(new Answer(coding, "accept-encoding", s_largePage), await AskAsync("/large", accepted));
 
     /// <summary>What would gain nothing, what somebody has said not to, and bytes that the server does not know.</summary>
     [Theory]
@@ -115,16 +122,17 @@ public sealed class NegotiatedCompressionTests
         Assert.True(answers.IndexOf("content-encoding", StringComparison.Ordinal) > answers.LastIndexOf("HTTP/1.1 200", StringComparison.Ordinal));
     }
 
-    /// <summary>RFC 9110, 12.5.3.</summary>
+    /// <summary>RFC 9110, 12.5.3. Of two that are the same to the client, the one that makes less of so many bytes.</summary>
     [Theory]
     [InlineData("br", ResponseCompression.Coding.Brotli)]
     [InlineData("BR", ResponseCompression.Coding.Brotli)]
-    [InlineData("gzip, br", ResponseCompression.Coding.Brotli)]
-    [InlineData("gzip;q=0.8, br;q=0.8", ResponseCompression.Coding.Brotli)]
+    [InlineData("gzip, br", ResponseCompression.Coding.Gzip, ResponseCompression.Coding.Brotli)]
+    [InlineData("gzip;q=0.8, br;q=0.8", ResponseCompression.Coding.Gzip, ResponseCompression.Coding.Brotli)]
+    [InlineData("gzip;q=0.8, br;q=0.9", ResponseCompression.Coding.Brotli)]
     [InlineData("gzip;q=1.0, br;q=0.9", ResponseCompression.Coding.Gzip)]
     [InlineData("br;q=0, gzip", ResponseCompression.Coding.Gzip)]
     [InlineData("br ; q=0.2 ,gzip ; Q=0.3", ResponseCompression.Coding.Gzip)]
-    [InlineData("*", ResponseCompression.Coding.Brotli)]
+    [InlineData("*", ResponseCompression.Coding.Gzip, ResponseCompression.Coding.Brotli)]
     [InlineData("br;q=0, *", ResponseCompression.Coding.Gzip)]
     [InlineData("gzip, *;q=0", ResponseCompression.Coding.Gzip)]
     [InlineData("*;q=0", ResponseCompression.Coding.None)]
@@ -136,5 +144,10 @@ public sealed class NegotiatedCompressionTests
     [InlineData("br;q=many", ResponseCompression.Coding.Brotli)]
     [InlineData(" , ,", ResponseCompression.Coding.None)]
     [InlineData("", ResponseCompression.Coding.None)]
-    internal void The_client_has_what_it_would_rather_have(string accepted, ResponseCompression.Coding chosen) => Assert.Equal(chosen, ResponseCompression.Choose(Encoding.Latin1.GetBytes(accepted)));
+    internal void The_client_has_what_it_would_rather_have(string accepted, ResponseCompression.Coding ofFew, ResponseCompression.Coding? ofMany = null)
+    {
+        byte[] bytes = Encoding.Latin1.GetBytes(accepted);
+        Assert.Equal(ofFew, ResponseCompression.Choose(bytes, 64 * 1024 - 1));
+        Assert.Equal(ofMany ?? ofFew, ResponseCompression.Choose(bytes, 64 * 1024));
+    }
 }

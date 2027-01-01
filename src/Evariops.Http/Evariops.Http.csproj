@@ -17,8 +17,11 @@
     <PackageReference Include="Evariops.Formats.SimdJson" PrivateAssets="none" />
     <!-- .NET 11 has it itself, and its generator too -->
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Condition="'$(TargetFramework)' == 'net10.0'" />
-    <PackageReference Include="ManagedCompressions.Brotli" />
-    <PackageReference Include="ManagedCompressions.Zlib" />
+    <!-- Published; from its sources where CompressionsSource says that they are, to measure a change of both -->
+    <PackageReference Include="ManagedCompressions.Brotli" Condition="'$(CompressionsSource)' == ''" />
+    <PackageReference Include="ManagedCompressions.Zlib" Condition="'$(CompressionsSource)' == ''" />
+    <ProjectReference Include="$(CompressionsSource)/src/ManagedCompressions.Brotli/ManagedCompressions.Brotli.csproj" Condition="'$(CompressionsSource)' != ''" />
+    <ProjectReference Include="$(CompressionsSource)/src/ManagedCompressions.Zlib/ManagedCompressions.Zlib.csproj" Condition="'$(CompressionsSource)' != ''" />
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
