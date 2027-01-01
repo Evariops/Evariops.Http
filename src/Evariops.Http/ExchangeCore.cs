@@ -35,6 +35,8 @@ internal abstract class ExchangeCore
         public bool? MayBeCompressed;
         public ReadOnlyMemory<byte> Lent; // of the body, by the last read
         public bool HasRead, HasWhole;
+        public Departure Departure;
+        public bool IsOfFiles;
 
         // For who watches over the server (Observer)
         public bool IsWatched, IsActive, IsWatchedAsHttps;
@@ -82,7 +84,7 @@ internal abstract class ExchangeCore
         HttpResponse.Renumber(in _response, number);
         _transport.Unregister();
         _transport = default;
-        _departure.Forget();
+        _turn.Departure.Forget();
     }
 
     private HttpRequest _request;
@@ -120,7 +122,6 @@ internal abstract class ExchangeCore
     /// <inheritdoc cref="Exchange.IsHttps"/>
     internal bool IsHttps => (Watch.Proxies is { } proxies && Head is not null && Watch.Client is { } peer ? proxies.IsHttps(this, peer) : null) ?? Watch.IsTls;
 
-    private Departure _departure;
     private CancellationTokenRegistration _transport; // which tells of it, over some versions
 
     /// <inheritdoc cref="Exchange.ClientLeft"/>
@@ -128,7 +129,7 @@ internal abstract class ExchangeCore
     {
         get
         {
-            Departure.Source source = _departure.Take(Watch, out bool isNew);
+            Departure.Source source = _turn.Departure.Take(Watch, out bool isNew);
             if (isNew)
                 _transport = Leaving.UnsafeRegister(static s => ((Departure.Source)s!).Tell(), source);
             return source.Token;
@@ -138,7 +139,18 @@ internal abstract class ExchangeCore
     /// <summary>What is cancelled when the transport of the request finds that the client has left, unless the request is told of it by <see cref="TellLeft"/>.</summary>
     private protected virtual CancellationToken Leaving => default;
 
-    private protected void TellLeft() => _departure.Tell();
+    private protected void TellLeft() => _turn.Departure.Tell();
+
+    /// <summary>
+    /// Whether the request is for files, and no other handler has anything to do with it: nothing was written for it since it came, and what was found out of the disk after that holds (<see cref="CameBefore"/>).
+    /// </summary>
+    internal bool IsOfFiles => _turn.IsOfFiles;
+
+    /// <summary>A handler that serves files is asked for some: by the router, or by another handler, that may have written them just now.</summary>
+    internal void IsServedBy(Handler files) => _turn.IsOfFiles = ReferenceEquals(_turn.Route?.Handler, files);
+
+    /// <summary>A moment by which the request had come, and all that its client asked for before it was done (<see cref="Hosting.ConnectionWatch.CameBefore"/>).</summary>
+    internal virtual long CameBefore => Watch.CameBefore;
 
     /// <summary>Why a handler has ended: one that stops since its client has left has not failed.</summary>
     internal Exception CauseOf(Exception error) =>
@@ -456,9 +468,12 @@ internal abstract class ExchangeCore
             throw new InvalidOperationException("The response has not started, or is whole already.");
     }
 
+    /// <summary>Whether a response ends with this status: one below says that another comes.</summary>
+    internal static bool IsStatus(int status) => status is >= 200 and <= 999;
+
     private void CheckStatus(bool hasBody)
     {
-        if (Status is < 200 or > 999)
+        if (!IsStatus(Status))
             throw new InvalidOperationException($"{Status} is no status that a response ends with.");
         if (hasBody && HasNoBody)
             throw new InvalidOperationException($"A response of status {Status} has no body.");

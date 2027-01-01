@@ -4,12 +4,13 @@ using System.Text;
 namespace Evariops.Http;
 
 /// <summary>A request that cannot be served: the status it is answered with.</summary>
-/// <param name="status">The status of the response.</param>
+/// <param name="status">The status of the response, from 200 to 999.</param>
 /// <param name="reason">Why, for whoever reads the exception: the client is not told. <see cref="HttpResponse.Problem"/> and <see cref="Reply.Problem"/> tell it.</param>
+/// <exception cref="ArgumentOutOfRangeException"><paramref name="status"/> is none that a response ends with.</exception>
 public sealed class RequestException(int status, string reason) : Exception(reason)
 {
     /// <summary>The status of the response.</summary>
-    public int Status { get; } = status;
+    public int Status { get; } = ExchangeCore.IsStatus(status) ? status : throw new ArgumentOutOfRangeException(nameof(status), status, "No response ends with this status.");
 
     /// <summary>What the client is told, where it can do something about it: nothing of the application, but what it has to send.</summary>
     internal string? Detail { get; init; }

@@ -66,6 +66,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private int _servedBy;                     // the thread that called the handler, and that has it leave: there, one comes after the other
     private ValueTask<FlushResult>? _beside;   // it has not left yet
 
+    private long _cameBefore;       // the requests that are served now (ConnectionWatch.CameBefore)
+    private bool _hasServedOthers;  // than those of files, of what came by then: a client that sends them together has each see what those before it did
+
     private Head? _spareHead;    // for the next of the requests that came together: a connection that waits holds none
 
     /// <summary>What is of one request and of its response, beside what each version has of them: made anew as the next one begins (<see cref="BeginRequest"/>), as that is.</summary>
@@ -125,6 +128,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 ReadResult read = await reading.ConfigureAwait(false);
                 _buffer = read.Buffer;
                 _inputEnded = read.IsCompleted;
+                if (watch.CameBefore is var came && came != _cameBefore)
+                    (_cameBefore, _hasServedOthers) = (came, false);
                 if (read.IsCanceled && _buffer.IsEmpty)
                 {
                     if (!_mayBeCancelled || watch.IsStopping)
@@ -340,6 +345,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 
     private protected override CancellationToken Leaving => watch.ClientLeft;
 
+    internal override long CameBefore => _hasServedOthers ? long.MaxValue : _cameBefore;
+
     internal override Version Version => _turn.IsOld ? HttpVersion.Version10 : HttpVersion.Version11;
 
     private bool BodyIsLeft => _turn.IsChunked ? !_turn.Chunks.IsOver : _turn.BodyLeft > 0;
@@ -353,6 +360,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                 EndTurn(); // for who was told
         }
 
+        _hasServedOthers |= !IsOfFiles;
         Head?.Clear();
         (_spareHead, Head) = (Head ?? _spareHead, null!);
         _body?.Release();
@@ -1463,8 +1471,9 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied, long lent)
     {
-        watch.WaitsForRoom(copied);
-        if (!_share.TryHold(OfBody + copied + HeldShare.OfKernelWith(lent)))
+        int ofKernel = HeldShare.OfKernelWith(lent);
+        watch.WaitsForRoom(copied, isKernelCounted: ofKernel > 0);
+        if (!_share.TryHold(OfBody + copied + ofKernel))
             watch.Cut(CutReasons.NoMemory);
         try
         {
@@ -1478,7 +1487,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         {
             TakeBack(); // however it ended, nobody reads it any more
             Uncount();
-            watch.Waits(ConnectionWatch.For.Nothing);
+            watch.HasRoom();
         }
     }
 

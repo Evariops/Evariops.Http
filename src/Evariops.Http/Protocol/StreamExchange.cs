@@ -23,7 +23,7 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
     private struct Turn
     {
         public Seen Seen;
-        public bool IsMalformed, IsTrailer, IsTooLarge, HasRemoteEnded;
+        public bool IsMalformed, IsTrailer, IsHeadTooLarge, AreTrailersTooLarge, HasRemoteEnded;
         public bool AsksForSocket;     // an extended CONNECT (RFC 8441, RFC 9220)
         public StreamPipe? Socket;     // that was accepted
         public WebSocketLink? Link;
@@ -38,10 +38,11 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
     /// <summary>The client has ended its side, and all that it sent has come.</summary>
     public ref bool RemoteEnded => ref _turn.HasRemoteEnded;
 
-    public bool TooLarge => _turn.IsTooLarge;
+    /// <summary>Whether its head is larger than is read: it is not served, whatever comes behind it.</summary>
+    public bool IsHeadTooLarge => _turn.IsHeadTooLarge;
 
-    /// <summary>Whether that is its head. What comes behind its body may be there before its handler begins, and is told to whoever reads it.</summary>
-    public bool IsHeadTooLarge => _turn.IsTooLarge && !_turn.IsTrailer;
+    /// <summary>The same of what comes behind its body. That may be there before its handler begins, and is told to whoever reads it.</summary>
+    public bool AreTrailersTooLarge => _turn.AreTrailersTooLarge;
 
     /// <summary>
     /// Whether this serves no other request, ever: somebody still waited here for something of one whose handler was done, a read or a write that it has given up, and goes on with what it finds here; or it was a WebSocket,
@@ -50,7 +51,16 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
     public bool IsLost { get; protected set; }
 
     /// <summary>The head is larger than is read: what it asks is not known.</summary>
-    protected void GiveHeadUp() => _turn.IsTooLarge = true;
+    protected void GiveHeadUp() => _turn.IsHeadTooLarge = true;
+
+    /// <summary>There is more of what is read now than there may be: of the head, or of what comes behind the body.</summary>
+    private void IsTooMuch()
+    {
+        if (_turn.IsTrailer)
+            _turn.AreTrailersTooLarge = true;
+        else
+            _turn.IsHeadTooLarge = true;
+    }
 
     /// <summary>The length that the client gave to the body, or -1.</summary>
     protected long Length => _turn.Length;
@@ -93,7 +103,7 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
     public bool TryTell(out Said said)
     {
         said = new Said { Asked = WhatIsAsked, Length = _turn.Length, PathSize = _turn.PathSize };
-        return !_turn.IsTooLarge && !_turn.AsksForSocket && !_turn.IsTrailer;
+        return !_turn.IsHeadTooLarge && !_turn.AsksForSocket && !_turn.IsTrailer;
     }
 
     /// <summary>It is as if that head had come, and had been read: its bytes and its fields are there (<see cref="Head"/>).</summary>
@@ -118,7 +128,7 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
     /// <summary>For whoever comes to the end of the body: what is behind it is not whole when there was too much of it.</summary>
     protected void CheckTrailers()
     {
-        if (_turn.IsTrailer && TooLarge)
+        if (_turn.AreTrailersTooLarge)
             RequestException.Throw(431, "The trailers are too large.");
     }
 
@@ -126,7 +136,7 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
     {
         if ((_turn.ListSize += length + 32) <= _turn.MostListSize)
             return true;
-        _turn.IsTooLarge = true;
+        IsTooMuch();
         return _turn.ListSize <= _turn.MostListSize * 4 ? false : throw TooMuch();
     }
 
@@ -144,14 +154,14 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
             if (_turn.IsTrailer)
             {
                 if (Head.TrailerCount >= Head.MostFields)
-                    _turn.IsTooLarge = true;
+                    IsTooMuch();
                 else
                     Head.AddTrailer(name, nameLength, value, valueLength);
                 return;
             }
 
             if (Head.CameCount >= Head.MostFields)
-                _turn.IsTooLarge = true;
+                IsTooMuch();
             else if (kind == FieldKind.Cookie)
                 Head.AddCookies(name, nameLength, value, valueLength);
             else

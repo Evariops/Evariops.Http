@@ -361,7 +361,7 @@ internal sealed class Http3Connection
 
     private ValueTask Serve(Http3Stream stream)
     {
-        if (stream.TooLarge)
+        if (stream.IsHeadTooLarge)
             stream.Respond(431);
         else if (stream.IsTargetTooLong)
             stream.Respond(414);

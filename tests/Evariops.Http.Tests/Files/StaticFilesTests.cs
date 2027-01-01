@@ -65,6 +65,39 @@ public sealed class StaticFilesTests : IDisposable
     [InlineData("/files/")]
     public async Task What_names_no_file_is_not_found(string path) => Assert.Equal(404, await StatusOfAsync(path));
 
+    /// <summary>
+    /// The disk is asked once for all the requests that had come by then, and a request may have changed it since, that the same client sent before: it sees what that one has done, though all of them came together. So does a
+    /// handler that writes a file and has it sent.
+    /// </summary>
+    [Fact]
+    public async Task A_request_sees_what_those_before_it_did()
+    {
+        string directory = Path.Combine(_directory, "files"), path = Path.Combine(directory, "page");
+        Handler files = StaticFiles.Of(directory);
+        Router router = new Router().Map(Verb.Get, "/f/{*rest}", files)
+            .MapPut("/f/{*rest}", x => { File.WriteAllText(path, "put"); x.Response.SendStatus(204); })
+            .Map(Verb.Get, "/made/{*rest}", x => { File.WriteAllText(path, "made"); return files(x); });
+        await Task.Delay(250, TestContext.Current.CancellationToken); // it is kept from the first time on
+        var connection = new EngineConnection(router) { CameBefore = System.Diagnostics.Stopwatch.GetTimestamp() };
+        Assert.Equal("page", await AskAsync("GET /f/page"));
+        File.WriteAllText(path, "changed"); // by somebody else, since the requests came: they may be given either
+        Assert.Equal("page", await AskAsync("GET /f/page"));
+        Assert.Equal("page|page||put|put", await AskAsync("GET /f/page", "GET /f/page", "PUT /f/page", "GET /f/page", "GET /f/page"));
+        File.WriteAllText(path, "later");
+        Assert.Equal("later", await AskAsync("GET /f/page")); // as long as nothing says that it came after
+        await Task.Delay(250, TestContext.Current.CancellationToken);
+        connection.CameBefore = System.Diagnostics.Stopwatch.GetTimestamp();
+        Assert.Equal("later|later", await AskAsync("GET /f/page", "GET /f/page"));
+        File.WriteAllText(path, "changed");
+        Assert.Equal("later|made", await AskAsync("GET /f/page", "GET /made/page"));
+
+        async Task<string> AskAsync(params string[] requests)
+        {
+            await connection.SendAsync(string.Concat(requests.Select(static r => $"{r} HTTP/1.1\r\nHost: a\r\n\r\n")));
+            return string.Join('|', Encoding.UTF8.GetString(connection.TakeAnswer()).Split("HTTP/1.1 ")[1..].Select(static r => r[(r.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..]));
+        }
+    }
+
     private static Task<string> AnswerAsync(Handler files, string path, string fields = "") =>
         EngineConnection.AnswerAsync(new Router().Map(Verb.Get, "/f/{*rest}", files), $"GET /f/{path} HTTP/1.1\r\nHost: a\r\n{fields}\r\n");
 

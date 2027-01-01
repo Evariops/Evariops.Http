@@ -19,6 +19,8 @@ internal sealed class EngineConnection : WireInMemory
         private protected override long Taken => connection.Taken;
 
         private protected override long Come => connection.Come;
+
+        internal override long CameBefore => connection.CameBefore;
     }
 
     private readonly CancellationTokenSource _stopping = new();
@@ -35,6 +37,9 @@ internal sealed class EngineConnection : WireInMemory
 
     /// <summary>The same of what the client has sent.</summary>
     public long Come { get; set; } = -1;
+
+    /// <summary>A moment by which all that was sent had come (<see cref="ConnectionWatch.CameBefore"/>). Nobody knows, unless a test says it.</summary>
+    public long CameBefore { get; set; } = long.MaxValue;
 
     /// <summary>Where the client is.</summary>
     public IPEndPoint? Client { get; set; }

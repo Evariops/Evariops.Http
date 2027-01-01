@@ -7,11 +7,12 @@ namespace Evariops.Http.Tests.Http2;
 public sealed class BodyBehindHeadTests
 {
     private int _begun;
+    private readonly Router _router;
     private readonly EngineConnection _connection;
 
     public BodyBehindHeadTests()
     {
-        var router = new Router()
+        _router = new Router()
             .Map(Verb.Post, "/", async exchange =>
             {
                 _begun++;
@@ -26,7 +27,7 @@ public sealed class BodyBehindHeadTests
                 exchange.Response.Send("text/plain"u8, "got"u8);
                 return default;
             });
-        _connection = new EngineConnection(router, isHttp2: true);
+        _connection = new EngineConnection(_router, isHttp2: true);
     }
 
     private static byte[] Head(int id, string method = "POST", bool ends = false) =>
@@ -74,6 +75,20 @@ public sealed class BodyBehindHeadTests
         Assert.Equal(1, _begun);
         await _connection.SendAsync([.. Head(7), .. Body(7, 7)]);
         Assert.Equal(new Dictionary<int, string> { [7] = "7 there" }, Answers());
+    }
+
+    /// <summary>Of a head that is too large, what does not fit is not there: its request is refused, and no handler takes the rest for all of it, though what comes behind the body is short.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_head_that_is_too_large_is_refused_whatever_comes_behind_it(bool hasTrailers)
+    {
+        byte[] head = Frame(Headers, EndHeaders, 1, [.. Literal(":method", "POST"), .. Literal(":scheme", "http"), .. Literal(":path", "/"), .. Literal(":authority", "a"), .. Enumerable.Range(0, 10).SelectMany(static i => Literal($"x-{i}", new string('v', 100)))]);
+        var connection = new EngineConnection(_router, isHttp2: true, new HttpServerLimits { MaxRequestHeadersTotalSize = 1024 });
+        await connection.SendAsync([.. Preface, .. head, .. hasTrailers ? Frame(Headers, EndHeaders | EndStream, 1, Literal("x-t", "1")) : Body(1, 1)]);
+        List<(byte Type, byte Flags, int Stream, byte[] Payload)> answer = Read(connection.TakeAnswer());
+        Assert.Equal([0x08, 3, .. "431"u8], answer.Single(static f => f is { Type: Headers, Stream: 1 }).Payload[..5]);
+        Assert.Equal(0, _begun);
     }
 
     /// <summary>When the connection ends on what came behind, those that have not begun never do.</summary>

@@ -168,12 +168,35 @@ public abstract class ConnectionWatch
     internal void Waits(For what) => _patience.Waits(what);
 
     private Taking _taking;
+    private const int IsToBeCounted = 1, IsCounted = 2;
+    private int _ofKernel; // one of these, or 0: the kernel's part is counted by who sends, or there is none
 
-    /// <summary>The client is to take so many bytes of what it was sent, more or less.</summary>
-    internal void WaitsForRoom(long bytes)
+    /// <summary>The client is to take so many bytes of what it was sent, more or less, until <see cref="HasRoom"/>.</summary>
+    /// <param name="bytes">How many.</param>
+    /// <param name="isKernelCounted">Whether what the kernel holds of it is counted (<see cref="HeldShare.OfKernelWith"/>). If not, it is from the second on that it waits: it is for the client then, and not for its turn.</param>
+    internal void WaitsForRoom(long bytes, bool isKernelCounted = true)
     {
         _taking.Begins(bytes);
+        if (!isKernelCounted)
+            Volatile.Write(ref _ofKernel, IsToBeCounted);
         Waits(For.Room);
+    }
+
+    /// <summary>It has taken them, or never will.</summary>
+    internal void HasRoom()
+    {
+        Waits(For.Nothing);
+        if (Volatile.Read(ref _ofKernel) != 0 && Interlocked.Exchange(ref _ofKernel, 0) == IsCounted)
+            HeldBytes.Give(HeldShare.OfKernel);
+    }
+
+    /// <summary>By the timer, and whoever waited may go on meanwhile: what is counted is given back once, by the one that comes last.</summary>
+    private void CountKernel()
+    {
+        if (!HeldBytes.TryTake(HeldShare.OfKernel))
+            Cut(CutReasons.NoMemory);
+        else if (Interlocked.CompareExchange(ref _ofKernel, IsCounted, IsToBeCounted) != IsToBeCounted)
+            HeldBytes.Give(HeldShare.OfKernel);
     }
 
     /// <summary>The bytes that the client has taken since the connection began, whatever they are of. -1: nobody knows. Asked once a second while it is waited for, and not otherwise.</summary>
@@ -226,6 +249,8 @@ public abstract class ConnectionWatch
             return;
         }
 
+        if (what == For.Room && seconds > 1 && Volatile.Read(ref _ofKernel) == IsToBeCounted)
+            CountKernel();
         if (what == For.Message && seconds % ForMessage == 0)
             End(); // whoever reads asks the client, and waits again
         else if (what == For.Request && seconds > Limits.KeepAliveSeconds)

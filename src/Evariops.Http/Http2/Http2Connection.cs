@@ -131,6 +131,8 @@ internal sealed class Http2Connection
             return ConnectionWatch.For.End;
         bool isStuck = _isFlushing && _flushes == _flushesThen;
         _flushesThen = _flushes;
+        if (isStuck)
+            CountKernel();
         if (_streams.Count == 0) // read without the connection: one that begins now is seen the next time
         {
             bool came = _turns != _turnsThen;
@@ -218,10 +220,16 @@ internal sealed class Http2Connection
     {
         if (!taken)
             return;
-        Send();
-        GiveHeadBack();
-        _holder = 0;
-        _hold.Exit();
+        try
+        {
+            Send();
+            GiveHeadBack();
+        }
+        finally
+        {
+            _holder = 0;
+            _hold.Exit();
+        }
     }
 
     // The memory of a head goes from one request to the next, as long as there is one: most are answered before the next is read. Nothing is kept by a connection that waits
@@ -625,9 +633,9 @@ internal sealed class Http2Connection
         {
             open.ExpectTrailers();
             _decoder.Decode(block, open);
-            if (open.TooLarge)
+            if (open.AreTrailersTooLarge)
                 Noise(NoiseOfLargeHead); // whoever reads the body is told, and answers for this request alone
-            if (!ends || (open.TooLarge && open.IsSocket) || !open.IsValid() || !open.Receive(default, isLast: true))
+            if (!ends || (open.AreTrailersTooLarge && open.IsSocket) || !open.IsValid() || !open.Receive(default, isLast: true))
                 ResetAny(id, Http2Error.Protocol);
             else
                 SeeWhetherDone(id);
@@ -646,7 +654,7 @@ internal sealed class Http2Connection
                 _known.Read(block, ends, version, stream);
         }
 
-        if (stream.TooLarge)
+        if (stream.IsHeadTooLarge)
             Noise(NoiseOfLargeHead);
         else if (_noise > 0)
             _noise--;
@@ -705,6 +713,13 @@ internal sealed class Http2Connection
     {
         stream.IsKept = true;
         _streams.Add(stream.Id, stream);
+        CountCost(stream);
+    }
+
+    /// <summary>Once, however many times this is called: it may have been counted already, and its cost be another by now.</summary>
+    private void CountCost(Http2Stream stream)
+    {
+        _costs -= stream.Counted;
         _costs += stream.Counted = stream.Cost;
     }
 
@@ -792,7 +807,9 @@ internal sealed class Http2Connection
             return;
         }
 
-        if (!stream.IsKept)
+        if (stream.IsAborted)
+            CountCost(stream); // it was given up, and its handler goes on
+        else if (!stream.IsKept)
             Keep(stream);
 
         if (!served.IsCompletedSuccessfully)
@@ -802,9 +819,33 @@ internal sealed class Http2Connection
     /// <summary>A handler that waited is done (<see cref="Http2Stream.Follow"/>).</summary>
     public void HandlerIsDone(Http2Stream stream, Exception? error)
     {
-        bool taken = Enter();
-        Complete(stream, error);
-        Exit(taken);
+        try
+        {
+            bool taken = Enter();
+            try
+            {
+                Complete(stream, error);
+            }
+            finally
+            {
+                Exit(taken);
+            }
+        }
+        catch (Exception e)
+        {
+            GiveUp(e);
+        }
+    }
+
+    /// <summary>
+    /// Something failed that is no failure of a handler, where nobody is there to catch it: this runs as a thread of the pool, or a ring, goes on with what waited. It ends the connection, as it does when that happens while
+    /// its frames are read, and nothing else: what is thrown there ends the process.
+    /// </summary>
+    private void GiveUp(Exception error)
+    {
+        _isOver = true;
+        _watch.Observer.Tell(error, null, _watch.Client);
+        _watch.Abort(CutReasons.NoWay);
     }
 
     /// <summary>The handler is done. True when the stream is over too: nothing of its response waits.</summary>
@@ -1267,15 +1308,49 @@ internal sealed class Http2Connection
             }
         }
 
-        bool taken = Enter();
-        _isFlushing = false;
-        HoldsNoMore(_sent.HasLeft());
-        _leaving = 0;
-        Counts(0);
-        _isOver |= isGone;
-        TaskCompletionSource? room = _room;
-        _room = null;
-        Exit(taken);
+        TaskCompletionSource? room = null;
+        try
+        {
+            bool taken = Enter();
+            try
+            {
+                _isFlushing = false;
+                (room, _room) = (_room, null);
+                HoldsNoMore(_sent.HasLeft());
+                _leaving = 0;
+                Counts(0);
+                _isOver |= isGone;
+            }
+            finally
+            {
+                Exit(taken);
+            }
+        }
+        catch (Exception e)
+        {
+            GiveUp(e);
+        }
+
         room?.TrySetResult();
+    }
+
+    /// <summary>
+    /// What leaves has waited for a second: it is for the client, and not for its turn. What the kernel holds counts from here on, if it did not (<see cref="HeldShare.OfKernelWith"/>).
+    /// </summary>
+    private void CountKernel()
+    {
+        bool taken = Enter();
+        try
+        {
+            if (!_isFlushing)
+                return;
+            _leaving = _sent.Held + HeldShare.OfKernel;
+            if (!Counts(0))
+                _watch.Cut(CutReasons.NoMemory);
+        }
+        finally
+        {
+            Exit(taken);
+        }
     }
 }

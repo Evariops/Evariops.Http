@@ -258,7 +258,7 @@ public sealed class SharedMemory : IDisposable
 
     /// <summary>
     /// What is lent to the kernel waits for its turn, though the client reads: when that is little, nothing is counted for it. A thousand connections that are answered at once would be a thousand slow clients otherwise, and the
-    /// last of them cut.
+    /// last of them cut. Once it has waited for a second, it is the client that is waited for, and what the kernel holds for it counts.
     /// </summary>
     [Theory]
     [InlineData(20_000, false, false)]
@@ -275,8 +275,80 @@ public sealed class SharedMemory : IDisposable
             taker.Take();
         Assert.True(taker.IsHeld);
         Assert.InRange(Held, counts ? HeldShare.OfKernel : 0, counts ? 2 * HeldShare.OfKernel : 0);
+        connection.Wait(3);
+        Assert.InRange(Held, HeldShare.OfKernel, 2 * HeldShare.OfKernel);
         taker.TakeAll();
         Assert.Equal(0, Held);
+        await connection.LeaveAsync();
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>When there is no room for that either, it is cut: so many clients that take nothing of short responses are as many as those of long ones.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_client_that_takes_nothing_of_a_short_response_is_cut_when_there_is_no_memory(bool isHttp2)
+    {
+        byte[] body = new byte[20_000];
+        var taker = new SlowTaker();
+        var connection = new EngineConnection(new Router().MapGet("/", x => x.Response.SendStatic("text/plain"u8, body)), isHttp2, output: taker);
+        await connection.SendAsync(Asks("/", isHttp2));
+        if (isHttp2)
+            taker.Take();
+        HeldBytes.Most = HeldBytes.Now + HeldShare.OfKernel - 1;
+        connection.Wait(1);
+        Assert.Null(connection.Aborted);
+        connection.Wait(2);
+        Assert.NotNull(connection.Aborted);
+        taker.TakeAll();
+        Assert.Equal(0, Held);
+        await connection.LeaveAsync();
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>A stream that is given up while its handler runs costs something until that is done, once, and nothing after that: whether its body was waited for before or not.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_a_stream_costs_that_is_given_up_while_it_is_served(bool hasBody)
+    {
+        const int Requests = 60;
+        TaskCompletionSource goesOn = new();
+        int done = 0;
+        var router = new Router().MapPost("/", async x =>
+        {
+            x.Response.Start("text/plain"u8, -1);
+            long most = HeldBytes.Most;
+            HeldBytes.Most = 1;
+            try
+            {
+                await x.Response.WriteAsync(new ReadOnlySequence<byte>(new byte[100_000]));
+            }
+            catch (IOException)
+            {
+                // There is no room for it: the stream is given up
+            }
+            finally
+            {
+                HeldBytes.Most = most;
+            }
+
+            await goesOn.Task;
+            Interlocked.Increment(ref done);
+        });
+        var connection = new EngineConnection(router, isHttp2: true);
+        await connection.SendAsync(Preface);
+        for (int id = 1; id < 2 * Requests; id += 2)
+        {
+            await connection.SendAsync([.. Frame(Headers, (byte)(EndHeaders | (hasBody ? 0 : EndStream)), id, [0x83, 0x86, 0x84, .. Literal(":authority", "a")]), .. hasBody ? Frame(Data, EndStream, id, [1]) : []]);
+            connection.TakeAnswer();
+        }
+
+        Assert.InRange(Held, Requests * 2 * 1024, Requests * 8 * 1024);
+        goesOn.SetResult();
+        for (int i = 0; i < 1000 && (Volatile.Read(ref done) < Requests || Held > 0); i++)
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        Assert.Equal((Requests, 0), (done, Held));
         await connection.LeaveAsync();
         await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
     }

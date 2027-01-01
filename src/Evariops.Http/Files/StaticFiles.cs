@@ -32,7 +32,12 @@ public static class StaticFiles
         var words = new Words(cacheControl);
         byte[] root = FileNames.RootOf(directory);
         cache ??= new FileCache();
-        return exchange => Serve(exchange.Core, root, cache, words);
+        Handler files = null!;
+        return files = exchange =>
+        {
+            exchange.Core.IsServedBy(files);
+            return Serve(exchange.Core, root, cache, words);
+        };
     }
 
     /// <summary>What a response says of a file, beside what is known of the file itself.</summary>
@@ -115,7 +120,7 @@ public static class StaticFiles
     {
         sent = default;
         OpenFile file = default;
-        switch (cache.Find(path, isVariant ? path[..^Brotli.Length] : default, exchange.Watch.CameBefore, mayWait, out KeptFile? kept))
+        switch (cache.Find(path, isVariant ? path[..^Brotli.Length] : default, exchange.IsOfFiles ? exchange.CameBefore : long.MaxValue, mayWait, out KeptFile? kept))
         {
             case FileCache.Found.Nothing:
             case FileCache.Found.File when !(file = Open(path, isVariant)).IsOpen:

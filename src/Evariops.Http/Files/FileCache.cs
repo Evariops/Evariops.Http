@@ -171,7 +171,7 @@ public sealed class FileCache
     /// <summary>A file as it is on the disk now. It is read on the caller's thread, the first time and after each change.</summary>
     /// <param name="path">Its path, in UTF-8, without a 0: the kernel would read no further.</param>
     /// <param name="variantOf">When it is the variant of another file, the path of that one: that there is none is remembered with it. Empty otherwise.</param>
-    /// <param name="cameBefore">When who asks for it had done so (<see cref="Hosting.ConnectionWatch.CameBefore"/>): what the disk was found to have after that is what it is given.</param>
+    /// <param name="cameBefore">When who asks for it had done so (<see cref="ExchangeCore.CameBefore"/>): what the disk was found to have after that is what it is given.</param>
     /// <param name="mayWait">Whether that thread may wait for the disk: a ring's may not.</param>
     /// <param name="file">Its contents, when that is what was found. Nobody changes them any more: a response may be sent from them while the file is replaced, or leaves.</param>
     internal Found Find(ReadOnlySpan<byte> path, ReadOnlySpan<byte> variantOf, long cameBefore, bool mayWait, out KeptFile? file)

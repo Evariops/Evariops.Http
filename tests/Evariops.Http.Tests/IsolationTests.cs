@@ -94,6 +94,13 @@ public sealed class IsolationTests
         int stream = 1;
         foreach (string b in before)
         {
+            if (b == "given up")
+            {
+                await connection.SendAsync([.. Frame(Headers, EndHeaders, stream, [0x83, 0x86, .. Literal(":path", "/twice"), .. Literal(":authority", "other"), .. Literal("content-length", "5")]), .. Frame(RstStream, 0, stream, [0, 0, 0, 8])]);
+                stream += 2;
+                continue;
+            }
+
             byte[] fields = [.. Literal(":method", b switch { "much" => "POST", "head" => "HEAD", _ => "GET" }), 0x86, .. Literal(":path", b == "much" ? "/much/a%20b/c?d=e" : "/" + b), .. Literal(":authority", "other"), .. Literal("cookie", "a=1"), .. Literal("cookie", "b=2"), .. Literal("accept-encoding", "br")];
             await connection.SendAsync(b == "much" ? [.. Frame(Headers, EndHeaders, stream, fields), .. Frame(Data, 0, stream, s_body), .. Frame(Headers, EndStream | EndHeaders, stream, Literal("x-t", "1"))] : Frame(Headers, EndStream | EndHeaders, stream, fields));
             stream += 2;
@@ -115,7 +122,7 @@ public sealed class IsolationTests
     }
 
     /// <summary>What a connection has whatever its requests are: that the response before has still to leave, and who has it leave, and the number of the request that it serves, with what is made of that for its handler.</summary>
-    private static readonly string[] s_ofConnections = ["Http1Connection._unflushed", "Http1Connection._isShared", "Http1Connection._servedBy", "Http1Connection._gate", "Http2Stream._isDone", "ExchangeCore.<Number>k__BackingField", "ExchangeCore._request._exchange._number", "ExchangeCore._response._exchange._number"];
+    private static readonly string[] s_ofConnections = ["Http1Connection._cameBefore", "Http1Connection._hasServedOthers", "Http1Connection._unflushed", "Http1Connection._isShared", "Http1Connection._servedBy", "Http1Connection._gate", "Http2Stream._isDone", "ExchangeCore.<Number>k__BackingField", "ExchangeCore._request._exchange._number", "ExchangeCore._response._exchange._number"];
 
     [Theory]
     [InlineData(1)]
@@ -125,7 +132,7 @@ public sealed class IsolationTests
     {
         Func<string[], Task> ask = version == 1 ? Over1Async : version == 2 ? Over2Async : Over3Async;
         await ask([]);
-        string[][] befores = [["much"], ["head"], ["twice"], ["much", "head", "twice"]];
+        string[][] befores = [["much"], ["head"], ["twice"], ["much", "head", "twice"], .. version == 2 ? (string[][])[["given up"]] : []];
         foreach (string[] before in befores)
             await ask(before);
         Assert.Equal(1 + befores.Length, _seen.Count);
