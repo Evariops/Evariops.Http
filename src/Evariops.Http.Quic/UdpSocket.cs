@@ -168,6 +168,12 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 
     // ---- What leaves --------------------------------------------------------------------------------------------------
 
+    public override void Send(UdpRoom room, int length, UdpPeer to, Mark mark = Mark.None)
+    {
+        using (room)
+            Send(room.Memory.Span[..length], to.Address);
+    }
+
     public override void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None) => Send(datagrams, to.Address);
 
     /// <summary>

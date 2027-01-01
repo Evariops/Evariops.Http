@@ -25,6 +25,12 @@ public sealed class UdpPortTests : IAsyncDisposable
 
         public IPEndPoint Address => (IPEndPoint)_socket.LocalEndPoint!;
 
+        public override void Send(UdpRoom room, int length, UdpPeer to, Mark mark = Mark.None)
+        {
+            using (room)
+                Send(room.Memory.Span[..length], to, mark);
+        }
+
         public override void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None)
         {
             Assert.InRange(datagrams.Length, 1, MostTogether * QuicLink.LeastDatagram);
