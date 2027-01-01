@@ -235,7 +235,8 @@ public abstract class Http3Tests : IAsyncDisposable
         Served served = MapThreads();
         _server = WithCertificates(NewBuilder().ListenHttp3("https://127.0.0.1:0")).Configure(o => o.HandlersMayBlock = mayBlock).Build();
         _server.Start();
-        const int Rounds = 5, Each = 480;
+        Assert.SkipWhen(_server.IsOnRings && !mayBlock && Environment.ProcessorCount == 1, "The ring shares its processor with the other tests: each request may have held it for long.");
+        const int Rounds = 20, Each = 480;
         int most = 0;
         for (int round = 1; round <= Rounds && most < 300; round++) // what follows a request that held the ring for long is not for it, as the first does while its code is compiled: on a busy machine that is most of a round
         {

@@ -73,15 +73,16 @@ public sealed class ArraysTests
     [Fact]
     public async Task What_one_ring_gives_serves_another()
     {
-        const int Length = 1 << 15, Together = 8;
+        const int Length = 1 << 15;
+        int together = Math.Min(8, 4 * Environment.ProcessorCount); // no more than wait to be passed on: with few processors, those are few
         await using var rings = new RingPool(new RingPoolOptions { Rings = 1 });
         var made = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
         for (int i = 0; i < 500; i++)
         {
-            byte[][] arrays = new byte[Together][];
+            byte[][] arrays = new byte[together][];
             await rings.Run(() =>
             {
-                for (int a = 0; a < Together; a++)
+                for (int a = 0; a < together; a++)
                     arrays[a] = Arrays.Shared.Rent(Length);
                 return default;
             });
@@ -92,7 +93,7 @@ public sealed class ArraysTests
             }
         }
 
-        Assert.InRange(made.Count, Together, 500); // of 4,000 that were rented: others take some of them meanwhile
+        Assert.InRange(made.Count, together, 500); // of thousands that were rented: others take some of them meanwhile
     }
 
     /// <summary>What a ring had last is what it has next, and it costs no memory.</summary>

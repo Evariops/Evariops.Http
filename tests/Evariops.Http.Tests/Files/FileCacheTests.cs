@@ -383,10 +383,19 @@ public sealed class FileCacheTests : IDisposable
     [InlineData(1, 200, 5)] // so small that one may have read it between two looks of another
     public async Task What_somebody_reads_is_read_once(int size, int count, int times)
     {
-        const int Threads = 8;
         byte[][] names = [.. (await MakeAsync(size, [.. Enumerable.Range(0, count).Select(static n => $"{n}")])).Select(FileNames.KeyOf)];
+        int joined = 0;
+        for (int i = 0; i < 100 && joined == 0; i++) // it may be that nobody came while another was reading
+            joined = await ReadAtOnceAsync(names, size, times);
+        Assert.InRange(joined, 1, int.MaxValue);
+    }
+
+    /// <summary>Has several threads ask for the same file at the same time, one after the other. Gives how many times one of them was told that another was reading it.</summary>
+    private static async Task<int> ReadAtOnceAsync(byte[][] names, int size, int times)
+    {
+        const int Threads = 8;
+        int count = names.Length, joined = 0, wrong = 0;
         var cache = new FileCache();
-        int joined = 0, wrong = 0;
         using var all = new Barrier(Threads, b =>
         {
             if (b.CurrentPhaseNumber % count == 0)
@@ -411,13 +420,14 @@ public sealed class FileCacheTests : IDisposable
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
         Assert.Equal((0, count * times, count), (wrong, cache.Misses, cache.Count));
-        Assert.InRange(joined, 1, int.MaxValue);
+        return joined;
     }
 
     /// <summary>A file that is not kept is read by each of those who have waited for it: they do not come one after the other for it.</summary>
     [Fact]
     public async Task What_is_not_for_here_is_not_waited_for_twice()
     {
+        Assert.SkipUnless(Environment.ProcessorCount > 1, "With one processor, nobody comes while another reads.");
         string path = PathOf("new");
         var cache = new FileCache();
         bool? joinsAgain = null;

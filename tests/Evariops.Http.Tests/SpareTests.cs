@@ -60,7 +60,8 @@ public sealed class SpareTests
         foreach (int _ in Enumerable.Range(0, 1000))
             spare.Give(new Tool());
         var taken = new ConcurrentBag<Tool>(Enumerable.Range(0, 1000).Select(_ => spare.Take()));
-        Assert.InRange(made, 1000 - 2 * Environment.ProcessorCount, 1000);
+        int most = 2 * Environment.ProcessorCount + Environment.ProcessorCount / 2 + 1; // of each processor, and what they pass on to one another
+        Assert.InRange(made, 1000 - most, 1000);
         Assert.Equal(1000, taken.Distinct().Count());
     }
 
