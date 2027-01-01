@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using Evariops.IO.Rings;
 using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
@@ -11,7 +12,13 @@ internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
     {
         public override bool CanMark => true;
 
+        public override bool IsRing => true;
+
         public override long CameBefore => port.CameBefore;
+
+        public override RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state) => port.TrySetAlarm(after, action, state);
+
+        public override void Serve(Action<object?> action, object? state) => port.Serve(action, state);
 
         /// <summary>They leave now, which costs less than to have the ring send them with what else it has to say. Once the kernel has no room, the ring waits with what is left, and has the memory meanwhile.</summary>
         public override void Send(UdpRoom room, int length, int size, UdpPeer to, Mark mark = Mark.None)

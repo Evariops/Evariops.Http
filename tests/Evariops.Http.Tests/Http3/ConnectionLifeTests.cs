@@ -101,6 +101,26 @@ public sealed class ConnectionLifeTests
 
     // ---- Its end ----------------------------------------------------------------------------------------------
 
+    /// <summary>What serves the connection may go on by another thread than the one that is to, as its first requests may: it comes back before it serves the next one, or it would stay there for as long as there are more.</summary>
+    [Fact]
+    public async Task What_serves_comes_back_to_where_it_is_to_be()
+    {
+        QuicInMemory? connection = null;
+        var router = new Router().Map(Verb.Get, "/", exchange =>
+        {
+            exchange.Response.Send("text/plain"u8, connection!.IsElsewhere ? "elsewhere"u8 : "here"u8);
+            return default;
+        });
+        connection = new QuicInMemory(router);
+        for (int i = 0; i < 6; i++)
+        {
+            connection.IsElsewhere = i % 3 == 0;
+            QuicInMemoryStream stream = await connection.AskAsync(Get());
+            Assert.Equal("here"u8.ToArray(), (await stream.AnswerAsync()).Single(static f => f.Type == Data).Payload);
+            Assert.Equal(i / 3 + 1, connection.ComesBack);
+        }
+    }
+
     /// <summary>5.2: the client is told from where on its requests are not served, those are refused, and the others are answered.</summary>
     [Fact]
     public async Task Requests_that_run_are_answered_when_the_server_stops()

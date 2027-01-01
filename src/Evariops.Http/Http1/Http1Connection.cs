@@ -1362,7 +1362,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     }
 
     [SupportedOSPlatformGuard("linux")]
-    internal override bool TakesFiles => _ring is not null && watch.ServingRing is not null;
+    internal override bool TakesFiles => _ring is not null && watch.IsServedByRing;
 
     [SupportedOSPlatform("linux")]
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]

@@ -33,6 +33,7 @@ internal sealed class QuicEndpoint : ServerListener
     private readonly EndpointSecrets _secrets = new();
     private readonly ConcurrentDictionary<ulong, QuicConnection> _connections = new();
     private readonly Channel<ServerConnection> _accepted = Channel.CreateUnbounded<ServerConnection>();
+    private readonly bool _isServedByRings;
     private volatile bool _isUnbound;
     private int _handshakes;  // under way
     private int _served = 1;  // connections, and the endpoint itself as long as the server wants it
@@ -48,6 +49,7 @@ internal sealed class QuicEndpoint : ServerListener
         (_offer, _backlog, Stopping, _failed, _refused) = (offer, server.Options.Backlog, server.Stopping, server.Failed, server.Refused);
         if (OperatingSystem.IsLinux() && server.Rings is not null)
         {
+            _isServedByRings = !server.Options.HandlersMayBlock;
             IRingDatagramEndpoint ports = server.Rings.Bind(address, new UdpRings(this)); // from there on, datagrams come
             (_ports, Address) = (ports, ports.Address);
         }
@@ -143,7 +145,7 @@ internal sealed class QuicEndpoint : ServerListener
         BinaryPrimitives.WriteUInt64LittleEndian(own, name);
         _secrets.WriteResetToken(resetToken, own);
         var client = new UdpPeer(from);
-        connection = new QuicConnection(this, port, client, name);
+        connection = new QuicConnection(this, port, client, name, _isServedByRings);
         connection.Begin(new QuicLink(_offer, header, own, resetToken, _limits, beforeRetry, now, connection.Schedule, client, port.CanMark));
         Interlocked.Increment(ref _handshakes);
         QuicConnection there = _connections.GetOrAdd(name, connection); // another port may have had the same, if the client's address was another's meanwhile

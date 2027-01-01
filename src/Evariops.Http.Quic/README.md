@@ -20,8 +20,8 @@ server by another port than the one that it listens to, as behind the ports of a
 
 `ListenHttp3` listens elsewhere than beside the others, and tells nobody: that field is then your handlers' to add.
 
-UDP is carried by io_uring where the system has it, and by .NET's sockets elsewhere, as `options.Transport` says for TCP. Handlers are run by the
-thread pool either way.
+UDP is carried by io_uring where the system has it, and by .NET's sockets elsewhere, as `options.Transport` says for TCP. On io_uring, a handler is run by the ring that
+received its request, as for the other versions of HTTP: it is not to block, unless `options.HandlersMayBlock` has the thread pool run it. Over .NET's sockets the thread pool does.
 
 A connection goes on when the router of a client gives it another port or address. On io_uring it slows down when routers say that they fill up (ECN), before they
 drop anything.

@@ -82,8 +82,14 @@ public abstract class ConnectionWatch
     /// <summary>Whether what the server writes itself is compressed for who takes it so (<see cref="HttpServerOptions.CompressesResponses"/>).</summary>
     internal bool CompressesResponses { get; set; } = true;
 
-    /// <summary>The connection, when a ring serves its requests: one that waits for a disk keeps every other of that ring waiting. Null when a thread of the pool does, which may.</summary>
-    internal virtual IRingConnection? ServingRing => null;
+    /// <summary>Whether a ring serves its requests: one that waits for a disk keeps every other connection of that ring waiting. Else a thread of the pool does, which may.</summary>
+    internal virtual bool IsServedByRing => false;
+
+    /// <summary>Whether the thread that asks is the one that is to serve them. What goes on by another for once is to come back, or it would stay there for as long as there is more to do.</summary>
+    internal virtual bool IsHere => true;
+
+    /// <summary>Over by the thread that is to serve requests, when it can be.</summary>
+    internal virtual ValueTask ComeBackAsync() => default;
 
     /// <summary>The connection, when it is on a ring, whoever serves its requests: it sends memory from where it is, and receives where it is told to. Null when it is not.</summary>
     internal virtual IRingConnection? OnRing => null;

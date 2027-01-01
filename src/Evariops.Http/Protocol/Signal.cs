@@ -12,6 +12,7 @@ internal sealed class Signal(bool goesOnElsewhere = false) : IValueTaskSource
     public ValueTask Wait()
     {
         _core.Reset();
+        _core.RunContinuationsAsynchronously = goesOnElsewhere;
         IsAwaited = true;
         return new ValueTask(this, _core.Version);
     }
@@ -22,6 +23,22 @@ internal sealed class Signal(bool goesOnElsewhere = false) : IValueTaskSource
         if (!IsAwaited)
             return;
         IsAwaited = false;
+        _core.SetResult(true);
+    }
+
+    /// <summary>Whoever waits does not any more, and goes on once <see cref="GoOn"/> is called. False: nobody does.</summary>
+    public bool TryHoldBack()
+    {
+        bool isAwaited = IsAwaited;
+        IsAwaited = false;
+        return isAwaited;
+    }
+
+    /// <summary>Who was held back goes on.</summary>
+    /// <param name="here">Whether that is before this returns, wherever else the others do so.</param>
+    public void GoOn(bool here)
+    {
+        _core.RunContinuationsAsynchronously = !here;
         _core.SetResult(true);
     }
 

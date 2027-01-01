@@ -201,6 +201,59 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
 
     public void Wake() => _wake();
 
+    // ---- Who goes on -----------------------------------------------------------------------------------------------
+
+    private readonly Queue<Signal> _raised = new(); // that are held back
+    private bool _holdsBack;
+
+    /// <summary>Whoever waits for that goes on: by another thread, or once the one that receives is done with what came, and says so (<see cref="GoOn"/>).</summary>
+    public void Raise(Signal signal)
+    {
+        if (!_holdsBack)
+            signal.Set();
+        else if (signal.TryHoldBack())
+            _raised.Enqueue(signal);
+    }
+
+    /// <summary>Whether anybody is held back.</summary>
+    public bool HoldsBack
+    {
+        get
+        {
+            lock (Hold)
+                return _raised.Count > 0;
+        }
+    }
+
+    /// <summary>Who awaits this goes on with those that are held back.</summary>
+    public ValueTask HoldBack(Signal signal)
+    {
+        lock (Hold)
+        {
+            ValueTask goesOn = signal.Wait();
+            signal.TryHoldBack();
+            _raised.Enqueue(signal);
+            return goesOn;
+        }
+    }
+
+    /// <summary>Whoever was held back goes on, and serves what came before this returns, unless it waits for something else: nothing of the connection is held meanwhile.</summary>
+    /// <param name="here">False: another thread does all that.</param>
+    public void GoOn(bool here = true)
+    {
+        while (true)
+        {
+            Signal? next;
+            lock (Hold)
+            {
+                if (!_raised.TryDequeue(out next))
+                    return;
+            }
+
+            next.GoOn(here);
+        }
+    }
+
     // ---- What comes ------------------------------------------------------------------------------------------------
 
     /// <summary>What routers have said of the packets of the client since the handshake: how full they are on its way here.</summary>
@@ -240,8 +293,9 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <param name="now">The time.</param>
     /// <param name="from">Where it comes from, or null: from where the client is. Nobody goes elsewhere before the handshake is over.</param>
     /// <param name="mark">What routers say on it.</param>
+    /// <param name="holdsBack">Whether whoever waited for what it brings goes on when <see cref="GoOn"/> is called, and not before.</param>
     /// <exception cref="CryptographicException">The server cannot sign: the client is told that it is not its doing.</exception>
-    public void Receive(Span<byte> datagram, long now, IPath? from = null, Mark mark = Mark.None)
+    public void Receive(Span<byte> datagram, long now, IPath? from = null, Mark mark = Mark.None, bool holdsBack = false)
     {
         lock (Hold)
         {
@@ -253,6 +307,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
                 return;
             }
 
+            _holdsBack = holdsBack;
             try
             {
                 bool isPadded = datagram.Length >= LeastDatagram;
@@ -276,6 +331,10 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             {
                 End((long)QuicError.Internal, isApplication: false, "");
                 throw;
+            }
+            finally
+            {
+                _holdsBack = false;
             }
         }
     }
@@ -425,7 +484,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
                     if (type == FrameType.MaxOneWayStreams && streams > _oursAllowed) // the server begins no others
                     {
                         _oursAllowed = streams;
-                        _mayOpen.Set();
+                        Raise(_mayOpen);
                     }
 
                     break;
@@ -553,7 +612,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         Drop(Handshake); // the client is told that all is well, and needs to hear nothing else of it
         _recovery.LeaveOutSome();
         _tls.Dispose();
-        _mayOpen.Set();
+        Raise(_mayOpen);
     }
 
     /// <summary>The client goes on by other keys: these are of no use any more, nor is what was sent by them.</summary>
@@ -686,7 +745,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     {
         _streams.Add(stream.Id, stream);
         _begun.Enqueue(stream);
-        _begins.Set();
+        Raise(_begins);
     }
 
     private void TakeStream(byte type, ref FrameReader reader)
@@ -1027,6 +1086,8 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         int length = Math.Max(payloadAt + writer.Length, numberAt + PacketNumber.MostBytes) + PayloadKey.Tag;
         if (isPadded && (isLast || room.Length - length < LeastPacket))
             length = room.Length;
+        else if (at == Application && length < room.Length && room.Length - length < LeastPacket && HasStreamToSend())
+            length = room.Length; // what had no room left here is in the next one, and those of one size leave together
         Span<byte> packet = room[..length];
         packet[(payloadAt + writer.Length)..^PayloadKey.Tag].Clear();
         if (at == Application)
@@ -1194,8 +1255,8 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         _streams.Clear();
         _toSend.Clear();
         _begun.Clear();
-        _begins.Set();
-        _mayOpen.Set();
+        Raise(_begins);
+        Raise(_mayOpen);
     }
 
     /// <summary>

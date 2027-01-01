@@ -30,7 +30,7 @@ public sealed class HttpServerOptions
     /// <summary>
     /// Whether handlers may block their thread, on a lock, a <c>Task.Result</c> or a synchronous call. False, the default: on io_uring, they are run by the
     /// ring that received their request, and one that blocks keeps every other connection of that ring waiting. True: by the thread pool, which is
-    /// slower. Over .NET's sockets, and over HTTP/3, they always are.
+    /// slower. Over .NET's sockets they always are.
     /// </summary>
     public bool HandlersMayBlock { get; set => field = InTime(value); }
 

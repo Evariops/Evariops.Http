@@ -271,7 +271,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
 
         _in.Write(offset, bytes);
         if (_in.Ready > _in.Read || _in.Ready == _turn.FinalSize)
-            _readable.Set();
+            link.Raise(_readable);
     }
 
     /// <summary>The client has sent up to there, and may be no more: it has to hold to what it was told, and to what it said itself.</summary>
@@ -316,7 +316,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
         _turn.TellsRoom = false;
         _turn.ReadError = error;
         _in.Release();
-        _readable.Set();
+        link.Raise(_readable);
     }
 
     /// <summary>The client reads no more: what it was sent is of no use, and it is told where that ends.</summary>
@@ -357,7 +357,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
         _turn.Departure.Tell();
         _in.Release();
         ReleaseOut();
-        _readable.Set();
+        link.Raise(_readable);
     }
 
     // ---- What it sends ---------------------------------------------------------------------------------------------
@@ -435,7 +435,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
                 _out.Acknowledge(told.Start, told.End);
                 link.KeepsNoMore(cost - _out.Cost);
                 if (_out.Acknowledged >= _turn.GoesOnAt)
-                    _written.Set();
+                    link.Raise(_written);
                 _turn.HasEndArrived |= told.IsLast;
                 _turn.HasSentEnd |= told.IsLast; // though it was taken for lost
                 break;

@@ -190,6 +190,60 @@ public sealed class QuicStreams(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>
         return client.Numbers[Application][^1] + 1;
     }
 
+    /// <summary>Whoever waits for what came goes on by the thread that received it, where that is asked for: once it is done with the datagrams, and before it goes on itself.</summary>
+    [Fact]
+    public async Task What_came_is_served_when_it_is_said()
+    {
+        QuicClient client = Connect();
+        int here = Environment.CurrentManagedThreadId, acceptedBy = 0, readBy = 0;
+        IQuicStream? stream = null;
+        async Task ServeAsync()
+        {
+            stream = await client.Link.AcceptAsync().ConfigureAwait(false);
+            acceptedBy = Environment.CurrentManagedThreadId;
+            await stream!.ReadAsync().ConfigureAwait(false);
+            await stream.ReadAsync().ConfigureAwait(false);
+            readBy = Environment.CurrentManagedThreadId;
+        }
+
+        Task served = ServeAsync();
+        client.Link.Receive(client.Packet(Application, QuicClient.Stream(0, 0, [1])), client.Now, holdsBack: true);
+        Assert.True(client.Link.HoldsBack);
+        Assert.Null(stream);
+        client.Link.GoOn();
+        Assert.Equal((here, 0, false), (acceptedBy, readBy, client.Link.HoldsBack));
+        client.Link.Receive(client.Packet(Application, QuicClient.Stream(0, 1, [2])), client.Now, holdsBack: true);
+        client.Link.Receive(client.Packet(Application, QuicClient.Stream(0, 2, [3], isLast: true)), client.Now, holdsBack: true);
+        Assert.Equal(0, readBy);
+        client.Link.GoOn();
+        Assert.Equal(here, readBy);
+        await served;
+
+        // Else another thread does, and nobody has to say so
+        Task<IQuicStream?> next = client.Link.AcceptAsync().AsTask();
+        client.Link.Receive(client.Packet(Application, QuicClient.Stream(4, 0, [1])), client.Now);
+        Assert.Equal(4, (await next.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken))!.Id);
+        Assert.False(client.Link.HoldsBack);
+    }
+
+    /// <summary>Who is held back is not lost when the connection ends meanwhile, nor told twice.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Who_is_held_back_goes_on_when_the_connection_ends(bool byClient)
+    {
+        QuicClient client = Connect();
+        Task<IQuicStream?> accepted = client.Link.AcceptAsync().AsTask();
+        client.Link.Receive(client.Packet(Application, QuicClient.Stream(0, 0, [1])), client.Now, holdsBack: true);
+        if (byClient)
+            client.Link.Receive(client.Packet(Application, Frame(FrameType.CloseByApplication, 0, 0)), client.Now, holdsBack: true);
+        else
+            await client.Link.CloseAsync(0);
+        Assert.False(accepted.IsCompleted);
+        client.Link.GoOn();
+        Assert.Null(await accepted.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+    }
+
     private sealed class Watch(IQuicConnection connection, CancellationToken stopping) : ConnectionWatch(stopping)
     {
         protected internal override void Abort(string reason) => connection.CloseAsync((long)Http3Error.None);

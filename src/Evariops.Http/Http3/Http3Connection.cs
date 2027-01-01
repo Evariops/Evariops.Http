@@ -105,6 +105,8 @@ internal sealed class Http3Connection
             _ = TellAsync(SettingsOf(_watch.Limits));
             while (await _quic.AcceptAsync().ConfigureAwait(false) is { } stream)
             {
+                if (!_watch.IsHere)
+                    await _watch.ComeBackAsync().ConfigureAwait(false);
                 if (!stream.IsBidirectional)
                     _ = FollowAsync(stream);
                 else if (Take(stream) is { } request)

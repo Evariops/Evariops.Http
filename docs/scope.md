@@ -112,7 +112,7 @@ What it does not do yet: weigh how often a file is asked for. A client that asks
 - What the disk is asked for comes into memory that is counted with all that clients make the server hold: without room for it, the answer is a 503.
 - To look a name up may still wait for the disk, where the system has forgotten the directory, and so may opening the file.
 
-Where the thread pool serves (`HandlersMayBlock`, .NET's sockets, HTTP/3), a thread waits for the first piece of a file, and nobody else does.
+Where the thread pool serves (`HandlersMayBlock`, .NET's sockets), a thread waits for the first piece of a file, and nobody else does.
 
 **A file is to be replaced by renaming another**, as deployments do. One that is written to while it is sent may arrive as a mix of both contents, and one that becomes shorter ends the connection.
 
@@ -279,7 +279,7 @@ library beside the server, which it knows and which does not know it: who has no
 | Losses (RFC 9002), how much is on its way at a time (CUBIC, RFC 9438, with the beginning of RFC 9406) and at what pace, and what else takes time: a client that has gone, a handshake that does not end, keys and names that are forgotten | there and tested, over paths that lose, delay and mix up what they carry, in a time that is made up; and with curl and OpenSSL, with datagrams that are lost for good |
 | Another address of the client, and somebody else who says that he is the client (RFC 9000, 9); what routers say (13.4) | there and tested, with clients that move at any moment over the same paths; and over the loopback, with the QUIC of OpenSSL behind a relay |
 | UDP, by io_uring where the system has it and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says: several ports at an address, that the kernel shares the clients among, and up to 64 KB of datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, both ways, with the QUIC of OpenSSL, curl and Firefox as clients |
-| Handlers run by the ring that received their request, as for HTTP/1.1 and HTTP/2 | to be measured first: the thread pool runs them |
+| Handlers run by the ring that received their request, as for HTTP/1.1 and HTTP/2, unless they may block | there and tested |
 
 - **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, of which `X25519` alone is taken, where a server is told to take it.
   Browsers have `X25519MLKEM768` over QUIC as over TCP.
@@ -297,7 +297,7 @@ library beside the server, which it knows and which does not know it: who has no
 - **On a host that has several addresses, a client is answered from the one that it speaks to**, on io_uring. .NET's sockets do not let that be said, and the system chooses: an endpoint
   is to listen there to each address that clients use, and not to "any".
 - **The thread that receives answers what is short, and leaves the rest to the thread pool**: one client that is sent much does not keep the others of its port waiting, nor on io_uring
-  the connections of its ring.
+  the connections of its ring. On io_uring it serves the requests before that, so that those which came together are answered together, and it keeps the times of its connections: no other thread is woken for either.
 - **A client does not hear that the server has restarted**: what would end its connection at once is made by a key of the process that had it. It finds out once nothing answers.
 - **Datagrams are as large as the path takes** (RFC 8899). Each path takes those of 1,200 bytes, which all begin with. Once a client has been sent ten full ones, a larger one leaves that holds nothing, and when the client has
   it, those that follow are as large: 1,452 bytes over most of the Internet, 8,952 over the networks of data centres, 16,200 to a client, or a proxy, on the same machine. What does not get there is given up after three

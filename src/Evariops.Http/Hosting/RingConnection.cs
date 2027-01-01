@@ -21,7 +21,7 @@ internal sealed class RingConnection(IRingConnection connection, bool handlersMa
     /// <summary>What came from it, by what the kernel knows too.</summary>
     private protected override long Come => connection.BytesReceived ?? -1;
 
-    internal override IRingConnection? ServingRing => handlersMayBlock ? null : connection;
+    internal override bool IsServedByRing => !handlersMayBlock;
 
     internal override IRingConnection? OnRing => connection;
 

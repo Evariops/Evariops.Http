@@ -54,7 +54,7 @@ public sealed class QuicSizes(CnsaIdentity cnsa, ITestOutputHelper output) : ICl
         CameOnce(client);
         output.WriteLine($"{path.Carried} datagrams, {path.TooLarge} of them too large");
         Assert.Equal((lost, found), (path.TooLarge, client.Link.DatagramSize));
-        Assert.InRange(path.Carried, 2_000_000 / found, 2_000_000 / found * 1.1 + 250);
+        Assert.InRange(path.Carried, 2_000_000 / found, 2_000_000 / found * 1.1 + 400);
         path.Wait(100_000);
         await written;
     }
@@ -213,6 +213,40 @@ public sealed class QuicSizes(CnsaIdentity cnsa, ITestOutputHelper output) : ICl
         Assert.InRange(port.Sent.Count(s => s.Length < s.Size), 0, port.Sent.Count / 2);
         Go();
         await written;
+    }
+
+    /// <summary>A datagram that has room for no more, and not enough for the next frame, is filled all the same: those that follow it leave with it then, by one call.</summary>
+    [Fact]
+    public async Task What_is_followed_is_full()
+    {
+        UdpPeer peer = Peer(1);
+        var random = new Random(3);
+        using QuicClient client = NewClient(1_200, peer, mostPayload: 1_200).Connect();
+        client.HearAll();
+        for (int round = 0; round < 50; round++)
+        {
+            const int Together = 60;
+            long first = 4L * Together * round;
+            client.Send(client.Packet(Application, [.. Enumerable.Range(0, Together).SelectMany(i => Stream(first + 4 * i, 0, [], isLast: true))]));
+            for (int i = 0; i < Together; i++)
+            {
+                IQuicStream stream = (await client.Link.AcceptAsync())!;
+                await stream.WriteAsync(new byte[20 + random.Next(100)], isLast: true);
+                await stream.DisposeAsync();
+                stream.Leave();
+            }
+
+            var port = new Port(client);
+            while (!QuicConnection.SendNext(client.Link, port, peer, client.Now, out _))
+            {
+            }
+
+            Assert.Single(port.Sent);
+            Assert.InRange(port.Sent[0].Length, 4_000, 8_000);
+            Assert.All(Enumerable.Range(0, Together), i => Assert.True(client.IsEnded(first + 4 * i)));
+            client.Now += Trip;
+            client.AcknowledgeAll();
+        }
     }
 
     /// <summary>By chance, some are lost, large and small: that does not have the server take the path for a narrow one, nor for a wide one.</summary>

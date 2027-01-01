@@ -88,7 +88,7 @@ public static class StaticFiles
 
         exchange.AddKnown("vary"u8, "accept-encoding"u8);
         bool takesBrotli = exchange.TryGetHeader("accept-encoding"u8, out ReadOnlySpan<byte> accepted) && Grammar.Accepts(accepted, "br"u8);
-        return Respond(exchange, cache, words, path[..(root.Length + length + Brotli.Length)], takesBrotli, mayWait: exchange.Watch.ServingRing is null);
+        return Respond(exchange, cache, words, path[..(root.Length + length + Brotli.Length)], takesBrotli, mayWait: !exchange.Watch.IsServedByRing);
     }
 
     private static ReadOnlySpan<byte> Brotli => ".br"u8;
@@ -139,7 +139,7 @@ public static class StaticFiles
             return true;
         }
 
-        bool isCounted = file.IsOpen && exchange.Watch.ServingRing is not null && !exchange.TakesFiles;
+        bool isCounted = file.IsOpen && exchange.Watch.IsServedByRing && !exchange.TakesFiles;
         if (isCounted && !HeldBytes.TryTake(Piece))
         {
             file.Dispose();
@@ -308,7 +308,7 @@ public static class StaticFiles
 
                 piece ??= ArrayPool<byte>.Shared.Rent(Piece);
                 Memory<byte> room = piece.AsMemory(0, (int)Math.Min(Piece, end - at)); // of what was told, whatever is added to it meanwhile
-                count = OperatingSystem.IsLinux() && exchange.Watch.ServingRing is not null ? await file.Source.ReadAsync(at, room, next: end - at - room.Length).ConfigureAwait(false)
+                count = OperatingSystem.IsLinux() && exchange.Watch.IsServedByRing ? await file.Source.ReadAsync(at, room, next: end - at - room.Length).ConfigureAwait(false)
                     : at == from ? RandomAccess.Read(file.Handle, room.Span, at)
                     : await RandomAccess.ReadAsync(file.Handle, room, at).ConfigureAwait(false);
                 if (count == 0)

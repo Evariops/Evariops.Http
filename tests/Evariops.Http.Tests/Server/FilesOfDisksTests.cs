@@ -51,7 +51,7 @@ public sealed class FilesOfDisksTests : IDisposable
     private static extern int posix_fadvise(int file, long offset, long length, int advice);
 
     /// <summary>The next one to read it waits for the disk, on Linux. Elsewhere nobody asks whether it has to.</summary>
-    private static void Forget(string path)
+    internal static void Forget(string path)
     {
         if (!OperatingSystem.IsLinux())
             return;

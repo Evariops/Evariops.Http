@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using Evariops.IO.Rings;
 using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
@@ -18,6 +19,15 @@ internal abstract class UdpPort
 
     /// <summary>A moment by which what it gives now had come, and what it gave since it last answered (<see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>).</summary>
     public virtual long CameBefore => long.MaxValue;
+
+    /// <summary>Whether the thread that receives is always the same, which has times to keep (<see cref="TrySetAlarm"/>) and things to serve.</summary>
+    public virtual bool IsRing => false;
+
+    /// <summary>Has the thread that receives, which is to call this, do that after some time. Null: it does not, and the caller has a timer of its own for it.</summary>
+    public virtual RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state) => null;
+
+    /// <summary>Has the thread that receives do that as soon as it can, though it may be code of the application, or another.</summary>
+    public virtual void Serve(Action<object?> action, object? state) => ThreadPool.UnsafeQueueUserWorkItem(action, state, preferLocal: false);
 
     /// <summary>Whether it tells what routers say of what comes, and says to them what it is told to.</summary>
     public virtual bool CanMark => false;

@@ -3,7 +3,9 @@ using System.Security.Cryptography;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
+using Evariops.Http.Protocol;
 using Evariops.Http.Tls;
+using Evariops.IO.Rings;
 using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
@@ -14,9 +16,9 @@ namespace Evariops.Http.Quic;
 /// </summary>
 /// <remarks>
 /// One thread at a time answers. That may be the one that receives, when nothing has to be computed for long; the thread pool does the rest, and all of the handshake, whose
-/// keys and signature would make the other clients of the port wait.
+/// keys and signature would make the other clients of the port wait. When it is a ring's, it serves the requests too, unless handlers may block: those that came together are answered together.
 /// </remarks>
-internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPeer client, ulong name) : ServerConnection(endpoint.Stopping), IThreadPoolWorkItem
+internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPeer client, ulong name, bool isServedByRing) : ServerConnection(endpoint.Stopping), IThreadPoolWorkItem
 {
     private const int MostWaiting = 64; // datagrams, during the handshake: a client has no more to say
     private const int MostSendsHere = 2;
@@ -24,6 +26,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     private QuicLink _link = null!;
     private volatile UdpPeer _client = client; // where it was lately: the link knows better
     private Timer _timer = null!;
+    private RingAlarm? _alarm; // of the ring, which wakes no other thread for it
 
     // Until the handshake is over
     private readonly Queue<(byte[] Datagram, Mark Mark)> _waiting = new();
@@ -47,11 +50,24 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
 
     internal override long CameBefore => Volatile.Read(ref _cameBefore);
 
+    internal override bool IsServedByRing => isServedByRing;
+
+    internal override bool IsHere => !isServedByRing || _servedBy == Environment.CurrentManagedThreadId;
+
+    private readonly Signal _isBack = new(goesOnElsewhere: true);
+
+    internal override ValueTask ComeBackAsync()
+    {
+        ValueTask isBack = _link.HoldBack(_isBack);
+        port.Serve(static c => ((QuicConnection)c!).ServeAndAnswer(), this);
+        return isBack;
+    }
+
     /// <summary>Before anything else.</summary>
     public void Begin(QuicLink link)
     {
         _link = link;
-        _timer = new Timer(static c => ((QuicConnection)c!).Ring(), this, Timeout.Infinite, Timeout.Infinite);
+        _timer = new Timer(static c => ((QuicConnection)c!).RingElsewhere(), this, Timeout.Infinite, Timeout.Infinite);
     }
 
     /// <summary>What routers have said of what comes.</summary>
@@ -89,7 +105,16 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             }
         }
 
-        _link.Receive(datagram, now, isHere ? client : new UdpPeer(from), mark);
+        try
+        {
+            _link.Receive(datagram, now, isHere ? client : new UdpPeer(from), mark, holdsBack: isServedByRing);
+        }
+        catch
+        {
+            _link.GoOn(here: false); // nobody is to answer
+            throw;
+        }
+
         if (!isHere)
             _client = (UdpPeer)_link.Path!;
         return true;
@@ -136,13 +161,34 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     /// <summary>There is something to send, or may be: the thread pool sees to it. What is written meanwhile goes with it.</summary>
     public void Schedule()
     {
+        if (_servedBy != 0 && _servedBy == Environment.CurrentManagedThreadId)
+            return; // which answers once it is done
         if (TryBegin())
             ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
     }
 
-    /// <summary>The same, for the thread that has received: here and now, unless it is long.</summary>
+    private volatile int _servedBy; // the thread that serves what came, while it does
+
+    /// <summary>The same, for the thread that has received: here and now, unless it is long. A ring has what came served before that, for all of it to have one answer.</summary>
     public void Answer()
     {
+        if (isServedByRing && _link.HoldsBack)
+        {
+            port.Serve(static c => ((QuicConnection)c!).ServeAndAnswer(), this);
+            return;
+        }
+
+        if (!TryBegin())
+            return;
+        _sendsHere = 0;
+        AnswerNow(isReceiving: true);
+    }
+
+    private void ServeAndAnswer()
+    {
+        _servedBy = Environment.CurrentManagedThreadId;
+        _link.GoOn();
+        _servedBy = 0;
         if (!TryBegin())
             return;
         _sendsHere = 0;
@@ -157,8 +203,22 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
 
     void IThreadPoolWorkItem.Execute() => AnswerNow(isReceiving: false);
 
+    /// <summary>It is time, says the alarm of a ring.</summary>
     private void Ring()
     {
+        _hasRung = true;
+        Answer();
+    }
+
+    /// <summary>Or the timer of a thread that has no alarm. Where there is a ring, that one answers, and sets its own for the next time.</summary>
+    private void RingElsewhere()
+    {
+        if (port.IsRing)
+        {
+            port.Serve(static c => ((QuicConnection)c!).Ring(), this);
+            return;
+        }
+
         _hasRung = true;
         Schedule();
     }
@@ -265,7 +325,11 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         if (at >= _ringsAt)
             return;
         _ringsAt = at;
-        _timer.Change(Math.Clamp((at - QuicEndpoint.Now + 999) / 1000, 1, int.MaxValue), Timeout.Infinite);
+        long after = Math.Clamp(at - QuicEndpoint.Now, 1000, int.MaxValue * 1000L);
+        RingAlarm? alarm = port.TrySetAlarm(TimeSpan.FromMicroseconds(after), static c => ((QuicConnection)c!).Ring(), this);
+        Interlocked.Exchange(ref _alarm, alarm)?.Cancel();
+        if (alarm is null)
+            _timer.Change((after + 999) / 1000, Timeout.Infinite);
     }
 
     /// <summary>Nothing more is to be known of it.</summary>
@@ -276,6 +340,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         EndHandshake();
         endpoint.Forget(name, this);
         _timer.Dispose();
+        Interlocked.Exchange(ref _alarm, null)?.Cancel(); // else it would keep this until then
         _link.Dispose();
         _over.TrySetResult();
     }

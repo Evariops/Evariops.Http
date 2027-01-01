@@ -16,7 +16,21 @@ internal sealed class QuicInMemory : IQuicConnection
     private sealed class Watch(QuicInMemory connection, CancellationToken stopping) : ConnectionWatch(stopping)
     {
         protected internal override void Abort(string reason) => connection.CloseAsync(-1);
+
+        internal override bool IsHere => !connection.IsElsewhere;
+
+        internal override async ValueTask ComeBackAsync()
+        {
+            await Task.Yield();
+            connection.ComesBack++;
+            connection.IsElsewhere = false;
+        }
     }
+
+    /// <summary>Whether what serves the connection goes on by another thread than the one that is to, and how many times it came back.</summary>
+    public bool IsElsewhere { get; set; }
+
+    public int ComesBack { get; private set; }
 
     private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(10);
 

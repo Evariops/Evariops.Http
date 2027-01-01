@@ -187,6 +187,114 @@ public abstract class Http3Tests : IAsyncDisposable
         Assert.Equal(1, _server.ConnectionCount);
     }
 
+    private sealed class Served
+    {
+        public readonly System.Collections.Concurrent.ConcurrentQueue<bool> OnPool = new();
+
+        public int Count => OnPool.Count;
+
+        public int OnRings => OnPool.Count(static isPool => !isPool);
+    }
+
+    /// <summary>A route that tells which thread serves it, and one whose handler goes on by another.</summary>
+    private Served MapThreads()
+    {
+        var served = new Served();
+        _router.Map(Verb.Get, "/thread", exchange =>
+        {
+            served.OnPool.Enqueue(Thread.CurrentThread.IsThreadPoolThread);
+            exchange.Response.Send("text/plain"u8, "here"u8);
+            return default;
+        });
+        _router.Map(Verb.Get, "/later", static async exchange =>
+        {
+            await Task.Delay(1);
+            exchange.Response.Send("text/plain"u8, "later"u8);
+        });
+        _router.Map(Verb.Get, "/holds", static exchange =>
+        {
+            Thread.Sleep(200);
+            exchange.Response.Send("text/plain"u8, "at last"u8);
+            return default;
+        });
+        return served;
+    }
+
+    /// <summary>
+    /// A request is served by the ring that received it, unless its handler may block. A handler that goes on by another thread, and a connection whose first requests came before it was waited for, do not change that for those
+    /// that follow.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_ring_serves_the_requests_it_receives_unless_they_may_block(bool mayBlock)
+    {
+        Served served = MapThreads();
+        _server = WithCertificates(NewBuilder().ListenHttp3("https://127.0.0.1:0")).Configure(o => o.HandlersMayBlock = mayBlock).Build();
+        _server.Start();
+        await Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
+        {
+            OpenSslQuic client = await ConnectAsync();
+            for (int i = 0; i < 40; i++)
+                await Task.WhenAll(AskAsync(client, "/thread"), AskAsync(client, "/later"), AskAsync(client, "/thread"));
+        }));
+        Assert.Equal(480, served.Count);
+        if (_server.IsOnRings && !mayBlock)
+            Assert.InRange(served.OnRings, 300, 480); // the others follow one that held the ring for long, as the first does while its code is compiled
+        else
+            Assert.Equal(0, served.OnRings);
+    }
+
+    /// <summary>One that holds the ring, as it should not, has those that follow served by the thread pool for a while, and the ring has them back then.</summary>
+    [Fact]
+    public async Task What_follows_a_handler_that_held_the_ring_is_served()
+    {
+        Served served = MapThreads();
+        Start();
+        Assert.SkipUnless(_server.IsOnRings, "There is no ring to hold.");
+        OpenSslQuic client = await ConnectAsync();
+        for (int i = 0; i < 20; i++)
+            await AskAsync(client, "/thread");
+        Assert.Equal(200, (await AskAsync(client, "/holds")).Status);
+        int before = served.OnRings;
+        for (int i = 0; i < 20; i++)
+            Assert.Equal("here"u8.ToArray(), (await AskAsync(client, "/thread")).Body);
+        Assert.Equal(before, served.OnRings);
+    }
+
+    /// <summary>A file that no memory has is waited for by the ring, and not by its thread; a large one is read piece after piece.</summary>
+    [Theory]
+    [InlineData(30_000)]
+    [InlineData(3_012_345)]
+    public async Task A_file_comes_from_the_disk(int length)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"files-{Guid.NewGuid():n}")).FullName; // not in a folder that is memory
+        try
+        {
+            byte[] content = [.. Enumerable.Range(0, length).Select(static i => (byte)(i * 7 >> 2))];
+            using (var file = new FileStream(Path.Combine(folder, "a"), FileMode.Create))
+            {
+                file.Write(content);
+                file.Flush(flushToDisk: true);
+            }
+
+            FilesOfDisksTests.Forget(Path.Combine(folder, "a"));
+            _router.Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(folder));
+            Start();
+            OpenSslQuic client = await ConnectAsync();
+            for (int i = 0; i < 3; i++)
+            {
+                (int status, byte[] body) = await AskAsync(client, "/files/a");
+                Assert.Equal(200, status);
+                Assert.True(content.AsSpan().SequenceEqual(body));
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     /// <summary>A file changes while many ask for it: whoever asks once it has has it as it is since, or later, though one look at the disk does for several.</summary>
     [Fact]
     public async Task Nobody_is_given_a_file_as_it_was_before_they_asked()

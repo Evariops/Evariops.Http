@@ -63,7 +63,7 @@ public sealed class QuicEndpointOnRingsTests() : QuicEndpointTests(HttpTransport
         Assert.Equal(RingDatagramMark.Capable, first);
         relay.Said.Clear();
         Assert.Equal(body, await AskAsync(client, body));
-        Assert.InRange(Served.Marked.Capable + Served.Marked.Capable1 + Served.Marked.Congested, last.Capable + last.Capable1 + last.Congested, last.Capable + last.Capable1 + last.Congested + 20); // what was on its way
+        Assert.InRange(Served.Marked.Capable + Served.Marked.Capable1 + Served.Marked.Congested, last.Capable + last.Capable1 + last.Congested, last.Capable + last.Capable1 + last.Congested + 100); // what was on its way: of several hundreds, it has all but the last before it has the response
         Assert.All(relay.Said, static mark => Assert.Equal(RingDatagramMark.None, mark));
 
         // It is tried again where the client goes, on ten packets and no more, though many more leave at once
