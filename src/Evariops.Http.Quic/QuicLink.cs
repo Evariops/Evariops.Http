@@ -27,6 +27,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     private const int MostKept = 512 * 1024;           // of the arrays that what is written lies in: past that, who writes waits until the client has it
     private const int MostRanges = 32;                 // of numbers that came, with holes between them
     private const int AckDelay = 25_000;               // microseconds, which is what a client expects unless it is told otherwise
+    private const int MostSpare = 32;                  // streams
     private const int MostSilent = 32;                 // packets that only acknowledge, before the client is made to say that it has them
     private const long MostHandshake = 10_000_000;     // microseconds
     private const int Several = 3;                     // times the patience for the client, for what is to outlast a packet that is late (RFC 9000, 10.2)
@@ -105,6 +106,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     // All of the streams
     private readonly Dictionary<long, QuicStream> _streams = [];
     private readonly Queue<QuicStream> _toSend = new(), _begun = new();
+    private readonly Stack<QuicStream> _spareStreams = new(); // that are over, and serve again
     private readonly Signal _begins = new(goesOnElsewhere: true), _mayOpen = new(goesOnElsewhere: true);
     private long _requests, _others, _ours;       // that were begun
     private long _requestsOver, _othersOver;      // of the client's
@@ -672,11 +674,13 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             if (index >= (isOneWay ? _othersAllowed : _requestsAllowed))
                 throw new QuicException(QuicError.StreamLimit, "The client begins more streams than it may.");
             for (; begun <= index; begun++)
-                Begin(new QuicStream(this, (begun << 2) | (isOneWay ? 2L : 0), isOneWay ? _limits.OneWayStreamWindow : _limits.StreamWindow, isOneWay ? -1 : _theirs!.MaxStreamData));
+                Begin(NewStream().Begin((begun << 2) | (isOneWay ? 2L : 0), isOneWay ? _limits.OneWayStreamWindow : _limits.StreamWindow, isOneWay ? -1 : _theirs!.MaxStreamData));
         }
 
         return _streams.GetValueOrDefault(id);
     }
+
+    private QuicStream NewStream() => _spareStreams.TryPop(out QuicStream? spare) ? spare : new QuicStream(this);
 
     private void Begin(QuicStream stream)
     {
@@ -763,9 +767,14 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <summary>Forgets the stream if it is over: the client may begin another then. It is told of several at a time.</summary>
     public void Settle(QuicStream stream)
     {
-        if (!stream.IsOver || !_streams.Remove(stream.Id) || (stream.Id & 1) != 0)
+        if (!stream.IsOver || !_streams.Remove(stream.Id))
             return;
-        if (stream.IsBidirectional)
+        bool isOurs = (stream.Id & 1) != 0, isBidirectional = stream.IsBidirectional;
+        if (stream.Forget())
+            Keep(stream);
+        if (isOurs)
+            return;
+        if (isBidirectional)
         {
             if (++_requestsOver + _limits.Streams - _requestsAllowed < Math.Max(1, _limits.Streams / 4))
                 return; // or sooner, with something else
@@ -776,6 +785,13 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             _othersAllowed = ++_othersOver + _limits.OneWayStreams;
             _tellsOthers = true;
         }
+    }
+
+    /// <summary>Nobody knows anything of the stream any more: it may be another.</summary>
+    public void Keep(QuicStream stream)
+    {
+        if (_spareStreams.Count < MostSpare)
+            _spareStreams.Push(stream);
     }
 
     private void AllowRequests() => (_requestsAllowed, _tellsRequests) = (_requestsOver + _limits.Streams, true);
@@ -810,7 +826,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
                     throw new IOException("The connection is over.");
                 if (_isAgreed && _ours < _oursAllowed)
                 {
-                    var stream = new QuicStream(this, (_ours++ << 2) | 3, window: 0, _theirs!.MaxOneWayStreamData);
+                    QuicStream stream = NewStream().Begin((_ours++ << 2) | 3, window: 0, _theirs!.MaxOneWayStreamData);
                     _streams.Add(stream.Id, stream);
                     return stream;
                 }

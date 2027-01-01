@@ -1,5 +1,6 @@
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
+using Evariops.Http.Protocol;
 using static Evariops.Http.Hosting.ConnectionWatch;
 
 namespace Evariops.Http.Http3;
@@ -50,6 +51,9 @@ internal sealed class Http3Connection
     private IQuicStream? _control;
 
     private const int OfStream = 8 * 1024; // that one costs by itself, with what QUIC has of it
+
+    private readonly KnownHeads _heads = new();
+    private readonly Lock _reading = new(); // of those: streams are served by many threads
 
     public ConnectionWatch Watch => _watch;
 
@@ -233,6 +237,36 @@ internal sealed class Http3Connection
             _streams.Add(quic.Id, stream);
             _next = Math.Max(_next, quic.Id + 4);
             return stream;
+        }
+    }
+
+    /// <summary>Has a request be that of a head which came before (<see cref="KnownHeads.TryTell"/>). Nobody waits for that: it is soon read.</summary>
+    public bool TryTell(ReadOnlySpan<byte> block, bool ends, Http3Stream request)
+    {
+        if (!_reading.TryEnter())
+            return false;
+        try
+        {
+            return _heads.TryTell(block, ends, version: 0, request);
+        }
+        finally
+        {
+            _reading.Exit();
+        }
+    }
+
+    /// <summary>A head was read, that is one of a request.</summary>
+    public void Read(ReadOnlySpan<byte> block, bool ends, Http3Stream request)
+    {
+        if (!_reading.TryEnter())
+            return;
+        try
+        {
+            _heads.Read(block, ends, version: 0, request);
+        }
+        finally
+        {
+            _reading.Exit();
         }
     }
 

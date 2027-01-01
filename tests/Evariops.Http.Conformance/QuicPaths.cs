@@ -35,6 +35,7 @@ public sealed class QuicPaths(CnsaIdentity cnsa, ITestOutputHelper output) : ICl
         }
 
         await stream.DisposeAsync();
+        stream.Leave(); // another takes its place
     }
 
     /// <summary>One datagram in ten is lost, both ways, and any overtakes any.</summary>

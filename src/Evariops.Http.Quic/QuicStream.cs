@@ -11,46 +11,77 @@ namespace Evariops.Http.Quic;
 /// client has it. Whoever serves the stream calls <see cref="IQuicStream"/>; the rest is the connection's, which holds its lock meanwhile.
 /// </summary>
 /// <param name="link">The connection.</param>
-/// <param name="id">Which of its streams this is.</param>
-/// <param name="window">The bytes that the client may send before they are read, or 0: it sends none.</param>
-/// <param name="allowed">Those that it takes for now, or -1: the server sends none.</param>
-internal sealed class QuicStream(QuicLink link, long id, int window, long allowed) : IQuicStream
+internal sealed class QuicStream(QuicLink link) : IQuicStream
 {
-    // What comes
+    /// <summary>What is of one stream: made anew by <see cref="Begin"/>, for the object serves one after the other.</summary>
+    private struct Turn
+    {
+        public long Id;
+
+        // What comes
+        public int Window;
+        public long Came;               // up to where, holes included
+        public long Allowed;            // what the client was told that it may send
+        public long FinalSize;          // once it is known
+        public bool IsReadOver;         // nothing of it is wanted any more, or comes
+        public IOException? ReadError;
+        public volatile bool IsEnded;
+        public long StopError;          // to be told
+        public bool TellsRoom;
+        public byte[]? Given;           // what the reader has lies in this array of the pool, and counts as if it were not read
+        public int GivenLength;
+
+        // What leaves
+        public bool Sends;
+        public long MaySend;
+        public bool Ends, HasSentEnd, HasEndArrived;
+        public bool IsReset, TellsReset, HasResetArrived;
+        public long ResetError;
+        public IOException? WriteError;
+        public long GoesOnAt;           // once the client has all up to there, whoever waits writes on
+
+        public bool IsDisposed;
+        public bool IsLeft, IsForgotten; // by whoever served it, and by the connection: once it is both, it may be another
+        public Departure Departure;
+    }
+
+    private Turn _turn;
+    private uint _number; // of the turn: a packet may tell of one that is over, when what it held was told by another too
+
     private readonly Incoming _in = new();
-    private readonly Signal _readable = new(goesOnElsewhere: true);
-    private long _came;               // up to where, holes included
-    private long _allowed = window;   // what the client was told that it may send
-    private long _finalSize = -1;     // once it is known
-    private bool _isReadOver;         // nothing of it is wanted any more, or comes
-    private IOException? _readError;
-    private volatile bool _isEnded;
-    private long _stopError = -1;     // to be told
-    private bool _tellsRoom;
-
-    // What leaves
     private readonly Outgoing _out = new();
-    private readonly Signal _written = new(goesOnElsewhere: true);
-    private readonly bool _sends = allowed >= 0;
-    private long _maySend = allowed;
-    private bool _ends, _hasSentEnd, _hasEndArrived;
-    private bool _isReset, _tellsReset, _hasResetArrived;
-    private long _resetError;
-    private IOException? _writeError;
+    private readonly Signal _readable = new(goesOnElsewhere: true), _written = new(goesOnElsewhere: true);
 
-    private bool _isDisposed;
-    private Departure _departure;
+    /// <param name="id">Which of its streams this is from now on.</param>
+    /// <param name="window">The bytes that the client may send before they are read, or 0: it sends none.</param>
+    /// <param name="allowed">Those that it takes for now, or -1: the server sends none.</param>
+    public QuicStream Begin(long id, int window, long allowed)
+    {
+        _turn = default;
+        _number++;
+        _turn.Id = id;
+        _turn.Allowed = _turn.Window = window;
+        _turn.FinalSize = _turn.StopError = -1;
+        _turn.MaySend = allowed;
+        _turn.Sends = allowed >= 0;
+        _in.Begin();
+        _out.Begin();
+        return this;
+    }
 
-    public CancellationToken ClientLeft => _departure.Token;
+    public CancellationToken ClientLeft => _turn.Departure.Token;
 
-    public long Id => id;
+    public long Id => _turn.Id;
 
-    public bool IsBidirectional => (id & 2) == 0;
+    public bool IsBidirectional => (_turn.Id & 2) == 0;
 
-    public bool IsEnded => _isEnded;
+    public bool IsEnded => _turn.IsEnded;
 
-    /// <summary>Whether the connection has it among those that have something to send.</summary>
+    /// <summary>Whether the connection has it among those that have something to send: it may be there still when it is another.</summary>
     public bool IsQueued { get; set; }
+
+    /// <summary>What a packet tells of it.</summary>
+    private Sent Of(Told what, long start = 0, long end = 0, bool isLast = false) => new(what, this, start, end, isLast, _number);
 
     private static IOException GivenUp(string by) => new($"The {by} gave the stream up.");
 
@@ -67,45 +98,41 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
             lock (link.Hold)
             {
                 tells = TakeBack();
-                if (_readError is not null)
-                    throw new IOException(_readError.Message, _readError);
-                piece = _in.Take(out _given);
-                _givenLength = piece.Length;
-                _isEnded = _in.Read == _finalSize;
-                more = _givenLength > 0 || _isEnded ? default : _readable.Wait();
-                if (_isEnded)
+                if (_turn.ReadError is not null)
+                    throw new IOException(_turn.ReadError.Message, _turn.ReadError);
+                piece = _in.Take(out _turn.Given);
+                _turn.GivenLength = piece.Length;
+                _turn.IsEnded = _in.Read == _turn.FinalSize;
+                more = _turn.GivenLength > 0 || _turn.IsEnded ? default : _readable.Wait();
+                if (_turn.IsEnded)
                     link.Settle(this);
             }
 
             if (tells)
                 link.Wake();
-            if (piece.Length > 0 || _isEnded)
+            if (piece.Length > 0 || _turn.IsEnded)
                 return piece;
             await more.ConfigureAwait(false);
         }
     }
 
-    // What the reader has: it lies in this array of the pool, and counts as if it were not read
-    private byte[]? _given;
-    private int _givenLength;
-
     /// <summary>The reader is done with what it had, and the client may send as much again. Gives whether it is to be told.</summary>
     private bool TakeBack()
     {
-        Unsent.GiveBack(_given);
-        int count = _givenLength;
-        (_given, _givenLength) = (null, 0);
-        return count > 0 && !_isReadOver && link.Consume(count) | GiveRoom();
+        Unsent.GiveBack(_turn.Given);
+        int count = _turn.GivenLength;
+        (_turn.Given, _turn.GivenLength) = (null, 0);
+        return count > 0 && !_turn.IsReadOver && link.Consume(count) | GiveRoom();
     }
 
     /// <summary>Lets the client go on once it has used half of what it may: a word for each byte would be more words than bytes.</summary>
     private bool GiveRoom()
     {
-        long used = _in.Read - _givenLength;
-        if (_finalSize >= 0 || used + window - _allowed < window / 2)
+        long used = _in.Read - _turn.GivenLength;
+        if (_turn.FinalSize >= 0 || used + _turn.Window - _turn.Allowed < _turn.Window / 2)
             return false;
-        _allowed = used + window;
-        _tellsRoom = true;
+        _turn.Allowed = used + _turn.Window;
+        _turn.TellsRoom = true;
         link.Queue(this);
         return true;
     }
@@ -119,11 +146,11 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         ValueTask room = default;
         lock (link.Hold)
         {
-            if (_writeError is not null || _ends)
+            if (_turn.WriteError is not null || _turn.Ends)
             {
                 if (array is not null)
                     ArrayPool<byte>.Shared.Return(array);
-                throw _writeError is null ? new InvalidOperationException("The stream has ended.") : new IOException(_writeError.Message, _writeError);
+                throw _turn.WriteError is null ? new InvalidOperationException("The stream has ended.") : new IOException(_turn.WriteError.Message, _turn.WriteError);
             }
 
             if (bytes.Length <= WorthKeeping && link.TryKeep(Outgoing.CostOf(bytes.Length)))
@@ -138,13 +165,13 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
                 _out.Add(bytes, array, isCounted ? array!.Length : 0);
                 if (array is null ? _out.Written - _out.Acknowledged > MostAhead : !isCounted) // there is no more memory for it: its writer, which counts it too, waits until the client has all
                 {
-                    _goesOnAt = array is null ? _out.Written - MostAhead / 2 : _out.Written;
+                    _turn.GoesOnAt = array is null ? _out.Written - MostAhead / 2 : _out.Written;
                     room = _written.Wait();
                     isFollowed = false;
                 }
             }
 
-            _ends = isLast;
+            _turn.Ends = isLast;
             link.Queue(this);
         }
 
@@ -153,16 +180,14 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         return room;
     }
 
-    private long _goesOnAt; // once the client has all up to there, whoever waits writes on
-
     public void AbortRead(long error)
     {
         lock (link.Hold)
         {
-            if (_isReadOver || _isEnded)
+            if (_turn.IsReadOver || _turn.IsEnded)
                 return;
-            if (_finalSize < 0)
-                _stopError = error; // else, all of it is known, if not there
+            if (_turn.FinalSize < 0)
+                _turn.StopError = error; // else, all of it is known, if not there
             EndRead(GivenUp("server"));
             link.Queue(this);
             link.Settle(this);
@@ -183,14 +208,14 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     {
         lock (link.Hold)
         {
-            _isDisposed = true;
+            _turn.IsDisposed = true;
             TakeBack();
-            if (!_ends)
+            if (!_turn.Ends)
                 Reset((long)Http3Error.RequestCancelled, GivenUp("server"));
-            if (window > 0 && !_isEnded && !_isReadOver)
+            if (_turn.Window > 0 && !_turn.IsEnded && !_turn.IsReadOver)
             {
-                if (_finalSize < 0)
-                    _stopError = (long)Http3Error.RequestCancelled;
+                if (_turn.FinalSize < 0)
+                    _turn.StopError = (long)Http3Error.RequestCancelled;
                 EndRead(GivenUp("server"));
                 link.Queue(this);
             }
@@ -202,16 +227,33 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         return default;
     }
 
+    public void Leave()
+    {
+        lock (link.Hold)
+        {
+            _turn.IsLeft = true;
+            if (_turn.IsForgotten)
+                link.Keep(this);
+        }
+    }
+
+    /// <summary>The connection knows nothing of it any more. Gives whether nobody else does either.</summary>
+    public bool Forget()
+    {
+        _turn.IsForgotten = true;
+        return _turn.IsLeft;
+    }
+
     // ---- What the client does ------------------------------------------------------------------------------------
 
     /// <summary>Whether both ends have said all that they had to, the client has all that it was sent, and nobody serves it: it may be forgotten.</summary>
-    public bool IsOver => _isDisposed && (window == 0 || (_finalSize >= 0 && (_isReadOver || _isEnded))) && (!_sends || _hasResetArrived || (_hasEndArrived && _out.Acknowledged == _out.Written));
+    public bool IsOver => _turn.IsDisposed && (_turn.Window == 0 || (_turn.FinalSize >= 0 && (_turn.IsReadOver || _turn.IsEnded))) && (!_turn.Sends || _turn.HasResetArrived || (_turn.HasEndArrived && _out.Acknowledged == _out.Written));
 
     public void Take(long offset, ReadOnlySpan<byte> bytes, bool isLast)
     {
         long end = offset + bytes.Length;
         See(end, isLast);
-        if (_isReadOver)
+        if (_turn.IsReadOver)
         {
             link.Settle(this);
             return;
@@ -219,8 +261,8 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
 
         if (!link.MayKeep)
         {
-            if (_finalSize < 0)
-                _stopError = (long)Http3Error.ExcessiveLoad;
+            if (_turn.FinalSize < 0)
+                _turn.StopError = (long)Http3Error.ExcessiveLoad;
             EndRead(new IOException("There is no memory left for what the client sends."));
             link.Queue(this);
             link.Settle(this);
@@ -228,7 +270,7 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         }
 
         _in.Write(offset, bytes);
-        if (_in.Ready > _in.Read || _in.Ready == _finalSize)
+        if (_in.Ready > _in.Read || _in.Ready == _turn.FinalSize)
             _readable.Set();
     }
 
@@ -237,30 +279,30 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     {
         if (end >= 1L << 62)
             throw new QuicException(QuicError.FrameEncoding, "A stream is longer than any may be.");
-        if ((_finalSize >= 0 && end > _finalSize) || (isLast && end < _came)) // which is its final size, once that is known
+        if ((_turn.FinalSize >= 0 && end > _turn.FinalSize) || (isLast && end < _turn.Came)) // which is its final size, once that is known
             throw new QuicException(QuicError.FinalSize, "A stream has two ends.");
-        if (end > _allowed)
+        if (end > _turn.Allowed)
             throw new QuicException(QuicError.FlowControl, "The client sends more on a stream than it may.");
-        if (end > _came)
+        if (end > _turn.Came)
         {
-            link.Count(end - _came);
-            if (_isReadOver)
-                link.Consume(end - _came); // nobody will
-            _came = end;
+            link.Count(end - _turn.Came);
+            if (_turn.IsReadOver)
+                link.Consume(end - _turn.Came); // nobody will
+            _turn.Came = end;
         }
 
         if (isLast)
-            _finalSize = end;
+            _turn.FinalSize = end;
     }
 
     /// <summary>The client sends no more, and what it sent may not come.</summary>
     public void TakeReset(long finalSize)
     {
         See(finalSize, isLast: true);
-        if (!_isReadOver && _in.Ready < finalSize)
+        if (!_turn.IsReadOver && _in.Ready < finalSize)
         {
             EndRead(GivenUp("client"));
-            _departure.Tell(); // its request will never be whole
+            _turn.Departure.Tell(); // its request will never be whole
         }
 
         link.Settle(this);
@@ -269,10 +311,10 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     /// <summary>Nothing more is read. What came counts as if it had been: the client has its room back for other streams.</summary>
     private void EndRead(IOException error)
     {
-        link.Consume(_came - _in.Read + _givenLength);
-        _isReadOver = true;
-        _tellsRoom = false;
-        _readError = error;
+        link.Consume(_turn.Came - _in.Read + _turn.GivenLength);
+        _turn.IsReadOver = true;
+        _turn.TellsRoom = false;
+        _turn.ReadError = error;
         _in.Release();
         _readable.Set();
     }
@@ -282,10 +324,10 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
 
     private void Reset(long error, IOException reason)
     {
-        if (_isReset || !_sends || (_hasEndArrived && _out.Acknowledged == _out.Written))
+        if (_turn.IsReset || !_turn.Sends || (_turn.HasEndArrived && _out.Acknowledged == _out.Written))
             return;
-        (_isReset, _tellsReset, _resetError, _writeError) = (true, true, error, reason);
-        _departure.Tell();
+        (_turn.IsReset, _turn.TellsReset, _turn.ResetError, _turn.WriteError) = (true, true, error, reason);
+        _turn.Departure.Tell();
         ReleaseOut();
         link.Queue(this);
     }
@@ -295,24 +337,24 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
         int cost = _out.Cost;
         _out.Release();
         link.KeepsNoMore(cost);
-        _written.Fail(this, static s => s._writeError);
+        _written.Fail(this, static s => s._turn.WriteError);
     }
 
     public void Allow(long most)
     {
-        if (most <= _maySend)
+        if (most <= _turn.MaySend)
             return;
-        _maySend = most;
+        _turn.MaySend = most;
         link.Queue(this);
     }
 
     /// <summary>The connection is over, for a reason.</summary>
     public void Cut(IOException reason)
     {
-        _readError ??= reason;
-        _writeError ??= reason;
-        _isReadOver = _isReset = true;
-        _departure.Tell();
+        _turn.ReadError ??= reason;
+        _turn.WriteError ??= reason;
+        _turn.IsReadOver = _turn.IsReset = true;
+        _turn.Departure.Tell();
         _in.Release();
         ReleaseOut();
         _readable.Set();
@@ -321,39 +363,39 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     // ---- What it sends ---------------------------------------------------------------------------------------------
 
     /// <summary>Whether something would leave now.</summary>
-    public bool HasToSend => _stopError >= 0 || _tellsRoom || _tellsReset || HasData;
+    public bool HasToSend => _turn.StopError >= 0 || _turn.TellsRoom || _turn.TellsReset || HasData;
 
-    private bool HasData => !_isReset && _sends && (_out.HasToSend(Math.Min(_maySend, _out.Sent + link.MaySend)) || (_ends && !_hasSentEnd && _out.Sent == _out.Written));
+    private bool HasData => !_turn.IsReset && _turn.Sends && (_out.HasToSend(Math.Min(_turn.MaySend, _out.Sent + link.MaySend)) || (_turn.Ends && !_turn.HasSentEnd && _out.Sent == _out.Written));
 
     /// <summary>Writes what there is room for, and what of that is to be told again if it is lost.</summary>
     public void Write(ref FrameWriter writer, Recovery sent)
     {
-        if (_stopError >= 0 && writer.Left >= FrameWriter.MostOf(2))
+        if (_turn.StopError >= 0 && writer.Left >= FrameWriter.MostOf(2))
         {
             writer.Byte(FrameType.StopSending);
-            writer.Number(id);
-            writer.Number(_stopError);
-            sent.Add(QuicLink.Application, new Sent(Told.StreamStop, this, _stopError));
-            _stopError = -1;
+            writer.Number(_turn.Id);
+            writer.Number(_turn.StopError);
+            sent.Add(QuicLink.Application, Of(Told.StreamStop, _turn.StopError));
+            _turn.StopError = -1;
         }
 
-        if (_tellsRoom && writer.Left >= FrameWriter.MostOf(2))
+        if (_turn.TellsRoom && writer.Left >= FrameWriter.MostOf(2))
         {
             writer.Byte(FrameType.MaxStreamData);
-            writer.Number(id);
-            writer.Number(_allowed);
-            sent.Add(QuicLink.Application, new Sent(Told.StreamRoom, this, _allowed));
-            _tellsRoom = false;
+            writer.Number(_turn.Id);
+            writer.Number(_turn.Allowed);
+            sent.Add(QuicLink.Application, Of(Told.StreamRoom, _turn.Allowed));
+            _turn.TellsRoom = false;
         }
 
-        if (_tellsReset && writer.Left >= FrameWriter.MostOf(3))
+        if (_turn.TellsReset && writer.Left >= FrameWriter.MostOf(3))
         {
             writer.Byte(FrameType.ResetStream);
-            writer.Number(id);
-            writer.Number(_resetError);
+            writer.Number(_turn.Id);
+            writer.Number(_turn.ResetError);
             writer.Number(_out.Sent);
-            sent.Add(QuicLink.Application, new Sent(Told.StreamReset, this));
-            _tellsReset = false;
+            sent.Add(QuicLink.Application, Of(Told.StreamReset));
+            _turn.TellsReset = false;
         }
 
         while (HasData && WriteData(ref writer, sent))
@@ -364,39 +406,41 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     private bool WriteData(ref FrameWriter writer, Recovery sent)
     {
         const int LengthSize = 2, LeastData = 16;
-        int header = 1 + FrameWriter.SizeOf(id) + FrameWriter.SizeOf(_out.Written) + LengthSize;
+        int header = 1 + FrameWriter.SizeOf(_turn.Id) + FrameWriter.SizeOf(_out.Written) + LengthSize;
         if (writer.Left < header + LeastData)
             return false;
         long before = _out.Sent;
-        (long offset, int length) = _out.Next(writer.Left - header, Math.Min(_maySend, before + link.MaySend));
+        (long offset, int length) = _out.Next(writer.Left - header, Math.Min(_turn.MaySend, before + link.MaySend));
         link.Spend(_out.Sent - before);
-        bool isLast = _ends && offset + length == _out.Written;
-        _hasSentEnd |= isLast;
+        bool isLast = _turn.Ends && offset + length == _out.Written;
+        _turn.HasSentEnd |= isLast;
         writer.Byte((byte)(FrameType.Stream | FrameType.StreamHasOffset | FrameType.StreamHasLength | (isLast ? FrameType.StreamEnds : 0)));
-        writer.Number(id);
+        writer.Number(_turn.Id);
         writer.Number(offset);
         writer.Short(length);
         _out.WriteTo(ref writer, offset, length);
-        sent.Add(QuicLink.Application, new Sent(Told.StreamData, this, offset, offset + length, isLast));
+        sent.Add(QuicLink.Application, Of(Told.StreamData, offset, offset + length, isLast));
         return true;
     }
 
     /// <summary>The client has this.</summary>
     public void Acknowledge(in Sent told)
     {
+        if (told.Turn != _number)
+            return;
         switch (told.What)
         {
-            case Told.StreamData when !_isReset:
+            case Told.StreamData when !_turn.IsReset:
                 int cost = _out.Cost;
                 _out.Acknowledge(told.Start, told.End);
                 link.KeepsNoMore(cost - _out.Cost);
-                if (_out.Acknowledged >= _goesOnAt)
+                if (_out.Acknowledged >= _turn.GoesOnAt)
                     _written.Set();
-                _hasEndArrived |= told.IsLast;
-                _hasSentEnd |= told.IsLast; // though it was taken for lost
+                _turn.HasEndArrived |= told.IsLast;
+                _turn.HasSentEnd |= told.IsLast; // though it was taken for lost
                 break;
             case Told.StreamReset:
-                _hasResetArrived = true;
+                _turn.HasResetArrived = true;
                 break;
         }
 
@@ -406,21 +450,23 @@ internal sealed class QuicStream(QuicLink link, long id, int window, long allowe
     /// <summary>This did not come: it is told again, unless something else has made it useless.</summary>
     public void Lose(in Sent told)
     {
+        if (told.Turn != _number)
+            return;
         switch (told.What)
         {
-            case Told.StreamData when !_isReset:
+            case Told.StreamData when !_turn.IsReset:
                 _out.Lose(told.Start, told.End);
-                if (told.IsLast && !_hasEndArrived)
-                    _hasSentEnd = false;
+                if (told.IsLast && !_turn.HasEndArrived)
+                    _turn.HasSentEnd = false;
                 break;
             case Told.StreamReset:
-                _tellsReset = !_hasResetArrived;
+                _turn.TellsReset = !_turn.HasResetArrived;
                 break;
-            case Told.StreamStop when _finalSize < 0:
-                _stopError = told.Start;
+            case Told.StreamStop when _turn.FinalSize < 0:
+                _turn.StopError = told.Start;
                 break;
-            case Told.StreamRoom when told.Start == _allowed && _finalSize < 0 && !_isReadOver:
-                _tellsRoom = true;
+            case Told.StreamRoom when told.Start == _turn.Allowed && _turn.FinalSize < 0 && !_turn.IsReadOver:
+                _turn.TellsRoom = true;
                 break;
         }
 

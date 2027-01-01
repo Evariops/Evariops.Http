@@ -45,6 +45,9 @@ internal interface IQuicStream : IAsyncDisposable
     /// <summary>Over once there is room for more. The bytes stay as they are, though this is over, for as long as the client may miss them.</summary>
     ValueTask WriteAsync(in QuicPiece piece);
 
+    /// <summary>Whoever served it, and has disposed of it, knows nothing of it any more, and calls nothing of it: it may serve another request.</summary>
+    void Leave();
+
     /// <summary>What still comes is not wanted. A read that waits fails.</summary>
     void AbortRead(long error);
 

@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
+using Evariops.Http.Files;
 using Evariops.Http.Tests.Http3;
 using Evariops.Http.Tests.Quic;
 using Evariops.Http.Tests.Tls;
@@ -184,6 +185,51 @@ public abstract class Http3Tests : IAsyncDisposable
             await AssertHelloAsync(client);
         Assert.Equal(404, (await AskAsync(client, "/nowhere")).Status);
         Assert.Equal(1, _server.ConnectionCount);
+    }
+
+    /// <summary>A file changes while many ask for it: whoever asks once it has has it as it is since, or later, though one look at the disk does for several.</summary>
+    [Fact]
+    public async Task Nobody_is_given_a_file_as_it_was_before_they_asked()
+    {
+        string folder = Directory.CreateTempSubdirectory("evariops-http3-").FullName, path = Path.Combine(folder, "a"), next = Path.Combine(folder, "next");
+        try
+        {
+            await File.WriteAllTextAsync(path, "0", Cancelled);
+            _router.Map(Verb.Get, "/files/{*rest}", StaticFiles.Of(folder));
+            Start();
+            int there = 0;
+            long answers = 0;
+            using var over = new CancellationTokenSource();
+            Task[] asking = [.. Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+            {
+                OpenSslQuic client = await ConnectAsync();
+                while (!over.IsCancellationRequested)
+                {
+                    int before = Volatile.Read(ref there);
+                    (int status, byte[] body) = await AskAsync(client, "/files/a");
+                    Assert.Equal(200, status);
+                    int got = int.Parse(System.Text.Encoding.ASCII.GetString(body), System.Globalization.CultureInfo.InvariantCulture);
+                    Assert.True(got >= before, $"{got} once {before} was there");
+                    Interlocked.Increment(ref answers);
+                }
+            }, Cancelled))];
+            for (int i = 1; i <= 9 && !asking.Any(static c => c.IsCompleted); i++)
+            {
+                await Task.Delay(i % 3 == 0 ? 20 : 160, Cancelled);
+                await File.WriteAllTextAsync(next, $"{i}", Cancelled);
+                File.Move(next, path, overwrite: true);
+                Volatile.Write(ref there, i);
+            }
+
+            await Task.Delay(50, Cancelled);
+            over.Cancel();
+            await Task.WhenAll(asking).WaitAsync(TimeSpan.FromSeconds(20), Cancelled);
+            Assert.True(answers > 200, $"{answers}");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     /// <summary>One that has nothing post-quantum, for a server that was told to take it.</summary>

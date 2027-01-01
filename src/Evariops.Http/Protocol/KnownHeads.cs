@@ -1,12 +1,11 @@
 using System.Buffers.Binary;
 using System.Numerics;
-using Evariops.Http.Protocol;
 
-namespace Evariops.Http.Http2;
+namespace Evariops.Http.Protocol;
 
 /// <summary>
-/// The heads that a client sends again and again, as one does that asks for the same few things: as they were read, and found to be those of requests. The same bytes say the same for as long as the table of the connection
-/// has not changed, and what they have said is taken as it is. Each connection has its own: nothing of a client is ever taken for another's.
+/// The heads that a client sends again and again, over HTTP/2 or HTTP/3, as one does that asks for the same few things: as they were read, and found to be those of requests. The same bytes say the same for as long as the table
+/// of the connection has not changed, and what they have said is taken as it is. Each connection has its own: nothing of a client is ever taken for another's.
 /// </summary>
 internal sealed class KnownHeads
 {
@@ -32,7 +31,7 @@ internal sealed class KnownHeads
     /// <summary>Has a request be that of a head which came before. False: this one has to be read.</summary>
     /// <param name="block">The head, as it came.</param>
     /// <param name="ends">Whether the request has no body.</param>
-    /// <param name="version">That of the table (<see cref="HpackDecoder.Version"/>).</param>
+    /// <param name="version">That of the table, where there is one: each change of it makes another.</param>
     /// <param name="request">The request, that has begun.</param>
     public bool TryTell(ReadOnlySpan<byte> block, bool ends, uint version, StreamExchange request)
     {

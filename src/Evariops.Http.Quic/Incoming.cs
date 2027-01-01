@@ -20,6 +20,13 @@ internal sealed class Incoming
 
     public long Ready { get; private set; }
 
+    /// <summary>It is for other bytes from now on, of which none has come.</summary>
+    public void Begin()
+    {
+        Release();
+        Read = Ready = _end = 0;
+    }
+
     /// <summary>What may be read.</summary>
     public ReadOnlySpan<byte> Bytes => _bytes.AsSpan(_start, (int)(Ready - Read));
 

@@ -30,6 +30,14 @@ internal sealed class Outgoing(ArrayPool<byte>? pool = null)
     /// <summary>What a copy of so many bytes takes: arrays of the pool are of a power of 2.</summary>
     public static int CostOf(int bytes) => bytes == 0 ? 0 : (int)BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(bytes, 16, 1 << 30));
 
+    /// <summary>It is for other bytes from now on, of which none was written.</summary>
+    public void Begin()
+    {
+        Release();
+        _acknowledged.Clear();
+        Written = Sent = Acknowledged = 0;
+    }
+
     /// <summary>Whether there is anything to send, up to a limit that the client gives for what it has not seen yet.</summary>
     public bool HasToSend(long limit) => _lost.Count > 0 || Sent < Math.Min(Written, limit);
 

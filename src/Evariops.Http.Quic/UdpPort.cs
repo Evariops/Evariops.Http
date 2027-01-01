@@ -16,6 +16,9 @@ internal abstract class UdpPort
     /// <summary>Those that something came for, until they answer. Of the thread that receives.</summary>
     public List<QuicConnection> Touched { get; } = [];
 
+    /// <summary>A moment by which what it gives now had come, and what it gave since it last answered (<see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>).</summary>
+    public virtual long CameBefore => long.MaxValue;
+
     /// <summary>Whether it tells what routers say of what comes, and says to them what it is told to.</summary>
     public virtual bool CanMark => false;
 

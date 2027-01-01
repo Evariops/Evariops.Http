@@ -43,7 +43,7 @@ internal abstract class ExchangeCore
         public Hosting.RequestLog? Log;
     }
 
-    /// <summary>What the head says by itself: the same bytes say it again (<see cref="Http2.KnownHeads"/>).</summary>
+    /// <summary>What the head says by itself: the same bytes say it again (<see cref="KnownHeads"/>).</summary>
     internal struct Asked
     {
         public int Target, TargetLength, Path, PathLength, QueryLength, Authority, AuthorityLength; // in the head

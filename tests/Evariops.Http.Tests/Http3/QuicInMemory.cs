@@ -159,6 +159,8 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
     /// <summary>The error that the server cut its response with.</summary>
     public Task<long> AnswerCut => _answerCut.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
 
+    public bool IsAnswerCut => _answerCut.Task.IsCompleted;
+
     /// <summary>The server waits for the client to take what it was sent: its time may go on.</summary>
     public Task Full => _full.Task.WaitAsync(s_patience, TestContext.Current.CancellationToken);
 
@@ -229,9 +231,27 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
     // ---- The server --------------------------------------------------------------------------------------------
 
     private byte[] _given = [];
+    private volatile bool _isLeft;
+
+    /// <summary>It would be that of another request by then.</summary>
+    private void IsStillHad()
+    {
+        if (_isLeft)
+            throw new InvalidOperationException("The server has said that it knows nothing of the stream any more.");
+    }
+
+    /// <summary>Whether the server has done with it for good.</summary>
+    public bool IsLeft => _isLeft;
+
+    void IQuicStream.Leave()
+    {
+        IsStillHad();
+        _isLeft = true;
+    }
 
     async ValueTask<ReadOnlyMemory<byte>> IQuicStream.ReadAsync()
     {
+        IsStillHad();
         _given.AsSpan().Fill(0xEE); // whoever read it before has no business there any more
         if (FailsToRead is not null)
             throw FailsToRead;
@@ -252,6 +272,7 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
 
     ValueTask IQuicStream.WriteAsync(in QuicPiece piece)
     {
+        IsStillHad();
         Interlocked.Increment(ref _writes);
         return new(new Writing(this, piece), 0);
     }
@@ -320,6 +341,7 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
 
     void IQuicStream.AbortRead(long error)
     {
+        IsStillHad();
         if (!_readRefused.TrySetResult(error))
             return;
         _sent.Reader.CancelPendingRead();
@@ -328,6 +350,7 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
 
     void IQuicStream.AbortWrite(long error)
     {
+        IsStillHad();
         _left.CancelAsync();
         if (_answerCut.TrySetResult(error))
             Cut(_answered, new IOException($"The server cut its response: {error:x}."));

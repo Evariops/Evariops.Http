@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
@@ -46,6 +47,10 @@ internal sealed class UdpSocket : UdpPort, IDisposable
     private UdpSocket(Socket socket) => _socket = socket;
 
     public IPEndPoint Address => (IPEndPoint)_socket.LocalEndPoint!;
+
+    private long _cameBefore = long.MaxValue;
+
+    public override long CameBefore => _cameBefore;
 
     /// <summary>Whether several datagrams leave by one call. Not where the network card, and the kernel for it, would not cut them.</summary>
     public bool SendsTogether
@@ -158,6 +163,7 @@ internal sealed class UdpSocket : UdpPort, IDisposable
                 if (!receiving.IsCompleted || Touched.Count >= MostTouched)
                     QuicEndpoint.Answer(this);
                 int length = await receiving.ConfigureAwait(false);
+                _cameBefore = Stopwatch.GetTimestamp();
                 endpoint.Take(this, datagram.AsSpan(0, length), new RingDatagramPath(from));
             }
             catch (Exception e) when (e is SocketException or ObjectDisposedException)

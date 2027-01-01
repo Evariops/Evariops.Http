@@ -148,9 +148,8 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                 return true;
             }
 
-            await TakeBlockAsync().ConfigureAwait(false);
-            RemoteEnded = _turn.HasClientEnded && _in.Length == 0;
-            if (IsValid() && HasOneAuthority())
+            await BlockAsync().ConfigureAwait(false);
+            if (TakeHead())
                 return true;
             Reset(Http3Error.Message);
             return false;
@@ -164,6 +163,25 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         {
             _turn.Reads.Waits(For.Nothing);
         }
+    }
+
+    /// <summary>The head is there, whole. Gives whether it is that of a request.</summary>
+    private bool TakeHead()
+    {
+        int length = (int)_turn.Left;
+        RemoteEnded = _turn.HasClientEnded && _in.Length == length;
+        bool isValid = connection.TryTell(_in.Span[..length], RemoteEnded, this);
+        if (!isValid)
+        {
+            QpackDecoder.Decode(_in.Span[..length], this);
+            isValid = IsValid() && HasOneAuthority();
+            if (isValid)
+                connection.Read(_in.Span[..length], RemoteEnded, this);
+        }
+
+        _in.Consume(length);
+        _turn.Left = 0;
+        return isValid;
     }
 
     /// <summary>A request says which host it is for, and says one (RFC 9114, 4.3.1).</summary>
@@ -232,19 +250,15 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         }
     }
 
-    /// <summary>A block of headers, once it is whole.</summary>
+    /// <summary>Over once a block of headers is there, whole.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private async ValueTask TakeBlockAsync()
+    private async ValueTask BlockAsync()
     {
         while (_in.Length < _turn.Left)
         {
             if (!await PullAsync().ConfigureAwait(false))
                 throw Cut();
         }
-
-        QpackDecoder.Decode(_in.Span[..(int)_turn.Left], this);
-        _in.Consume((int)_turn.Left);
-        _turn.Left = 0;
     }
 
     /// <summary>Whoever goes on once the handler is done is told so, and has nothing more to do with the connection.</summary>
@@ -445,7 +459,10 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
                         throw TooMuch();
                     _turn.HasTrailers = true;
                     ExpectTrailers();
-                    await TakeBlockAsync().ConfigureAwait(false);
+                    await BlockAsync().ConfigureAwait(false);
+                    QpackDecoder.Decode(_in.Span[..(int)_turn.Left], this);
+                    _in.Consume((int)_turn.Left);
+                    _turn.Left = 0;
                     CheckTrailers();
                     if (!IsValid())
                         throw Malformed();
@@ -767,6 +784,8 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange
         _out.GiveUp();
         connection.HoldsNoMore(_turn.Kept);
         _turn.Kept = 0;
+        if (!IsLost)
+            _turn.Quic.Leave();
         _turn.Quic = null!;
     }
 

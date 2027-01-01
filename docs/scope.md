@@ -21,7 +21,7 @@ server slower than it was is not taken.
 |:--|:--|
 | HTTP/1.1: strict parsing, chunks, pipelining, `100-continue`; HTTP/1.0 clients | there |
 | HTTP/2, over TLS and in clear, flow control both ways, limits against floods | there. In clear, one port serves it and HTTP/1.1: the first 24 bytes of a client tell (RFC 9113, 3.3). `Upgrade: h2c`, which that RFC gave up, is not taken |
-| HTTP/3, over a QUIC of our own | there, in a library beside the server (`Evariops.Http.Quic`); its table of headers is not used, and its speed was not looked at yet |
+| HTTP/3, over a QUIC of our own | there, in a library beside the server (`Evariops.Http.Quic`); its table of headers is not used |
 | WebSockets over HTTP/1.1, HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220), with `permessage-deflate` (RFC 7692) for who asks for it: `MapWebSocket`, `AcceptWebSocket` | there |
 | Trailers in both directions, and with them gRPC over HTTP/2 and HTTP/3 | there; the messages of gRPC are the application's to cut and to code |
 | TLS 1.3 with ALPN, `KeyUpdate` and sessions that go on, in C#, by key exchanges that are post-quantum, or by those of older clients for who asks for them (see below). No version before it | there; no early data (0-RTT), by choice |

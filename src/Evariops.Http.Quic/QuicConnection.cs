@@ -43,6 +43,10 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     /// <summary>Where its client is now: it may go elsewhere.</summary>
     protected override IPEndPoint? Peer => _client.Path.RemoteAddress;
 
+    private long _cameBefore = long.MaxValue; // all that it was given
+
+    internal override long CameBefore => Volatile.Read(ref _cameBefore);
+
     /// <summary>Before anything else.</summary>
     public void Begin(QuicLink link)
     {
@@ -59,8 +63,9 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     /// Takes a datagram, wherever its client is now. It comes by another port of the endpoint when that is elsewhere than before, but any of them may send there. Gives whether
     /// <see cref="Answer"/> is to be called: if not, somebody else sees to it.
     /// </summary>
-    public bool Take(Span<byte> datagram, in RingDatagramPath from, Mark mark, long now)
+    public bool Take(Span<byte> datagram, in RingDatagramPath from, Mark mark, long now, long cameBefore)
     {
+        Volatile.Write(ref _cameBefore, cameBefore);
         UdpPeer client = _client;
         bool isHere = client.Path.HasSameRemote(from);
         if (!_isOpen)
