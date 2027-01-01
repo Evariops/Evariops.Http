@@ -52,9 +52,11 @@ internal sealed class Outbox : IKeepsArrays
     }
 
     /// <summary>Sends all of it. Nothing here is touched before that is over, and then <see cref="HasLeft"/> is called.</summary>
+    /// <param name="output">Where to.</param>
+    /// <param name="taker">What sends from here the bytes that go there, if they are worth it.</param>
     public ValueTask<FlushResult> SendAsync(PipeWriter output, ITakesPieces? taker)
     {
-        if (taker is null)
+        if (taker is null || Length < taker.Worth)
         {
             int from = 0;
             foreach ((int at, ReadOnlyMemory<byte> body) in _shown)

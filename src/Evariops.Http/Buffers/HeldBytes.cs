@@ -69,6 +69,15 @@ internal struct HeldShare
     /// </summary>
     public const int OfKernel = 128 * 1024;
 
+    private const int LeastOfKernel = 64 * 1024; // that are lent to it
+
+    /// <summary>
+    /// The same while something leaves: of what is lent to the kernel (<see cref="ITakesPieces.ReadsLater"/>), nothing when that is little. It waits for its turn, and not for the client, and a thousand connections may
+    /// do so at once.
+    /// </summary>
+    /// <param name="lent">The bytes that are lent, or 0: what waits has found no room.</param>
+    public static int OfKernelWith(long lent) => lent is > 0 and < LeastOfKernel ? 0 : OfKernel;
+
     private const int Step = 64 * 1024, SmallStep = 16 * 1024;
 
     private long _counted;

@@ -16,6 +16,8 @@ internal sealed class SlowTaker : PipeWriter, ITakesPieces
 
     public int Worth => 0;
 
+    public bool ReadsLater => true;
+
     public int AtOnce => int.MaxValue;
 
     public ValueTask<FlushResult> SendAsync(ReadOnlySpan<ReadOnlyMemory<byte>> pieces)

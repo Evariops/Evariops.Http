@@ -699,6 +699,8 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
 
         int ITakesPieces.Worth => 0;
 
+        bool ITakesPieces.ReadsLater => false;
+
         int ITakesPieces.AtOnce => MostSent;
 
         /// <summary>They are read before this returns: what leaves is made of them.</summary>

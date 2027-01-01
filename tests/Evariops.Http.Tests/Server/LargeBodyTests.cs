@@ -110,8 +110,8 @@ public abstract class LargeBodyTests
 
     /// <summary>What is sent from where it is goes between the responses around it, whoever serves them, and a HEAD gets nothing of it.</summary>
     [Theory]
-    [InlineData(128 * 1024 - 1, false)]
-    [InlineData(128 * 1024, false)]
+    [InlineData(16 * 1024 - 1, false)]
+    [InlineData(16 * 1024, false)]
     [InlineData(MiB, false)]
     [InlineData(3 * MiB, true)]
     public async Task What_nobody_changes_comes_whole_among_other_responses(int length, bool mayBlock)
@@ -197,6 +197,8 @@ public abstract class LargeBodyTests
 
     /// <summary>However it comes, and with the next request right behind it.</summary>
     [Theory]
+    [InlineData(4 * 1024, 1000)]
+    [InlineData(20_000, 1000)]
     [InlineData(64 * 1024, 7000)]
     [InlineData(128 * 1024 + 1, 100_000)]
     [InlineData(MiB, 1)]

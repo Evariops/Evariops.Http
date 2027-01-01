@@ -46,6 +46,8 @@ internal sealed class SocketWriter(PipeWriter pipe) : PipeWriter, ITakesPieces
 
     public int Worth => 64 * 1024;
 
+    public bool ReadsLater => true;
+
     public int AtOnce => int.MaxValue;
 
     public ValueTask<FlushResult> SendAsync(PooledBuffer bytes)

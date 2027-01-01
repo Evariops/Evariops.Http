@@ -214,14 +214,68 @@ public sealed class SharedMemory : IDisposable
     {
         const int Length = 100_000, OfKernel = 128 * 1024;
         var connection = new EngineConnection(s_router, isHttp2);
-        await connection.SendAsync(isHttp2
-            ? [.. Preface, .. Frame(Settings, 0, 0, [0, 4, 0, 16, 0, 0]), .. Frame(WindowUpdate, 0, 0, [0, 16, 0, 0]), .. Get(1, "/smaller")]
-            : "GET /smaller HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray());
+        await connection.SendAsync(Asks("/smaller", isHttp2));
         Assert.InRange(Held, Length + OfKernel, 2 * (Length + OfKernel));
         while (connection.TakeAnswer().Length > 0)
         {
         }
 
+        Assert.Equal(0, Held);
+        await connection.LeaveAsync();
+        await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
+    private static byte[] Asks(string path, bool isHttp2) => isHttp2
+        ? [.. Preface, .. Frame(Settings, 0, 0, [0, 4, 0, 16, 0, 0]), .. Frame(WindowUpdate, 0, 0, [0, 16, 0, 0]), .. Get(1, path)]
+        : Encoding.ASCII.GetBytes($"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n");
+
+    /// <summary>What the server has made leaves from the memory that it was made in: it is there, and counts, until the kernel has read it. Once there is no room for that, it is refused.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_was_made_counts_until_it_has_left(bool isHttp2)
+    {
+        const int Length = 200_000;
+        var router = new Router().MapGet("/made", static x => x.Response.Text(new string('a', Length)));
+        foreach (bool hasRoom in (bool[])[true, false])
+        {
+            var taker = new SlowTaker();
+            var connection = new EngineConnection(router, isHttp2, output: taker);
+            HeldBytes.Most = HeldBytes.Now + (hasRoom ? Most : Length);
+            await connection.SendAsync(Asks("/made", isHttp2));
+            if (isHttp2)
+                taker.Take(); // the settings of the server, that the response waits behind
+            if (hasRoom)
+                Assert.InRange(Held, Length, 2 * (Length + HeldShare.OfKernel));
+            byte[] all = taker.TakeAll();
+            Assert.Equal(hasRoom, all.Length > Length);
+            Assert.Equal(0, Held);
+            await connection.LeaveAsync();
+            await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.Null(connection.Aborted);
+        }
+    }
+
+    /// <summary>
+    /// What is lent to the kernel waits for its turn, though the client reads: when that is little, nothing is counted for it. A thousand connections that are answered at once would be a thousand slow clients otherwise, and the
+    /// last of them cut.
+    /// </summary>
+    [Theory]
+    [InlineData(20_000, false, false)]
+    [InlineData(20_000, true, false)]
+    [InlineData(200_000, false, true)]
+    [InlineData(200_000, true, true)]
+    public async Task What_waits_for_its_turn_is_not_that_of_a_slow_client(int length, bool isHttp2, bool counts)
+    {
+        byte[] body = new byte[length];
+        var taker = new SlowTaker();
+        var connection = new EngineConnection(new Router().MapGet("/", x => x.Response.SendStatic("text/plain"u8, body)), isHttp2, output: taker);
+        await connection.SendAsync(Asks("/", isHttp2));
+        if (isHttp2)
+            taker.Take();
+        Assert.True(taker.IsHeld);
+        Assert.InRange(Held, counts ? HeldShare.OfKernel : 0, counts ? 2 * HeldShare.OfKernel : 0);
+        taker.TakeAll();
         Assert.Equal(0, Held);
         await connection.LeaveAsync();
         await connection.Served.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);

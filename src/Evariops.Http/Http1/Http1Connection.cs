@@ -28,7 +28,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
 {
     private const int MostUnflushed = 32 * 1024;
     private const int LeastDropped = 256 * 1024; // of a body that nobody has read, however little a handler may read: another connection would cost more
-    private const int WorthFilling = 64 * 1024;  // of a body, by the kernel: the same
+    private const int WorthFilling = 4 * 1024;   // of a body, by the kernel: what is left of it costs the same either way
     private const int Ahead = 8;                 // times what has come of a body: the memory that its client gets for the rest of it
 
     private enum Stage : byte
@@ -45,7 +45,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private bool _inputEnded;
     private long _scanned;                  // of the head that has not come whole
     private HeldShare _share;    // of a body that has not come whole, and of what the client does not take
-    private long _copied;        // of a large response, since what was written last left
+    private long _copied;        // of a large response, or made for it, since what was written last left
     private bool _isCounted;     // it has its share already
     private bool _unflushed;
     private CancellationTokenSource? _givesUp; // the body that the kernel puts where it goes: made for the first of them
@@ -978,7 +978,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     private void RespondNow(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
     {
         Check(contentType, !body.IsEmpty, _turn.Stage != Stage.Nothing);
-        if (Verb != Verb.Head && !MayCopy(body.Length))
+        if (Verb != Verb.Head && !MayKeep(body.Length))
         {
             RespondNoRoom();
             return;
@@ -1028,7 +1028,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     {
         Check(contentType, hasBody: true, _turn.Stage != Stage.Nothing);
         bool lends = body.Length >= WorthKeeping && Verb != Verb.Head && (_beside is null || TookBeside()); // else its client does not take what came before
-        if (!lends && Verb != Verb.Head && !MayCopy(body.Length))
+        if (Verb != Verb.Head && !MayKeep(lends ? body.Held : body.Length))
         {
             body.GiveUp();
             RespondNoRoom();
@@ -1040,7 +1040,8 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         _unflushed = true;
         if (lends)
         {
-            // It goes from where it is, with its head and with what else was written before
+            // It goes from where it is, with its head and with what else was written before. What the server has made is in its memory until then
+            _copied += body.Held;
             body.MoveTo(_lentBody ??= new Unsent());
             _lent = _taker!.SendAsync(_lentBody.ShowAll(ref _pieces));
             return;
@@ -1150,7 +1151,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     /// Whether there is room for so much of a response until its client takes it. This is asked before it is written: a connection that is cut holds what it was given until its transport has done with it.
     /// A small one is counted if it waits (<see cref="FlushSlowly"/>): most do not.
     /// </summary>
-    private bool MayCopy(long bytes)
+    private bool MayKeep(long bytes)
     {
         const int Small = 64 * 1024;
         if (bytes <= Small)
@@ -1205,7 +1206,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             return default;
         }
 
-        if (!MayCopy(piece.Length))
+        if (!MayKeep(piece.Length))
         {
             piece.GiveBack();
             watch.Cut(CutReasons.NoMemory);
@@ -1313,7 +1314,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<bool> FlushBehind(ValueTask<FlushResult> beside) => await FlushSlowly(beside, 0).ConfigureAwait(false) && await Flush().ConfigureAwait(false);
+    private async ValueTask<bool> FlushBehind(ValueTask<FlushResult> beside) => await FlushSlowly(beside, 0, 0).ConfigureAwait(false) && await Flush().ConfigureAwait(false);
 
     private ValueTask<bool> FlushNow()
     {
@@ -1321,9 +1322,10 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         long copied = _copied;
         _copied = 0;
         ValueTask<FlushResult> flushing = _lent ?? output.FlushAsync();
+        long lent = _lent is null ? 0 : _lentBody!.Length;
         _lent = null;
         if (!flushing.IsCompletedSuccessfully)
-            return FlushSlowly(flushing, copied);
+            return FlushSlowly(flushing, copied, lent);
         TakeBack();
         if (_isCounted)
             Uncount();
@@ -1338,10 +1340,10 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied)
+    private async ValueTask<bool> FlushSlowly(ValueTask<FlushResult> flushing, long copied, long lent)
     {
         watch.WaitsForRoom(copied);
-        if (!_share.TryHold(OfBody + copied + HeldShare.OfKernel))
+        if (!_share.TryHold(OfBody + copied + HeldShare.OfKernelWith(lent)))
             watch.Cut(CutReasons.NoMemory);
         try
         {

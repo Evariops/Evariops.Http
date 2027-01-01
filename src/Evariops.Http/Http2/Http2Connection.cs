@@ -22,6 +22,7 @@ internal sealed class Http2Connection
     private const int MostBlock = 64 * 1024;            // of the headers of a request, in all its frames, unless they may be larger than half of that
     private const int MostUnsent = 256 * 1024;          // of a client that does not read: nothing more is taken from it
     private const int LeastTurn = 64 * 1024;            // of the bodies that wait, between two flushes
+    private const int MostTurn = 256 * 1024;            // the same, for what sends them from where they are: each flush waits for the kernel to have them all
     private const int MostHeld = 1024 * 1024;           // of responses that the client does not take: its next requests wait until it does
     private const int MostNoise = 10_000, NoiseOfReset = 10; // what a client makes this work for without asking for anything...
     private const int NoiseOfLargeHead = 100;                // ... which a head is that is too large, and has to be read all the same
@@ -93,7 +94,7 @@ internal sealed class Http2Connection
         _router = router;
         _watch = watch;
         _taker = watch.PiecesTo(output);
-        _perTurn = Math.Max(LeastTurn, _taker?.Worth ?? 0);
+        _perTurn = _taker is { ReadsLater: true } ? MostTurn : LeastTurn;
         _mostData = Math.Min(MostFrame, (_taker?.AtOnce ?? int.MaxValue) - FrameHeader);
         watch.WaitsFor = WaitsFor;
     }
@@ -1138,7 +1139,7 @@ internal sealed class Http2Connection
         {
             _isFlushing = true;
             _flushes++;
-            _leaving = _sent.Held + HeldShare.OfKernel;
+            _leaving = _sent.Held + HeldShare.OfKernelWith(_taker is { ReadsLater: true } && _sent.Length >= _taker.Worth ? _sent.Length : 0);
             if (!Counts(0))
                 _watch.Cut(CutReasons.NoMemory);
             _ = Follow(flushing);

@@ -5,8 +5,11 @@ namespace Evariops.Http.Buffers;
 /// <summary>What sends bytes from where they are, in as many pieces as they lie in, rather than through memory of its own.</summary>
 internal interface ITakesPieces
 {
-    /// <summary>From how many bytes on, all together, it copies none of them.</summary>
+    /// <summary>From how many bytes on, all together, they are to be given to it. Fewer cost less to copy to what was written.</summary>
     int Worth { get; }
+
+    /// <summary>Whether they are read once <see cref="SendAsync(ReadOnlySpan{ReadOnlyMemory{byte}})"/> has returned, by the kernel. To wait for that says nothing of the client yet.</summary>
+    bool ReadsLater { get; }
 
     /// <summary>The most bytes that it sends as one. What is cut to that beforehand is not cut again.</summary>
     int AtOnce { get; }

@@ -223,8 +223,8 @@ The rule is that nothing is: what the server makes is written where it leaves fr
 request be given up or the connection over, and counts for what the server holds until then. Six things are copied, once each:
 
 - **What a handler gives as a `ReadOnlySpan<byte>`** (`Send`, `Write`): nobody may keep it once that has returned. Over HTTP/1.1 and TLS it is encrypted before that, and not copied.
-- **What is short.** Below 4 KB over HTTP/2 and HTTP/3, a copy costs less than to send one piece more. HTTP/1.1 in clear sends its pieces by the kernel itself, which is dearer: a copy is made below 128 KB on io_uring, and
-  below 64 KB on .NET's sockets.
+- **What is short.** Below 4 KB over HTTP/2 and HTTP/3, a copy costs less than to send one piece more. HTTP/1.1 in clear sends its pieces by the kernel itself, which is dearer: a copy is made below 16 KB on io_uring, where
+  what is short leaves with what else there is, and below 64 KB on .NET's sockets.
 - **A body that lasts, over TLS, when the cryptography is .NET's.** A record is encrypted with a byte more behind its text, which .NET wants in one piece, and what lasts is not written to. What the server makes has room for that
   byte, and AWS-LC takes a text in two pieces.
 - **A packet of QUIC**, which is put together from the frames that it holds. To encrypt 1,200 bytes from several places gains nothing over that.
