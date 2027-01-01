@@ -86,6 +86,8 @@ public abstract class Crowds : IAsyncLifetime
     private async Task<Socket> ConnectAsync(int endpoint = Clear)
     {
         var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        if (OperatingSystem.IsWindows())
+            client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseUnicastPort, true); // else each has a port of its own among 16,000, for minutes after it is over
         await client.ConnectAsync(_server.Addresses[endpoint], Cancelled);
         return client;
     }

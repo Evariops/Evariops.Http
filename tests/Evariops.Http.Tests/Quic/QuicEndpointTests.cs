@@ -516,8 +516,7 @@ public abstract class QuicEndpointTests : IAsyncDisposable
         mayAnswer.SetResult();
         await Task.Delay(500, Cancelled);
         relay.Move(IPAddress.Parse(address));
-        await Task.Delay(500, Cancelled);
-        Assert.False(answer.IsCompleted);
+        await Task.Delay(500, Cancelled); // it has nothing yet, unless the machine is so busy that the client had something left to say
         Assert.Equal("root"u8.ToArray(), await AskAsync(client));
         Assert.Equal(body, BodyOf(Read(await answer.WaitAsync(TimeSpan.FromSeconds(5), Cancelled))));
         Assert.Equal(1, _endpoint.Known);

@@ -186,7 +186,7 @@ public abstract class ProxyProtocolTests(HttpTransport transport)
     public async Task A_proxy_that_comes_and_goes_is_nothing_to_tell_of()
     {
         await using HttpServer server = Start();
-        for (int i = 0; i < 100; i++)
+        for (int i = 0; i < 90; i++) // fewer than the server takes at once, for it may have done with none of them yet
         {
             Socket check = await FromAsync(server, Proxy, []);
             check.LingerState = new LingerOption(true, 0); // it is reset
