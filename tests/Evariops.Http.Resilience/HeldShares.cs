@@ -216,6 +216,38 @@ public sealed class HeldShares : IDisposable
         }
     }
 
+    /// <summary>Who asks for more than there is counts for nothing, be it for a moment: the others have what they ask for all the time, and the bound is never passed.</summary>
+    [Fact]
+    public async Task Who_is_refused_is_not_in_the_way_of_the_others()
+    {
+        HeldBytes.Most = _before + 100 * Step;
+        Assert.True(HeldBytes.TryTake(50 * Step));
+        bool isOver = false;
+        long granted = 0;
+        Task[] refused = [.. Enumerable.Range(0, 3).Select(_ => Task.Factory.StartNew(() =>
+        {
+            while (!Volatile.Read(ref isOver))
+            {
+                if (HeldBytes.TryTake(60 * Step))
+                    Interlocked.Increment(ref granted);
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default))];
+        int others = 0, past = 0;
+        for (int i = 0; i < 1_000_000; i++)
+        {
+            past += Counted > 100 * Step ? 1 : 0;
+            if (HeldBytes.TryTake(Step))
+                HeldBytes.Give(Step);
+            else
+                others++;
+        }
+
+        Volatile.Write(ref isOver, true);
+        await Task.WhenAll(refused);
+        HeldBytes.Give(50 * Step);
+        Assert.Equal((0, 0, 0), (granted, others, past));
+    }
+
     [Fact]
     public async Task Many_at_once_lose_nothing()
     {

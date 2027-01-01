@@ -56,11 +56,18 @@ internal static class HeldBytes
     /// <summary>Whether little room is left: a client that keeps the server waiting has less time then.</summary>
     public static bool IsShort => Now > Most / 4 * 3;
 
+    /// <summary>So many bytes more are held, if there is room for them. What is refused is never counted, be it for a moment: somebody else would be refused for it, who asks for what there is.</summary>
     public static bool TryTake(long count)
     {
-        if (Interlocked.Add(ref s_held, count) <= Most)
-            return true;
-        Give(count);
+        long held = Now;
+        while (count <= Most - held)
+        {
+            long now = Interlocked.CompareExchange(ref s_held, held + count, held);
+            if (now == held)
+                return true;
+            held = now;
+        }
+
         return false;
     }
 
