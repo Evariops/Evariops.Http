@@ -54,6 +54,25 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// Those that the runtime suspends by itself, on .NET 11: they read the head of a request of HTTP/3, and hardly ever wait. Any other costs more so, as the whole of HTTP/1.1 does. What they keep while they wait is nowhere to
+    /// be seen (<see cref="Nothing_waits_with_a_request_and_goes_on_with_another"/>): it is on .NET 10, which is made of the same code.
+    /// </summary>
+    private static readonly string[] s_suspendedByRuntime =
+#if NET11_0_OR_GREATER
+        ["Http3Stream.BlockAsync", "Http3Stream.NextFrameAsync", "Http3Stream.PullAsync", "Http3Stream.ReadHeadAsync", "QuicStream.ReadAsync"];
+#else
+        [];
+#endif
+
+    [Fact]
+    public void The_runtime_suspends_few_methods_and_those_alone()
+    {
+        const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+        Assert.Equal(s_suspendedByRuntime, ((Assembly[])[s_engine, typeof(Evariops.Http.Quic.PacketKeys).Assembly]).SelectMany(static a => a.GetTypes())
+            .SelectMany(static t => t.GetMethods(All).Where(static m => m.MethodImplementationFlags.HasFlag(MethodImplAttributes.Async)).Select(m => $"{t.Name}.{m.Name}")).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// Nothing is of a thread. A request goes from one to another whenever it waits, and two of them have the same one in turn: what is kept there is of both, as the message of one WebSocket was that of another. What
     /// serves again is taken by one at a time (<c>Spare</c>).
     /// </summary>
@@ -101,7 +120,7 @@ public sealed class ArchitectureTests
                                 let fields = type.GetFields(All)
                                 where fields.Any(static f => ServesAgain(f.FieldType)) && !fields.Any(static f => f.FieldType == typeof(Claim) || f.FieldType == typeof(Lane.Entry))
                                 select $"{type.DeclaringType!.Name}.{type.Name.TrimStart('<').Split('>')[0]}"];
-        Assert.Equal(s_goOnWithTheSame.Order(StringComparer.Ordinal), withNone.Order(StringComparer.Ordinal));
+        Assert.Equal(s_goOnWithTheSame.Except(s_suspendedByRuntime).Order(StringComparer.Ordinal), withNone.Order(StringComparer.Ordinal));
     }
 
     /// <summary>

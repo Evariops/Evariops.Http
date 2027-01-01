@@ -92,6 +92,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream, IServesAgain
     // ---- For who serves it --------------------------------------------------------------------------------------
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(RuntimeAsyncMethodGenerationAttribute.Since11)]
     public async ValueTask<ReadOnlyMemory<byte>> ReadAsync()
     {
         var claim = new Claim(Turns);

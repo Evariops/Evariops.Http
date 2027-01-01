@@ -125,6 +125,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(c
 
     /// <summary>Reads the head of the request. False: there is none to serve, and the client knows it.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(RuntimeAsyncMethodGenerationAttribute.Since11)]
     public async ValueTask<bool> ReadHeadAsync()
     {
         var claim = new Claim(Turns);
@@ -216,6 +217,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(c
 
     /// <summary>Goes on to the next frame of a request, whose length is left to read then. Below 0: there is none.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(RuntimeAsyncMethodGenerationAttribute.Since11)]
     private async ValueTask<long> NextFrameAsync()
     {
         while (true)
@@ -254,6 +256,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(c
 
     /// <summary>Over once a block of headers is there, whole.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    [RuntimeAsyncMethodGeneration(RuntimeAsyncMethodGenerationAttribute.Since11)]
     private async ValueTask BlockAsync()
     {
         while (_in.Length < _turn.Left)
@@ -272,6 +275,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(c
 
     /// <summary>Takes what came since. False: the client has ended its side, or a WebSocket is told to stop.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(RuntimeAsyncMethodGenerationAttribute.Since11)]
     private async ValueTask<bool> PullAsync()
     {
         if (_turn.HasClientEnded)
