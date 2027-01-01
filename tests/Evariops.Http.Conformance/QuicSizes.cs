@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using Evariops.Http.Http3;
 using Evariops.Http.Quic;
@@ -148,6 +149,8 @@ public sealed class QuicSizes(CnsaIdentity cnsa, ITestOutputHelper output) : ICl
         public List<(int Length, int Size, UdpPeer To, Mark Mark)> Sent { get; } = [];
 
         public override bool CanMark => true;
+
+        protected override IMemoryOwner<byte>? KeepAll() => null; // nothing comes by it
 
         public override void Send(UdpRoom room, int length, int size, UdpPeer to, Mark mark = Mark.None)
         {

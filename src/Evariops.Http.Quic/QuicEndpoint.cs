@@ -113,7 +113,7 @@ internal sealed class QuicEndpoint : ServerListener
             connection = begun;
         }
 
-        return connection.Take(datagram, from, mark, now, port.CameBefore) ? connection : null;
+        return connection.Take(port, datagram, from, mark, now) ? connection : null;
     }
 
     private QuicConnection? Find(ReadOnlySpan<byte> name) =>

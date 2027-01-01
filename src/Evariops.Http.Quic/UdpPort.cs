@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using Evariops.IO.Rings;
@@ -19,6 +20,40 @@ internal abstract class UdpPort
 
     /// <summary>A moment by which what it gives now had come, and what it gave since it last answered (<see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>).</summary>
     public virtual long CameBefore => long.MaxValue;
+
+    private const int MostKept = 256; // of what came together: 16 MB
+
+    private KeptDatagrams? _kept; // that it gives now
+    private int _keptInAll;
+
+    /// <summary>
+    /// For a datagram that cannot be read now, from the thread that receives, while it gives it: it stays where it is until it is released (<see cref="KeptDatagrams.Release"/>). Null: too much is kept already, and it is lost,
+    /// as it might have been on its way.
+    /// </summary>
+    public KeptDatagrams? Keep(Span<byte> datagram, out Memory<byte> there)
+    {
+        there = default;
+        if (_kept is null)
+        {
+            if (Volatile.Read(ref _keptInAll) >= MostKept || KeepAll() is not { } all)
+                return null;
+            Interlocked.Increment(ref _keptInAll);
+            _kept = new KeptDatagrams(all, () => Interlocked.Decrement(ref _keptInAll));
+        }
+
+        there = _kept.Take(datagram);
+        return _kept;
+    }
+
+    /// <summary>Has all that it gives now stay where it is, and takes other memory for what comes next. Null: there is none.</summary>
+    protected abstract IMemoryOwner<byte>? KeepAll();
+
+    /// <summary>It has given all that came together: the memory of that is its own again, or that of who has kept some.</summary>
+    protected void HasGiven()
+    {
+        _kept?.Release();
+        _kept = null;
+    }
 
     /// <summary>Whether the thread that receives is always the same, which has times to keep (<see cref="TrySetAlarm"/>) and things to serve.</summary>
     public virtual bool IsRing => false;

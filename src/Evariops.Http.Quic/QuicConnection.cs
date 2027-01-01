@@ -89,14 +89,14 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     /// Takes a datagram, wherever its client is now. It comes by another port of the endpoint when that is elsewhere than before, but any of them may send there. Gives whether
     /// <see cref="Answer"/> is to be called: if not, somebody else sees to it.
     /// </summary>
-    public bool Take(Span<byte> datagram, in RingDatagramPath from, Mark mark, long now, long cameBefore)
+    public bool Take(UdpPort by, Span<byte> datagram, in RingDatagramPath from, Mark mark, long now)
     {
-        SeeWhenItCame(cameBefore);
+        SeeWhenItCame(by.CameBefore);
         if (!_isOpen)
         {
             if (!_client.Path.HasSameRemote(from))
                 return false; // nobody goes elsewhere before the handshake is over
-            _waiting.Put((datagram.ToArray(), mark));
+            _waiting.Put((datagram.ToArray(), mark)); // a few small ones, that wait for long: each would have the memory of many
             Schedule(); // it may be open since: what waits is looked for all the same
             return false;
         }
@@ -108,20 +108,24 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             return true;
         }
 
-        if (Interlocked.Increment(ref _left) > MostLeft)
+        if (Interlocked.Increment(ref _left) > MostLeft || by.Keep(datagram, out Memory<byte> there) is not { } kept)
         {
             Interlocked.Decrement(ref _left); // it is lost, as it might have been on its way
             return true;
         }
 
-        byte[] copy = Arrays.Shared.Rent(datagram.Length);
-        datagram.CopyTo(copy);
-        (int length, RingDatagramPath where) = (datagram.Length, from);
+        RingDatagramPath where = from;
         Lane.Do(c =>
         {
             Interlocked.Decrement(ref c._left);
-            c.Take(copy.AsSpan(0, length), where, mark, now);
-            Arrays.Shared.Return(copy);
+            try
+            {
+                c.Take(there.Span, where, mark, now);
+            }
+            finally
+            {
+                kept.Release();
+            }
         }, this);
         return true;
     }

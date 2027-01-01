@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.Versioning;
 using Evariops.IO.Rings;
 using Evariops.IO.Rings.Network;
@@ -22,6 +23,23 @@ internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
 
         public override RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state) => port.TrySetAlarm(after, action, state);
 
+        protected override IMemoryOwner<byte>? KeepAll() => port.TryKeep();
+
+        /// <summary>The kernel has put them together: each is of so many bytes, but for the last.</summary>
+        public void Receive(QuicEndpoint endpoint, Span<byte> datagrams, int size, Mark mark, in RingDatagramPath from)
+        {
+            try
+            {
+                for (; datagrams.Length > size; datagrams = datagrams[size..])
+                    endpoint.Take(this, datagrams[..size], from, mark);
+                endpoint.Take(this, datagrams, from, mark);
+            }
+            finally
+            {
+                HasGiven();
+            }
+        }
+
         public override void Serve(Action<object?> action, object? state) => port.Serve(action, state);
 
         /// <summary>They leave now, which costs less than to have the ring send them with what else it has to say. Once the kernel has no room, the ring waits with what is left, and has the memory meanwhile.</summary>
@@ -41,13 +59,8 @@ internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
         public override void Send(ReadOnlySpan<byte> datagram, UdpPeer to) => port.Send(datagram, datagram.Length, to.Path);
     }
 
-    public void Receive(RingDatagramPort port, Span<byte> datagrams, int size, RingDatagramMark mark, in RingDatagramPath from)
-    {
-        var ours = (Port)(port.State ??= new Port(port));
-        for (; datagrams.Length > size; datagrams = datagrams[size..])
-            endpoint.Take(ours, datagrams[..size], from, (Mark)mark);
-        endpoint.Take(ours, datagrams, from, (Mark)mark);
-    }
+    public void Receive(RingDatagramPort port, Span<byte> datagrams, int size, RingDatagramMark mark, in RingDatagramPath from) =>
+        ((Port)(port.State ??= new Port(port))).Receive(endpoint, datagrams, size, (Mark)mark, from);
 
     public void EndReceive(RingDatagramPort port) => QuicEndpoint.Answer((Port)port.State!);
 }

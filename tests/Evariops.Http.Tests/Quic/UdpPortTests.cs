@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using Evariops.Http.Hosting;
 using Evariops.Http.Quic;
 using Evariops.Http.Tests.Tls;
@@ -90,17 +92,29 @@ public sealed class UdpPortTests : IAsyncDisposable
                 _socket.SendTo(datagrams[..Math.Min(datagrams.Length, size)], SocketFlags.None, to.Address);
         }
 
+        private byte[] _datagram = new byte[2000];
+
+        protected override IMemoryOwner<byte> KeepAll()
+        {
+            var kept = new Kept(_datagram);
+            _datagram = new byte[2000];
+            return kept;
+        }
+
         /// <summary>Hands over what comes, all that waits before anything is answered, until it is stopped.</summary>
         public void Carry(QuicEndpoint endpoint, CancellationToken stops)
         {
-            var datagram = new byte[2000];
             var from = new SocketAddress(AddressFamily.InterNetwork);
             while (!stops.IsCancellationRequested)
             {
                 if (IsIdle || !_socket.Poll(1000, SelectMode.SelectRead))
                     continue;
                 while (_socket.Available > 0)
-                    endpoint.Take(this, datagram.AsSpan(0, _socket.ReceiveFrom(datagram, SocketFlags.None, from)), new RingDatagramPath(from));
+                {
+                    endpoint.Take(this, _datagram.AsSpan(0, _socket.ReceiveFrom(_datagram, SocketFlags.None, from)), new RingDatagramPath(from));
+                    HasGiven();
+                }
+
                 Volatile.Write(ref _answering, Environment.CurrentManagedThreadId);
                 _here = 0;
                 QuicEndpoint.Answer(this);
@@ -110,6 +124,74 @@ public sealed class UdpPortTests : IAsyncDisposable
 
             _socket.Dispose();
         }
+    }
+
+    /// <summary>Memory that is of no use to anybody once it is given back, and is given back once.</summary>
+    private sealed class Kept(byte[] bytes) : IMemoryOwner<byte>
+    {
+        public int Disposed;
+
+        public Memory<byte> Memory => bytes;
+
+        public void Dispose()
+        {
+            Assert.Equal(1, Interlocked.Increment(ref Disposed));
+            Array.Fill(bytes, (byte)0xDB);
+        }
+    }
+
+    /// <summary>A port that gives what a test has it give.</summary>
+    private sealed class Giver : UdpPort
+    {
+        public readonly List<Kept> All = [];
+        public byte[] Came = [];
+
+        protected override IMemoryOwner<byte> KeepAll()
+        {
+            var kept = new Kept(Came);
+            All.Add(kept);
+            Came = new byte[Came.Length];
+            return kept;
+        }
+
+        public void Gave() => HasGiven();
+
+        public override void Send(UdpRoom room, int length, int size, UdpPeer to, Mark mark = Mark.None) => throw new NotSupportedException();
+
+        public override void Send(ReadOnlySpan<byte> datagram, UdpPeer to) => throw new NotSupportedException();
+    }
+
+    /// <summary>What a connection cannot read as it comes stays where it is, as do all those that came with it, until the last of them is read. There is a bound to that, and room again behind it.</summary>
+    [Fact]
+    public void What_is_not_read_at_once_stays_where_it_came()
+    {
+        var port = new Giver { Came = [.. Enumerable.Range(0, 250).Select(static i => (byte)i)] };
+        byte[] came = port.Came;
+        KeptDatagrams first = port.Keep(came.AsSpan(0, 100), out Memory<byte> one)!, last = port.Keep(came.AsSpan(200, 50), out Memory<byte> other)!;
+        Assert.Same(first, last);
+        Assert.True(Unsafe.AreSame(ref came[0], ref one.Span[0]) && Unsafe.AreSame(ref came[200], ref other.Span[0]));
+        Assert.Equal((100, 50), (one.Length, other.Length));
+        first.Release();
+        port.Gave();
+        Assert.Equal(200, other.Span[0]); // another has it still
+        last.Release();
+        Assert.Equal(1, Assert.Single(port.All).Disposed);
+
+        port.Gave(); // nothing was kept of this one
+        Assert.Single(port.All);
+        var kept = new List<KeptDatagrams>();
+        while (port.Keep(port.Came, out _) is { } next)
+        {
+            kept.Add(next);
+            port.Gave();
+        }
+
+        Assert.Equal(256, kept.Count);
+        port.Gave();
+        kept[7].Release();
+        Assert.NotNull(port.Keep(port.Came, out _));
+        port.Gave();
+        Assert.Null(port.Keep(port.Came, out _));
     }
 
     private readonly TestIdentity _identity = new();

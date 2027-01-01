@@ -18,7 +18,7 @@
 
   <!-- What looks into assemblies, and at the fields of types: a native program has neither -->
   <ItemGroup Condition="'$(PublishAot)' == 'true'">
-    <Compile Remove="ArchitectureTests.cs;IsolationTests.cs" />
+    <Compile Remove="ArchitectureTests.cs;NoLocks.cs;IsolationTests.cs" />
   </ItemGroup>
 
 </Project>

@@ -1,7 +1,9 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
+using Evariops.Http.Buffers;
 using Evariops.IO.Rings.Network;
 
 namespace Evariops.Http.Quic;
@@ -150,21 +152,42 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 
     // ---- What comes ---------------------------------------------------------------------------------------------------
 
+    private byte[] _datagram = Arrays.Shared.Rent(MostBytes); // that comes next, or that it gives
+
+    protected override IMemoryOwner<byte> KeepAll()
+    {
+        var kept = new Kept(_datagram);
+        _datagram = Arrays.Shared.Rent(MostBytes);
+        return kept;
+    }
+
+    private sealed class Kept(byte[] array) : IMemoryOwner<byte>
+    {
+        private byte[]? _array = array;
+
+        public Memory<byte> Memory => _array;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _array, null) is { } array)
+                Arrays.Shared.Return(array);
+        }
+    }
+
     /// <summary>Gives the endpoint what comes, until the socket is closed. What it brings about is sent once nothing more waits here: several datagrams have one answer.</summary>
     public async Task ReceiveAllAsync(QuicEndpoint endpoint)
     {
-        byte[] datagram = GC.AllocateUninitializedArray<byte>(MostBytes, pinned: true);
         var from = new SocketAddress(_socket.AddressFamily);
         while (!_isClosed)
         {
             try
             {
-                ValueTask<int> receiving = _socket.ReceiveFromAsync(datagram, SocketFlags.None, from);
+                ValueTask<int> receiving = _socket.ReceiveFromAsync(_datagram.AsMemory(0, MostBytes), SocketFlags.None, from);
                 if (!receiving.IsCompleted || Touched.Count >= MostTouched)
                     QuicEndpoint.Answer(this);
                 int length = await receiving.ConfigureAwait(false);
                 _cameBefore = Stopwatch.GetTimestamp();
-                endpoint.Take(this, datagram.AsSpan(0, length), new RingDatagramPath(from));
+                endpoint.Take(this, _datagram.AsSpan(0, length), new RingDatagramPath(from));
             }
             catch (Exception e) when (e is SocketException or ObjectDisposedException)
             {
@@ -174,6 +197,8 @@ internal sealed class UdpSocket : UdpPort, IDisposable
             {
                 endpoint.Tell(e);
             }
+
+            HasGiven();
         }
     }
 
