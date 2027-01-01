@@ -211,6 +211,18 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         }
     }
 
+    /// <summary>The bytes of a datagram that is full, as far as is known of the path.</summary>
+    public int DatagramSize
+    {
+        get
+        {
+            lock (Hold)
+                return Full;
+        }
+    }
+
+    private int Full => _paths.IsMeasured ? _recovery.Size.Value : LeastDatagram;
+
     /// <summary>Where the client is, as far as is known.</summary>
     public IPath? Path
     {
@@ -530,6 +542,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             _theirs = TransportParameters.Read(_tls.ClientQuicParameters, _firstSource);
             (_maySend, _oursAllowed) = (_theirs.MaxData, _theirs.MaxOneWayStreams);
             _recovery.MostDelay = 1000 * _theirs.MaxAckDelay;
+            _recovery.Size.Allow(_theirs.MaxPayload);
         }
 
         if (!_tls.IsOver)
@@ -850,7 +863,10 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     }
 
     /// <summary>Writes a datagram for the client. Gives its length, or 0: there is nothing to send, or nothing may be sent now.</summary>
-    /// <param name="datagram">Where it goes, in <see cref="LeastDatagram"/> bytes at least.</param>
+    /// <param name="datagram">
+    /// Where it goes, in <see cref="LeastDatagram"/> bytes at least. It has <see cref="DatagramSize"/> bytes when it is full; where there is room for more, one that is larger may find out
+    /// whether the path takes it.
+    /// </param>
     /// <param name="now">The time.</param>
     /// <param name="to">Where it goes: not always where the one before went.</param>
     /// <param name="mark">What it says to routers.</param>
@@ -862,7 +878,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             mark = Mark.None;
             try
             {
-                return WriteNext(datagram[..LeastDatagram], now, ref to, ref mark);
+                return WriteNext(datagram, now, ref to, ref mark);
             }
             catch (QuicException e) // its keys are worn, whatever it had to say, and nothing can be said by others
             {
@@ -881,7 +897,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         _sendAt = long.MaxValue;
         if (_state == State.Drained || _isGone)
             return 0;
-        if (_state == State.Open && _isAgreed && _paths.Next(now) is { } path && WriteOfPath(datagram, path, now) is > 0 and int written)
+        if (_state == State.Open && _isAgreed && _paths.Next(now) is { } path && WriteOfPath(datagram[..LeastDatagram], path, now) is > 0 and int written)
         {
             to = path.Name;
             return written;
@@ -890,11 +906,19 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         if (!MayAnswer)
             return 0;
         if (_state == State.Closing)
-            return WriteEnd(datagram, now);
+            return WriteEnd(datagram[..LeastDatagram], now);
+        bool isPadded = false, isFree = _recovery.Congestion.MaySend(now);
+        if (isFree && _paths.IsMeasured && _recovery.Size.Next(datagram.Length, now) is > 0 and int larger && HasStreamToSend())
+        {
+            if (_recovery.Congestion.HasRoomFor(larger))
+                return WriteLarger(datagram[..larger], now);
+            isFree = !_recovery.Congestion.MakesRoomFor(larger);
+        }
+
+        datagram = datagram[..Math.Min(datagram.Length, _recovery.IsAsking ? LeastDatagram : Full)]; // what asks is to get there, if anything does
         _marks = _recovery.Marks.IsOn;
         mark = _marks ? Mark.Capable : Mark.None;
         int length = 0;
-        bool isPadded = false, isFree = _recovery.Congestion.MaySend(now);
         for (int at = Initial; at <= Application && datagram.Length - length >= LeastPacket; at++)
         {
             if (HasToSend(at, isFree, now))
@@ -903,6 +927,8 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
 
         _paths.Here.Sent += length;
         _recovery.EndDatagram();
+        if (length == datagram.Length && _isAgreed)
+            _recovery.Size.Fill();
         if (length == 0)
         {
             bool isHeld = HasNews(Initial) || HasNews(Handshake) || HasNews(Application);
@@ -1014,6 +1040,26 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         _keys!.Seal(packet, numberAt, numberLength, number);
         _recovery.Send(Application, packet.Length, isEliciting: false, now);
         path.Sent += packet.Length;
+        return packet.Length;
+    }
+
+    /// <summary>
+    /// A datagram that is larger than those that the path is known to take, and holds nothing: if the client says that it has it, those that follow are as large. It leaves before others do, so that it is known soon
+    /// whether it was lost.
+    /// </summary>
+    private int WriteLarger(Span<byte> packet, long now)
+    {
+        long number = _recovery.Next(Application);
+        int numberLength = Math.Max(LeastNumber, PacketNumber.LengthOf(number, _recovery.Heard(Application)));
+        if (numberLength > PacketNumber.MostBytes)
+            return 0;
+        int numberAt = PacketHeader.WriteShort(packet, _client, _spins, numberLength);
+        Span<byte> payload = packet[(numberAt + numberLength)..^PayloadKey.Tag];
+        payload.Clear();
+        payload[0] = FrameType.Ping;
+        _keys!.Seal(packet, numberAt, numberLength, number);
+        _recovery.Try(packet.Length, now);
+        _paths.Here.Sent += packet.Length;
         return packet.Length;
     }
 

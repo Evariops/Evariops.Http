@@ -69,6 +69,11 @@ internal sealed class QuicPath(QuicClient client, int seed)
 
     public int Dropped { get; private set; }
 
+    /// <summary>The datagrams that were more than it carries, and the largest that was sent.</summary>
+    public int TooLarge { get; private set; }
+
+    public int Largest { get; set; }
+
     private int Space => client.Keys is not null ? Application : client.Numbers[Handshake].Count > 0 ? Handshake : Initial;
 
     // ---- What the client does -----------------------------------------------------------------------------------------
@@ -250,7 +255,7 @@ internal sealed class QuicPath(QuicClient client, int seed)
             Send(Application, [FrameType.Ping]);
         }
 
-        var room = new byte[1200];
+        byte[] room = client.Room;
         for (int length; (length = client.Link.Write(room, client.Now, out IPath? to, out Mark mark)) > 0;)
         {
             Went(to, room.AsSpan(0, length));
@@ -286,6 +291,13 @@ internal sealed class QuicPath(QuicClient client, int seed)
         long at = client.Now + Delay + (Jitter > 0 ? _random.Next(Jitter) : 0);
         if (!toServer)
         {
+            Largest = Math.Max(Largest, datagram.Length);
+            if (datagram.Length > client.Carries)
+            {
+                TooLarge++;
+                return;
+            }
+
             Carried++;
             double leaves = Math.Max(_freeAt, client.Now);
             if ((leaves - client.Now) * Rate > Queue)

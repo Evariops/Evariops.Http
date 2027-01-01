@@ -12,21 +12,20 @@ internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
         public override bool CanMark => true;
 
         /// <summary>They leave now, which costs less than to have the ring send them with what else it has to say. Once the kernel has no room, the ring waits with what is left, and has the memory meanwhile.</summary>
-        public override void Send(UdpRoom room, int length, UdpPeer to, Mark mark = Mark.None)
+        public override void Send(UdpRoom room, int length, int size, UdpPeer to, Mark mark = Mark.None)
         {
             Span<byte> datagrams = room.Memory.Span[..length];
-            int left = port.Send(datagrams, QuicLink.LeastDatagram, to.Path, (RingDatagramMark)mark);
+            int left = port.Send(datagrams, size, to.Path, (RingDatagramMark)mark);
             if (left == length)
             {
                 room.Dispose();
                 return;
             }
 
-            port.Send(room, room.KeepFrom(left, length), QuicLink.LeastDatagram, to.Path, (RingDatagramMark)mark);
+            port.Send(room, room.KeepFrom(left, length), size, to.Path, (RingDatagramMark)mark);
         }
 
-        public override void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None) =>
-            port.Send(datagrams, QuicLink.LeastDatagram, to.Path, (RingDatagramMark)mark);
+        public override void Send(ReadOnlySpan<byte> datagram, UdpPeer to) => port.Send(datagram, datagram.Length, to.Path);
     }
 
     public void Receive(RingDatagramPort port, Span<byte> datagrams, int size, RingDatagramMark mark, in RingDatagramPath from)

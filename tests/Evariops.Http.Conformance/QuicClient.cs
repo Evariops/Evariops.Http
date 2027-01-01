@@ -80,6 +80,17 @@ internal sealed class QuicClient : IDisposable
     /// <summary>Which of them, by their place, are lost on the way.</summary>
     public Func<int, bool> IsLost { get; set; } = static _ => false;
 
+    /// <summary>
+    /// The largest datagram that gets to the client. Where that is more than every path takes, the server has room for larger ones than get there, and is to find out by itself.
+    /// </summary>
+    public int Carries { get; set; } = QuicLink.LeastDatagram;
+
+    /// <summary>What the server is given to write a datagram in.</summary>
+    public byte[] Room => new byte[Carries == QuicLink.LeastDatagram && !HasRoom ? QuicLink.LeastDatagram : UdpRoom.Length];
+
+    /// <summary>Whether it is given more, though no datagram that is larger gets there.</summary>
+    public bool HasRoom { get; init; }
+
     /// <summary>The numbers of its packets, of each space.</summary>
     public List<long>[] Numbers { get; } = [[], [], []];
 
@@ -249,14 +260,14 @@ internal sealed class QuicClient : IDisposable
     /// <summary>Takes all that the server has to send.</summary>
     public void Hear()
     {
-        var datagram = new byte[1500];
+        byte[] datagram = Room;
         for (int length; (length = Link.Write(datagram, Now, out IPath? to, out Mark mark)) > 0;)
         {
             Datagrams.Add(length);
             Said.Add(mark);
             Went.Add(to);
-            Assert.InRange(length, 1, 1200);
-            if (!IsLost(Datagrams.Count - 1))
+            Assert.InRange(length, 1, datagram.Length);
+            if (length <= Carries && !IsLost(Datagrams.Count - 1))
                 Take(datagram.AsSpan(0, length).ToArray(), Routers(mark));
         }
     }

@@ -123,6 +123,9 @@ internal sealed class Paths
 
     public ClientPath Here { get; private set; }
 
+    /// <summary>Whether what is known of a path is known of this one: the client has not gone elsewhere, or it is sure that it has, and <see cref="HasMoved"/> was told.</summary>
+    public bool IsMeasured => Here == _measured;
+
     /// <summary>Whether anything was asked of the client since the connection began.</summary>
     public bool HasAsked { get; private set; }
 

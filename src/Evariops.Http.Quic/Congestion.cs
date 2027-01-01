@@ -7,9 +7,6 @@ namespace Evariops.Http.Quic;
 /// <param name="path">How long that is.</param>
 internal sealed class Congestion(RoundTrip path)
 {
-    /// <summary>The bytes of a datagram, those that a connection begins with, and the fewest.</summary>
-    public const int Datagram = QuicLink.LeastDatagram, FirstWindow = 10 * Datagram, LeastWindow = 2 * Datagram;
-
     private const double Growth = 0.4, Kept = 0.7;                         // C and beta of the RFC
     private const double Friendly = 3 * (1 - Kept) / (1 + Kept);           // what makes it fair to Reno
     private const double Second = 1_000_000;
@@ -17,7 +14,8 @@ internal sealed class Congestion(RoundTrip path)
     private const int Slower = 4, MostSlowRounds = 5, LeastTimed = 8;      // of RFC 9406, and the round trips that tell something of a round
     private const int Tick = 2 * RoundTrip.Granularity;                    // what leaves at once lasts for that long at least
 
-    private double _window = FirstWindow, _threshold = double.PositiveInfinity;
+    private int _datagram = QuicLink.LeastDatagram, _first = FirstOf(QuicLink.LeastDatagram);
+    private double _window = FirstOf(QuicLink.LeastDatagram), _threshold = double.PositiveInfinity;
     private long _reducedAt = long.MinValue;
 
     // The beginning, until the queue of the path fills, which it does before anything is lost (RFC 9406): the least round trip of this round, and of the one before
@@ -29,7 +27,7 @@ internal sealed class Congestion(RoundTrip path)
     private long _since = long.MinValue;
 
     // What may leave at once
-    private double _allowance = FirstWindow;
+    private double _allowance = FirstOf(QuicLink.LeastDatagram);
     private long _allowanceAt;
 
     /// <summary>The bytes that may be on their way.</summary>
@@ -41,22 +39,42 @@ internal sealed class Congestion(RoundTrip path)
     /// <summary>Whether there is more to send than this allows. If not, that all of it comes says nothing of what the path would carry (RFC 9002, 7.8).</summary>
     public bool IsHeld { get; set; }
 
+    /// <summary>What a connection begins with: ten datagrams, and fewer that are large (RFC 9002, 7.2).</summary>
+    private static int FirstOf(int datagram) => Math.Min(10 * datagram, Math.Max(14_720, 2 * datagram));
+
+    /// <summary>What it has at least.</summary>
+    private int Least => 2 * _datagram;
+
     private bool IsFirst => _window < _threshold;
 
     private double PerMicrosecond => (IsFirst ? FasterAtFirst : Faster) * _window / path.Smoothed;
 
     // ---- What leaves ------------------------------------------------------------------------------------------------
 
+    /// <summary>The datagrams that follow are of so many bytes, when they are full.</summary>
+    public void Resize(int datagram)
+    {
+        (_datagram, _first) = (datagram, FirstOf(datagram));
+        _window = Math.Max(_window, Least);
+        _since = long.MinValue; // it grows by datagrams: from here on, by these
+    }
+
     /// <summary>Whether another datagram may leave now.</summary>
-    public bool MaySend(long now) => Flying + Datagram <= _window && Allowance(now) >= Datagram;
+    public bool MaySend(long now) => Flying + _datagram <= _window && Allowance(now) >= _datagram;
+
+    /// <summary>Whether one of another size may, where one may.</summary>
+    public bool HasRoomFor(int size) => Flying + size <= _window;
+
+    /// <summary>Whether others are to wait until it does: where there is always more to send, they would take all the room that there is. Not where the path would have nothing to do meanwhile.</summary>
+    public bool MakesRoomFor(int size) => 4L * size <= Window;
 
     /// <summary>When it may, if nothing comes until then. Not before some time, for a few to leave together.</summary>
-    public long MaySendAt(long now) => Flying + Datagram > _window ? long.MaxValue : now + Math.Max(RoundTrip.Granularity, (long)Math.Ceiling((Datagram - Allowance(now)) / PerMicrosecond));
+    public long MaySendAt(long now) => Flying + _datagram > _window ? long.MaxValue : now + Math.Max(RoundTrip.Granularity, (long)Math.Ceiling((_datagram - Allowance(now)) / PerMicrosecond));
 
     private double Allowance(long now)
     {
         double rate = PerMicrosecond;
-        return Math.Min(Math.Max(FirstWindow, rate * Tick), _allowance + rate * (now - _allowanceAt));
+        return Math.Min(Math.Max(_first, rate * Tick), _allowance + rate * (now - _allowanceAt));
     }
 
     public void Send(int size, long now)
@@ -122,12 +140,12 @@ internal sealed class Congestion(RoundTrip path)
         {
             _since = now;
             _plateau = Math.Max(_most, _window);
-            _untilPlateau = Math.Cbrt((_plateau - _window) / Datagram / Growth);
+            _untilPlateau = Math.Cbrt((_plateau - _window) / _datagram / Growth);
             _friendly = _window;
         }
 
         double elapsed = (now - _since) / Second;
-        _friendly += (_friendly >= _before ? 1 : Friendly) * Datagram * size / _window;
+        _friendly += (_friendly >= _before ? 1 : Friendly) * _datagram * size / _window;
         if (Cubic(elapsed) < _friendly)
             _window = Math.Max(_window, _friendly);
         else
@@ -137,7 +155,7 @@ internal sealed class Congestion(RoundTrip path)
     private double Cubic(double elapsed)
     {
         double from = elapsed - _untilPlateau;
-        return _plateau + Growth * from * from * from * Datagram;
+        return _plateau + Growth * from * from * from * _datagram;
     }
 
     /// <summary>A packet did not come. All of those that left before this was known are one bad moment.</summary>
@@ -147,14 +165,14 @@ internal sealed class Congestion(RoundTrip path)
             return;
         _most = _window < _most ? _window * (1 + Kept) / 2 : _window; // when it was less than before, somebody else is there: he is left more
         _before = _window;
-        _threshold = _window = Math.Max(_window * Kept, LeastWindow);
+        _threshold = _window = Math.Max(_window * Kept, Least);
         (_reducedAt, _since) = (now, long.MinValue);
     }
 
     /// <summary>Nothing came for long: what was known of the path is worth nothing (RFC 9002, 7.6), and what left before now says nothing of it either.</summary>
     public void Restart(long now)
     {
-        _window = LeastWindow;
+        _window = Least;
         _most = 0;
         (_reducedAt, _since) = (now, long.MinValue);
     }

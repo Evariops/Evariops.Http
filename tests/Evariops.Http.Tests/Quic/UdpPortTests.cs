@@ -19,26 +19,30 @@ public sealed class UdpPortTests : IAsyncDisposable
         private int _answering; // the thread that does
         private int _here;      // calls, since it began to
 
-        public int Sent, SentHere, MostHere;
+        public int Sent, SentHere, MostHere, Largest;
 
         public Port() => _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
 
         public IPEndPoint Address => (IPEndPoint)_socket.LocalEndPoint!;
 
-        public override void Send(UdpRoom room, int length, UdpPeer to, Mark mark = Mark.None)
+        public override void Send(UdpRoom room, int length, int size, UdpPeer to, Mark mark = Mark.None)
         {
             using (room)
-                Send(room.Memory.Span[..length], to, mark);
+                Send(room.Memory.Span[..length], size, to);
         }
 
-        public override void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None)
+        public override void Send(ReadOnlySpan<byte> datagram, UdpPeer to) => Send(datagram, QuicLink.LeastDatagram, to);
+
+        private void Send(ReadOnlySpan<byte> datagrams, int size, UdpPeer to)
         {
-            Assert.InRange(datagrams.Length, 1, MostTogether * QuicLink.LeastDatagram);
+            Assert.InRange(datagrams.Length, 1, MostTogether);
+            Assert.InRange(size, QuicLink.LeastDatagram, PathSize.Most);
+            Largest = Math.Max(Largest, Math.Min(datagrams.Length, size));
             Interlocked.Increment(ref Sent);
             if (Volatile.Read(ref _answering) == Environment.CurrentManagedThreadId)
                 (SentHere, MostHere) = (SentHere + 1, Math.Max(MostHere, ++_here));
-            for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(datagrams.Length, QuicLink.LeastDatagram)..])
-                _socket.SendTo(datagrams[..Math.Min(datagrams.Length, QuicLink.LeastDatagram)], SocketFlags.None, to.Address);
+            for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(datagrams.Length, size)..])
+                _socket.SendTo(datagrams[..Math.Min(datagrams.Length, size)], SocketFlags.None, to.Address);
         }
 
         /// <summary>Hands over what comes, all that waits before anything is answered, until it is stopped.</summary>
@@ -118,6 +122,7 @@ public sealed class UdpPortTests : IAsyncDisposable
         await carrying;
         Assert.InRange(_port.SentHere, 1, _port.Sent - 1);
         Assert.InRange(_port.MostHere, 1, 2); // and never more, however much the handler has to say meanwhile
+        Assert.Equal(QuicLink.LeastDatagram, _port.Largest); // which is what this client has room for
     }
 
     /// <summary>A client whose port is another is where it was, for all that is known; and one that has another address is not.</summary>

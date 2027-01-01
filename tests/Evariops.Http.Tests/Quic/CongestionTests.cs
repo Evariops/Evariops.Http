@@ -5,7 +5,7 @@ namespace Evariops.Http.Tests.Quic;
 /// <summary>How long a path takes, and how much it is given to carry (RFC 9002, 5 and 7; RFC 9438).</summary>
 public sealed class CongestionTests
 {
-    private const int Datagram = Congestion.Datagram;
+    private const int Datagram = QuicLink.LeastDatagram;
 
     private readonly RoundTrip _path = new();
     private readonly Congestion _congestion;
@@ -80,6 +80,39 @@ public sealed class CongestionTests
         }
 
         Assert.Equal(0, _congestion.Flying);
+    }
+
+    /// <summary>7.2: two datagrams are on their way at least, whatever their size; and a connection that has just begun has ten of them, unless they are large.</summary>
+    [Theory]
+    [InlineData(1_452, 12_000)]
+    [InlineData(8_952, 17_904)]
+    [InlineData(16_200, 32_400)]
+    public void A_window_has_room_for_two_datagrams(int size, int window)
+    {
+        _congestion.Resize(size);
+        Assert.Equal(window, _congestion.Window);
+        _now += 1_000_000;
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.True(_congestion.MaySend(_now), $"{i}"); // together, though nothing is known of the path yet
+            _congestion.Send(size, _now);
+        }
+
+        for (int i = 0; i < 10; i++)
+            _congestion.Lose(_now += 1_000_000, _now);
+        Assert.Equal(2 * size, _congestion.Window);
+    }
+
+    /// <summary>14.4 of RFC 9000: a datagram that finds out whether the path takes it counts as the others do. They wait for it where that costs little.</summary>
+    [Fact]
+    public void A_larger_datagram_has_its_turn()
+    {
+        Assert.False(_congestion.HasRoomFor(12_001));
+        _congestion.Send(Datagram, _now);
+        Assert.True(_congestion.HasRoomFor(10_800));
+        Assert.False(_congestion.HasRoomFor(10_801));
+        Assert.True(_congestion.MakesRoomFor(3_000));
+        Assert.False(_congestion.MakesRoomFor(3_001));
     }
 
     /// <summary>Ten round trips of a round, that take this long.</summary>
@@ -171,7 +204,7 @@ public sealed class CongestionTests
         Assert.Equal(24_000 * 49 / 100, _congestion.Window);
         for (int i = 2; i < 20; i++)
             _congestion.Lose(_now + i * 100_000, _now + i * 100_000);
-        Assert.Equal(Congestion.LeastWindow, _congestion.Window);
+        Assert.Equal(2 * Datagram, _congestion.Window);
     }
 
     /// <summary>RFC 9438, 4.2: it comes back to where it was in K seconds, stays there for a time, and goes on beyond.</summary>
@@ -239,7 +272,7 @@ public sealed class CongestionTests
         _congestion.Lose(_now, _now);
         long threshold = _congestion.Window;
         _congestion.Restart(_now++);
-        Assert.Equal(Congestion.LeastWindow, _congestion.Window);
+        Assert.Equal(2 * Datagram, _congestion.Window);
         for (int i = 0; i < 7; i++)
             GoRound();
         Assert.True(_congestion.Window >= threshold);

@@ -55,6 +55,9 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
         private set;
     }
 
+    /// <summary>How large the datagrams are that the path takes, once the handshake is over.</summary>
+    public PathSize Size { get; } = new();
+
     /// <summary>Whether routers may say that they fill up, in the place of dropping packets.</summary>
     public Marks Marks { get; } = new(canMark);
 
@@ -96,6 +99,13 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
             Congestion.Send(size, now);
     }
 
+    /// <summary>The same, of one that holds nothing: it finds out whether the path takes one of its size.</summary>
+    public void Try(int size, long now)
+    {
+        Size.Ask(_spaces[^1].Sent.Next);
+        Send(_spaces.Length - 1, size, isEliciting: true, now);
+    }
+
     /// <summary>
     /// From now on, a number of the last row is given to no packet now and then, and nobody can tell which. A client that says that it has what it never got would be sent more than the path takes: it
     /// gives itself away by saying so of that one (RFC 9000, 21.4). There is one at a time, and another once the client has said something of those behind it.
@@ -107,6 +117,9 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
 
     /// <summary>Whether a packet is to leave whatever else holds: the client is asked whether it is there.</summary>
     public bool HasToProbe(int space) => _probes > 0 && _spaces[space].IsAsked;
+
+    /// <summary>Whether the next datagrams ask the client whether it is there.</summary>
+    public bool IsAsking => _probes > 0;
 
     /// <summary>A datagram has all that it holds.</summary>
     public void EndDatagram() => _probes = Math.Max(0, _probes - 1);
@@ -158,6 +171,7 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
             space.LostAt = long.MaxValue;
             Path = new RoundTrip();
             Congestion = new Congestion(Path);
+            Size.Restart();
         }
 
         Marks.Restart();
@@ -179,6 +193,8 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
             if (number == largest)
                 (_isLargestNew, _largestSentAt) = (true, packet.Time);
             _arrivedMarked += packet.IsMarked ? 1 : 0;
+            if (packet.Size > QuicLink.LeastDatagram && Size.Arrive(number))
+                Congestion.Resize(Size.Value);
             if (packet.IsEliciting)
                 _arrived.Add((packet.Size, packet.Time));
             for (long told = packet.First; told < packet.First + packet.Count; told++)
@@ -227,6 +243,7 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
         SentPackets sent = of.Sent;
         of.LostAt = long.MaxValue;
         long lostAfter = Path.LostAfter, last = -1, first = -1, leftOut = HasLeftOut(space, 0, of.Heard) ? _leftOut : PacketNumber.None;
+        long lastLarge = -1;
         bool isPersistent = false;
         for (long number = sent.First; number < of.Heard; number++)
         {
@@ -246,6 +263,17 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
             if (!packet.IsEliciting)
                 continue;
             Congestion.Land(packet.Size);
+            if (packet.Size > QuicLink.LeastDatagram)
+            {
+                if (number == Size.Asked)
+                {
+                    Size.Lose();
+                    continue;
+                }
+
+                lastLarge = packet.Time;
+            }
+
             Lose(space, packet);
             last = packet.Time;
             if (packet.Time <= Path.KnownSince)
@@ -257,11 +285,20 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
         sent.Trim();
         if (last < 0)
             return;
+        if (lastLarge >= 0)
+            Doubt(lastLarge, now);
         Congestion.Lose(last, now);
         if (!isPersistent)
             return;
         Congestion.Restart(now);
         Path.Doubt();
+    }
+
+    /// <summary>Large datagrams may not get there any more, though the client does hear of the small ones.</summary>
+    private void Doubt(long sentAt, long now)
+    {
+        if (Size.Doubt(sentAt, now))
+            Congestion.Resize(Size.Value);
     }
 
     // ---- What the time brings --------------------------------------------------------------------------------------------
@@ -302,6 +339,8 @@ internal sealed class Recovery(ITeller teller, bool canMark = false)
         if (wereLost)
             return;
         Marks.Doubt(isAgain: _doublings > 0);
+        if (Congestion.Flying >= Size.Value)
+            Doubt(_spaces[^1].Sent.LastEliciting, now);
         _doublings = Math.Min(_doublings + 1, MostDoublings);
         Ask(now);
     }

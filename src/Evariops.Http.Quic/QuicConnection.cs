@@ -198,7 +198,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         bool isAll;
         do
         {
-            isAll = SendNext(out int length);
+            isAll = SendNext(_link, port, _client, QuicEndpoint.Now, out int length);
             if (isReceiving && !isAll && (++_sendsHere >= MostSendsHere || length == UdpRoom.Length))
                 break;
         }
@@ -208,22 +208,22 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     }
 
     /// <summary>Sends the next datagrams, as many as may leave together, for they go to the same place and say the same. Gives whether there is nothing behind them.</summary>
-    private bool SendNext(out int length)
+    internal static bool SendNext(QuicLink link, UdpPort port, UdpPeer client, long now, out int length)
     {
         length = 0;
         UdpRoom room = UdpRoom.Take(); // if what follows fails, nobody has it any more
         Span<byte> bytes = room.Memory.Span;
-        (UdpPeer to, Mark mark) = (_client, Mark.None);
-        int last;
+        (UdpPeer to, Mark mark) = (client, Mark.None);
+        int size = link.DatagramSize, last;
         do
         {
-            last = _link.Write(bytes.Slice(length, QuicLink.LeastDatagram), QuicEndpoint.Now, out IPath? there, out Mark says);
+            last = link.Write(length == 0 ? bytes : bytes.Slice(length, size), now, out IPath? there, out Mark says);
             if (length > 0 && last > 0 && (there != to || says != mark))
             {
                 UdpRoom other = UdpRoom.Take(); // it goes elsewhere than those before it, or says something else to routers: that is seldom
                 bytes.Slice(length, last).CopyTo(other.Memory.Span);
-                port.Send(room, length, to, mark);
-                port.Send(other, last, (UdpPeer)there!, says);
+                port.Send(room, length, size, to, mark);
+                port.Send(other, last, size, (UdpPeer)there!, says);
                 return false;
             }
 
@@ -231,9 +231,9 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
                 (to, mark) = ((UdpPeer)there!, says);
             length += last;
         }
-        while (last == QuicLink.LeastDatagram && length < UdpRoom.Length);
+        while (last == size && length + size <= UdpRoom.Length);
         if (length > 0)
-            port.Send(room, length, to, mark);
+            port.Send(room, length, Math.Max(size, last), to, mark); // the first may be larger than those before it, and goes alone then
         else
             room.Dispose();
         return last == 0;

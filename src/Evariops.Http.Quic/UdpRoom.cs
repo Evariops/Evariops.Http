@@ -5,13 +5,13 @@ using Evariops.Http.Buffers;
 namespace Evariops.Http.Quic;
 
 /// <summary>
-/// Where the datagrams of a connection are written, and which they leave from. Whoever takes one writes there, and gives it to a port (<see cref="UdpPort.Send(UdpRoom, int, UdpPeer, Mark)"/>), which has it from then
+/// Where the datagrams of a connection are written, and which they leave from. Whoever takes one writes there, and gives it to a port (<see cref="UdpPort.Send(UdpRoom, int, int, UdpPeer, Mark)"/>), which has it from then
 /// on, for as long as the kernel may read it, and gives it back. What is there at first is what it held before: nothing leaves but what was written since.
 /// </summary>
 internal sealed class UdpRoom : IMemoryOwner<byte>
 {
     /// <summary>The bytes that leave together at most.</summary>
-    public const int Length = UdpPort.MostTogether * QuicLink.LeastDatagram;
+    public const int Length = UdpPort.MostTogether;
 
     private const int MostKept = 4; // of each processor: most come back at once, but for those that wait for the kernel
 

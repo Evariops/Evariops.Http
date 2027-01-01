@@ -10,8 +10,8 @@ namespace Evariops.Http.Quic;
 /// </summary>
 internal abstract class UdpPort
 {
-    /// <summary>The datagrams that may leave by one call: the kernel, or the network card, cuts them apart. As many as an IP packet could hold.</summary>
-    public const int MostTogether = 54;
+    /// <summary>The bytes that may leave by one call, in datagrams that the kernel, or the network card, cuts apart: as many as an IP packet could hold of the smallest.</summary>
+    public const int MostTogether = 54 * QuicLink.LeastDatagram;
 
     /// <summary>Those that something came for, until they answer. Of the thread that receives.</summary>
     public List<QuicConnection> Touched { get; } = [];
@@ -20,20 +20,20 @@ internal abstract class UdpPort
     public virtual bool CanMark => false;
 
     /// <summary>
-    /// Sends datagrams that lie one behind the other, all of <see cref="QuicLink.LeastDatagram"/> bytes but the last, which may have less. When the kernel has no room for them, they wait until it has. One that does not
+    /// Sends datagrams that lie one behind the other, all of the same size but the last, which may have less. When the kernel has no room for them, they wait until it has. One that does not
     /// leave is lost, as it may be on its way.
     /// </summary>
     /// <param name="room">Where they are, from its first byte on. It is given: the port has it from now on, whatever becomes of them, and the caller leaves it alone.</param>
-    /// <param name="length">Their bytes, those of <see cref="MostTogether"/> datagrams at most.</param>
+    /// <param name="length">Their bytes, <see cref="MostTogether"/> at most.</param>
+    /// <param name="size">Those of each: <see cref="QuicLink.LeastDatagram"/> at least.</param>
     /// <param name="to">Whom they are for.</param>
     /// <param name="mark">What each says to routers, if this can (<see cref="CanMark"/>).</param>
-    public abstract void Send(UdpRoom room, int length, UdpPeer to, Mark mark = Mark.None);
+    public abstract void Send(UdpRoom room, int length, int size, UdpPeer to, Mark mark = Mark.None);
 
-    /// <summary>Sends them now or never, from memory that is the caller's again as soon as this returns: what answers a client that there is no connection of.</summary>
-    /// <param name="datagrams">Their bytes.</param>
-    /// <param name="to">Whom they are for.</param>
-    /// <param name="mark">What each says to routers, if this can (<see cref="CanMark"/>).</param>
-    public abstract void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None);
+    /// <summary>Sends one now or never, from memory that is the caller's again as soon as this returns: what answers a client that there is no connection of.</summary>
+    /// <param name="datagram">Its bytes: no more than every path takes.</param>
+    /// <param name="to">Whom it is for.</param>
+    public abstract void Send(ReadOnlySpan<byte> datagram, UdpPeer to);
 }
 
 /// <inheritdoc/>

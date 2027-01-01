@@ -39,6 +39,8 @@ internal sealed class UdpSocket : UdpPort, IDisposable
     private const int BufferSize = 4 * 1024 * 1024; // of the kernel, which gives no more than it is told to (net.core.rmem_max)
 
     private readonly Socket _socket;
+    private readonly Lock _cutting = new();
+    private int _cutsAt = QuicLink.LeastDatagram; // what is longer, into datagrams of so many bytes: never less than what every path takes
     private volatile bool _sendsTogether, _isClosed;
 
     private UdpSocket(Socket socket) => _socket = socket;
@@ -78,8 +80,8 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 
     private void Bind(IPEndPoint address, bool isFirst)
     {
-        const int Ip = 0, IpV6 = 41, Udp = 17, Probe = 3; // whole or not at all, whatever the kernel thinks of the path (RFC 9000, 14)
-        (int discover, int discoverV6, int segment) = OperatingSystem.IsWindows() ? (71, 71, 2) : (10, 23, 103);
+        const int Ip = 0, IpV6 = 41, Probe = 3; // whole or not at all, whatever the kernel thinks of the path (RFC 9000, 14)
+        (int discover, int discoverV6) = OperatingSystem.IsWindows() ? (71, 71) : (10, 23);
         (_socket.ReceiveBufferSize, _socket.SendBufferSize) = (BufferSize, BufferSize);
         _socket.SendTimeout = MostWait;
         if (address.Address.Equals(IPAddress.IPv6Any))
@@ -97,7 +99,7 @@ internal sealed class UdpSocket : UdpPort, IDisposable
         TrySet(Ip, discover, Probe);
         if (address.AddressFamily == AddressFamily.InterNetworkV6)
             TrySet(IpV6, discoverV6, Probe);
-        _sendsTogether = TrySet(Udp, segment, QuicLink.LeastDatagram);
+        _sendsTogether = TryCut(QuicLink.LeastDatagram);
     }
 
     /// <summary>One of several that have the same port, on Linux.</summary>
@@ -122,6 +124,9 @@ internal sealed class UdpSocket : UdpPort, IDisposable
         _socket.IOControl(ConnectionReset, no, null);
         _socket.IOControl(NetworkReset, no, null);
     }
+
+    /// <summary>Has the kernel, or the network card, cut what is longer than that.</summary>
+    private bool TryCut(int size) => TrySet(level: 17, OperatingSystem.IsWindows() ? 2 : 103, size);
 
     private void Set(int level, int name, int value) => _socket.SetRawSocketOption(level, name, BitConverter.GetBytes(value));
 
@@ -168,30 +173,41 @@ internal sealed class UdpSocket : UdpPort, IDisposable
 
     // ---- What leaves --------------------------------------------------------------------------------------------------
 
-    public override void Send(UdpRoom room, int length, UdpPeer to, Mark mark = Mark.None)
+    public override void Send(UdpRoom room, int length, int size, UdpPeer to, Mark mark = Mark.None)
     {
         using (room)
-            Send(room.Memory.Span[..length], to.Address);
+            Send(room.Memory.Span[..length], size, to.Address);
     }
 
-    public override void Send(ReadOnlySpan<byte> datagrams, UdpPeer to, Mark mark = Mark.None) => Send(datagrams, to.Address);
+    public override void Send(ReadOnlySpan<byte> datagram, UdpPeer to) => TrySend(datagram, to.Address);
 
     /// <summary>
     /// By the call that does not come back before the kernel has the datagrams, which it nearly always takes at once: it waits for <see cref="MostWait"/> at the most, and they are lost then. Those of
     /// .NET that are awaited share what they send with among all the threads that send by a socket, and one may take the address of another away (.NET 10 and 11: SendToAsync, with a SocketAddress).
     /// </summary>
-    private void Send(ReadOnlySpan<byte> datagrams, SocketAddress to)
+    private void Send(ReadOnlySpan<byte> datagrams, int size, SocketAddress to)
     {
-        if (datagrams.Length > QuicLink.LeastDatagram && _sendsTogether)
+        if (datagrams.Length <= QuicLink.LeastDatagram)
         {
-            SocketError error = TrySend(datagrams, to);
-            if (error is SocketError.Success or SocketError.TimedOut or SocketError.OperationAborted)
-                return;
-            _sendsTogether = false; // this network card does not cut them, nor does the kernel for it
+            TrySend(datagrams, to); // which nothing cuts, whatever others send meanwhile
+            return;
         }
 
-        for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(datagrams.Length, QuicLink.LeastDatagram)..])
-            TrySend(datagrams[..Math.Min(datagrams.Length, QuicLink.LeastDatagram)], to);
+        lock (_cutting) // where the socket cuts is the same for all that it sends
+        {
+            if (_cutsAt != size && TryCut(size))
+                _cutsAt = size;
+            if (datagrams.Length > size && _sendsTogether && _cutsAt == size)
+            {
+                SocketError error = TrySend(datagrams, to);
+                if (error is SocketError.Success or SocketError.TimedOut or SocketError.OperationAborted)
+                    return;
+                _sendsTogether &= error == SocketError.MessageSize; // else this network card does not cut them, nor does the kernel for it
+            }
+
+            for (; !datagrams.IsEmpty; datagrams = datagrams[Math.Min(datagrams.Length, size)..])
+                TrySend(datagrams[..Math.Min(datagrams.Length, size)], to);
+        }
     }
 
     private SocketError TrySend(ReadOnlySpan<byte> datagrams, SocketAddress to)

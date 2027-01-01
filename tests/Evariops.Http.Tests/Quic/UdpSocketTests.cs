@@ -13,9 +13,13 @@ public sealed class UdpSocketTests
 
     /// <summary>Many datagrams leave by one call where the kernel cuts them, and one by one elsewhere: they are the same.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Datagrams_leave_together_or_not(bool isTogether)
+    [InlineData(true, 1200)]
+    [InlineData(true, 1452)]
+    [InlineData(true, 16_200)]
+    [InlineData(false, 1200)]
+    [InlineData(false, 1452)]
+    [InlineData(false, 16_200)]
+    public async Task Datagrams_leave_together_or_not(bool isTogether, int size)
     {
         using UdpSocket socket = UdpSocket.Open(new IPEndPoint(IPAddress.Loopback, 0), 1)[0];
         Assert.True(socket.SendsTogether); // the kernel does so over the loopback
@@ -23,20 +27,47 @@ public sealed class UdpSocketTests
         using var client = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 1024 * 1024 };
         client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var to = new UdpPeer(new RingDatagramPath(client.LocalEndPoint!.Serialize()));
-        var sent = new byte[UdpPort.MostTogether * QuicLink.LeastDatagram];
+        var sent = new byte[UdpPort.MostTogether / size * size];
         new Random(1).NextBytes(sent);
-        foreach (int length in (int[])[1, 1200, 1201, 6000, 6500, sent.Length])
+        foreach (int length in (int[])[1, 1200, 1201, size, size + 1, 3 * size, 3 * size + 500, sent.Length])
         {
-            socket.Send(sent.AsSpan(0, length), to);
-            var came = new byte[2000];
-            for (int at = 0; at < length; at += 1200)
+            socket.Send(Room(sent.AsSpan(0, length)), length, size, to);
+            var came = new byte[size + 1];
+            for (int at = 0; at < length; at += size)
             {
                 int count = await client.ReceiveAsync(came, Cancelled);
-                Assert.Equal(sent.AsSpan(at, Math.Min(1200, length - at)), came.AsSpan(0, count));
+                Assert.Equal(sent.AsSpan(at, Math.Min(size, length - at)), came.AsSpan(0, count));
             }
         }
 
         Assert.Equal(isTogether, socket.SendsTogether);
+    }
+
+    private static UdpRoom Room(ReadOnlySpan<byte> datagrams)
+    {
+        UdpRoom room = UdpRoom.Take();
+        datagrams.CopyTo(room.Memory.Span);
+        return room;
+    }
+
+    /// <summary>Clients of one port take datagrams of several sizes: each is sent those of its own, whoever else is sent something meanwhile.</summary>
+    [Fact]
+    public async Task Many_send_at_once_each_of_its_own_size()
+    {
+        const int Each = 2_000;
+        using UdpSocket port = UdpSocket.Open(new IPEndPoint(IPAddress.Loopback, 0), 1)[0];
+        await Task.WhenAll(((int[])[1200, 1232, 1372, 1452, 8952, 16_200]).Select(size => Task.Run(() =>
+        {
+            using var client = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 1024 * 1024, ReceiveTimeout = 10_000 };
+            client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            var to = new UdpPeer(new RingDatagramPath(client.LocalEndPoint!.Serialize()));
+            byte[] came = new byte[size + 1];
+            for (int i = 0; i < Each; i++)
+            {
+                port.Send(UdpRoom.Take(), 2 * size + 1, size, to);
+                Assert.Equal((size, size, 1), (client.Receive(came), client.Receive(came), client.Receive(came)));
+            }
+        }, TestContext.Current.CancellationToken))).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
     }
 
     /// <summary>The sockets of a port share its clients, whoever they are.</summary>

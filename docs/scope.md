@@ -228,7 +228,7 @@ request be given up or the connection over, and counts for what the server holds
   what is short leaves with what else there is, and below 64 KB on .NET's sockets.
 - **A body that lasts, over TLS, when the cryptography is .NET's.** A record is encrypted with a byte more behind its text, which .NET wants in one piece, and what lasts is not written to. What the server makes has room for that
   byte, and AWS-LC takes a text in two pieces.
-- **A packet of QUIC**, which is put together from the frames that it holds. To encrypt 1,200 bytes from several places gains nothing over that.
+- **A packet of QUIC**, which is put together from the frames that it holds. To encrypt so few bytes from several places gains nothing over that.
 - **A body that comes over HTTP/2 or HTTP/3**, from the frames that it is cut into to the memory where it is read. Over HTTP/1.1, the kernel writes a large one where its handler reads it.
 - **A large JSON that is compressed**, which is joined for that.
 
@@ -278,7 +278,7 @@ library beside the server, which it knows and which does not know it: who has no
 | A connection: its frames, the handshake over them, and sessions, its streams and what each end may send, what came and what is told of it, the names of the client, its end | there and tested, without a network nor a clock: datagrams go in and out by calls. HTTP/3 is served over it so |
 | Losses (RFC 9002), how much is on its way at a time (CUBIC, RFC 9438, with the beginning of RFC 9406) and at what pace, and what else takes time: a client that has gone, a handshake that does not end, keys and names that are forgotten | there and tested, over paths that lose, delay and mix up what they carry, in a time that is made up; and with curl and OpenSSL, with datagrams that are lost for good |
 | Another address of the client, and somebody else who says that he is the client (RFC 9000, 9); what routers say (13.4) | there and tested, with clients that move at any moment over the same paths; and over the loopback, with the QUIC of OpenSSL behind a relay |
-| UDP, by io_uring where the system has it and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says: several ports at an address, that the kernel shares the clients among, and up to 54 datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, both ways, with the QUIC of OpenSSL, curl and Firefox as clients |
+| UDP, by io_uring where the system has it and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says: several ports at an address, that the kernel shares the clients among, and up to 64 KB of datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, both ways, with the QUIC of OpenSSL, curl and Firefox as clients |
 | Handlers run by the ring that received their request, as for HTTP/1.1 and HTTP/2 | to be measured first: the thread pool runs them |
 
 - **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, of which `X25519` alone is taken, where a server is told to take it.
@@ -299,7 +299,9 @@ library beside the server, which it knows and which does not know it: who has no
 - **The thread that receives answers what is short, and leaves the rest to the thread pool**: one client that is sent much does not keep the others of its port waiting, nor on io_uring
   the connections of its ring.
 - **A client does not hear that the server has restarted**: what would end its connection at once is made by a key of the process that had it. It finds out once nothing answers.
-- **A datagram has 1200 bytes**, which every path takes. Most take more, and to find how much (RFC 8899) is to come.
+- **Datagrams are as large as the path takes** (RFC 8899). Each path takes those of 1,200 bytes, which all begin with. Once a client has been sent ten full ones, a larger one leaves that holds nothing, and when the client has
+  it, those that follow are as large: 1,452 bytes over most of the Internet, 8,952 over the networks of data centres, 16,200 to a client, or a proxy, on the same machine. What does not get there is given up after three
+  times, and tried again after ten minutes. When the large ones are lost three times in a row, or nothing is heard of them, the small ones are taken again, as they are to a client that has moved to another host.
 - **How much of a path is used is a test**, not a measure: over the simulated ones that lose nothing by themselves, from 1 Mb/s to 1 Gb/s, one response has about nine tenths of it, or more, once
   it is under way. Where one packet in a thousand is lost for no reason, CUBIC gets much less, as it does for TCP.
 - **A packet that was made up costs an exception**: the AES-GCM of .NET has no other way to say that one does not open. A packet for a connection that there is not costs nothing.

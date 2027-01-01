@@ -77,7 +77,77 @@ public sealed class RecoveryTests : ITeller
         _now += 20_000;
         Hear(first + 9, first + 12);
         Assert.Equal(came < 0 ? 9 : 8, _lost.Count);
-        Assert.Equal(isLost, _recovery.Congestion.Window <= Congestion.LeastWindow + 4 * Size);
+        Assert.Equal(isLost, _recovery.Congestion.Window <= 2 * QuicLink.LeastDatagram + 4 * Size);
+    }
+
+    /// <summary>RFC 9000, 14.4: that a larger datagram did not get there says that the path does not take it, and not that it is full.</summary>
+    [Fact]
+    public void A_larger_datagram_that_is_lost_says_nothing_of_the_others()
+    {
+        _recovery.Size.Allow(65_527);
+        for (int i = 0; i < 10; i++)
+            _recovery.Size.Fill();
+        long window = _recovery.Congestion.Window;
+        for (int i = 0; i < 2; i++)
+        {
+            long number = _recovery.Next(Application);
+            _recovery.Try(_recovery.Size.Next(60_000, _now), _now);
+            Assert.Equal((1_452, number), (_recovery.Congestion.Flying, _recovery.Size.Asked));
+            for (int behind = 0; behind < 3; behind++)
+                Send();
+            _now += 20_000;
+            Hear(number + 1, number + 3);
+            Assert.Equal((0, PacketNumber.None), (_recovery.Congestion.Flying, _recovery.Size.Asked));
+            Assert.InRange(_recovery.Congestion.Window, window += 3 * Size, int.MaxValue); // it grows as ever
+        }
+
+        Assert.Empty(_lost);
+        _recovery.Try(_recovery.Size.Next(60_000, _now), _now);
+        _now += 20_000;
+        Hear(_recovery.Next(Application) - 1, _recovery.Next(Application) - 1);
+        Assert.Equal(1_452, _recovery.Size.Value);
+        _recovery.Try(_recovery.Size.Next(60_000, _now), _now);
+        _now += 20_000;
+        Hear(_recovery.Next(Application) - 1, _recovery.Next(Application) - 1);
+        Assert.Equal((16_200, true), (_recovery.Size.Value, _recovery.Congestion.Window >= 2 * 16_200)); // there is room for two of them
+    }
+
+    /// <summary>RFC 8899, 4.3: when the large ones are lost one time after the other, or nothing is heard of them, those that follow are as small as they were at first.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Large_ones_that_get_there_no_more_are_given_up(bool isAnyHeard)
+    {
+        _recovery.Size.Allow(1_500);
+        for (int i = 0; i < 10; i++)
+            _recovery.Size.Fill();
+        for (long number = _recovery.Next(Application); _recovery.Size.Value < 1_452; number++)
+        {
+            _recovery.Try(_recovery.Size.Next(60_000, _now), _now);
+            _now += 20_000;
+            Hear(number, number);
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(1_452, _recovery.Size.Value);
+            _now++;
+            _recovery.Send(Application, 1_452, isEliciting: true, _now);
+            if (isAnyHeard)
+            {
+                for (int small = 0; small < 3; small++)
+                    _recovery.Send(Application, 100, isEliciting: true, _now);
+                _now += 20_000;
+                Hear(_recovery.Next(Application) - 3, _recovery.Next(Application) - 1);
+            }
+            else
+            {
+                _now = _recovery.LookAt(maySend: true);
+                _recovery.Look(_now, maySend: true);
+            }
+        }
+
+        Assert.Equal(1_200, _recovery.Size.Value);
     }
 
     /// <summary>Sends until a number was left out, and gives it.</summary>
@@ -144,7 +214,7 @@ public sealed class RecoveryTests : ITeller
         _now += 20_000;
         Hear(first + 6, first + 9);
         Assert.Equal(5, _lost.Count);
-        Assert.InRange(_recovery.Congestion.Window, 0, Congestion.LeastWindow + 4 * Size);
+        Assert.InRange(_recovery.Congestion.Window, 0, 2 * QuicLink.LeastDatagram + 4 * Size);
     }
 
     /// <summary>What was sent and has come is forgotten, and its place taken by others: a connection that goes on for ever holds no more than one that began.</summary>
