@@ -1,9 +1,9 @@
-using System.Buffers;
 using System.Buffers.Text;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using Evariops.Formats.SimdJson;
+using Evariops.Http.Buffers;
 using Evariops.Http.Json;
 using Evariops.Http.Protocol;
 using Evariops.Http.Routing;
@@ -247,7 +247,7 @@ public readonly struct HttpRequest
     private async ValueTask CopyAsync(Stream destination, CancellationToken cancellationToken)
     {
         const int Most = 64 * 1024;
-        byte[] own = ArrayPool<byte>.Shared.Rent(Most); // a stream may still read what it was given when its caller has given up: that is never the memory of the server
+        byte[] own = Arrays.Shared.Rent(Most); // a stream may still read what it was given when its caller has given up: that is never the memory of the server
         while (await _exchange.Core.LendNextAsync().ConfigureAwait(false))
         {
             for (int at = 0, count; at < _exchange.Core.Body.Length; at += count)
@@ -258,6 +258,6 @@ public readonly struct HttpRequest
             }
         }
 
-        ArrayPool<byte>.Shared.Return(own); // and not when it has failed, for the same reason
+        Arrays.Shared.Return(own); // and not when it has failed, for the same reason
     }
 }

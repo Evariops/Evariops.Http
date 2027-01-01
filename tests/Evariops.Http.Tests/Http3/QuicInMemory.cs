@@ -2,9 +2,10 @@ using System.Buffers;
 using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
-using System.Threading.Tasks.Sources;
 using System.Text;
 using System.Threading.Channels;
+using System.Threading.Tasks.Sources;
+using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
 
@@ -321,7 +322,7 @@ internal sealed class QuicInMemoryStream(long id, bool isRequest, int window) : 
             }
 
             if (piece.Array is not null)
-                ArrayPool<byte>.Shared.Return(piece.Array); // the stream's to give back, once
+                Arrays.Shared.Return(piece.Array); // the stream's to give back, once
 
             goesOn(state);
             Interlocked.Decrement(ref stream._writes);
@@ -487,7 +488,7 @@ internal static class QuicPieces
     {
         if (bytes.IsEmpty)
             return stream.WriteAsync(new QuicPiece(default, IsLast: isLast));
-        byte[] array = ArrayPool<byte>.Shared.Rent(bytes.Length);
+        byte[] array = Arrays.Shared.Rent(bytes.Length);
         bytes.CopyTo(array);
         return stream.WriteAsync(new QuicPiece(array.AsMemory(0, bytes.Length), array, isLast));
     }

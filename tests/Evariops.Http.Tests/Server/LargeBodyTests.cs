@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using Evariops.Http.Buffers;
 
 namespace Evariops.Http.Tests.Server;
 
@@ -378,12 +379,12 @@ public abstract class LargeBodyTests
             await SendAsync(client, Asks("POST", "/gives/up", $"Content-Length: {MiB}\r\n"));
             await SendAsync(client, ones.AsMemory(0, 200_000));
             Assert.True(await client.ReceiveAsync(new byte[1000], late.Token) > 0);
-            byte[][] rented = [.. Enumerable.Range(0, 40).Select(static _ => ArrayPool<byte>.Shared.Rent(MiB))];
+            byte[][] rented = [.. Enumerable.Range(0, 40).Select(static _ => Arrays.Shared.Rent(MiB))];
             Array.ForEach(rented, static r => r.AsSpan().Clear());
             await SendAsync(client, ones.AsMemory(200_000));
             await Task.Delay(20, Cancelled);
             Assert.All(rented, static r => Assert.False(r.AsSpan().ContainsAnyExcept((byte)0)));
-            Array.ForEach(rented, static r => ArrayPool<byte>.Shared.Return(r));
+            Array.ForEach(rented, static r => Arrays.Shared.Return(r));
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Numerics;
+using Evariops.Http.Buffers;
 
 namespace Evariops.Http.Quic;
 
@@ -13,7 +14,7 @@ internal sealed class Outgoing(ArrayPool<byte>? pool = null)
         public long End => Start + Bytes.Length;
     }
 
-    private readonly ArrayPool<byte> _pool = pool ?? ArrayPool<byte>.Shared;
+    private readonly ArrayPool<byte> _pool = pool ?? Arrays.Shared;
     private readonly Queue<Piece> _pieces = new();
     private readonly Ranges _acknowledged = new(), _lost = new();
 

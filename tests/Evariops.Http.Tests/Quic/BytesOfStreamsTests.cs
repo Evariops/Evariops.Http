@@ -1,4 +1,5 @@
 using System.Buffers;
+using Evariops.Http.Buffers;
 using Evariops.Http.Quic;
 
 namespace Evariops.Http.Tests.Quic;
@@ -181,7 +182,7 @@ public sealed class BytesOfStreamsTests
             if (taken.Count > 3)
             {
                 taken[0].Array.AsSpan().Fill(0xEE); // whoever has it does with it what they like
-                ArrayPool<byte>.Shared.Return(taken[0].Array);
+                Arrays.Shared.Return(taken[0].Array);
                 taken.RemoveAt(0);
             }
         }

@@ -69,7 +69,7 @@ public readonly struct HttpResponse
     {
         ArgumentNullException.ThrowIfNull(value);
         byte[]? rented = null;
-        Span<byte> into = value.Length <= OnStack ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(value.Length);
+        Span<byte> into = value.Length <= OnStack ? stackalloc byte[OnStack] : rented = Arrays.Shared.Rent(value.Length);
         try
         {
             if (Ascii.FromUtf16(value, into, out int length) != OperationStatus.Done)
@@ -79,7 +79,7 @@ public readonly struct HttpResponse
         finally
         {
             if (rented is not null)
-                ArrayPool<byte>.Shared.Return(rented);
+                Arrays.Shared.Return(rented);
         }
     }
 
@@ -169,7 +169,7 @@ public readonly struct HttpResponse
         }
 
         int length = checked((int)body.Length);
-        byte[] whole = ArrayPool<byte>.Shared.Rent(length);
+        byte[] whole = Arrays.Shared.Rent(length);
         body.CopyTo(whole);
         _exchange.Core.RespondWith(contentType, whole.AsMemory(0, length), whole);
     }
@@ -209,7 +209,7 @@ public readonly struct HttpResponse
         const int OnStack = 512, MostPerChar = 3;
         if (text.Length > OnStack / MostPerChar)
         {
-            byte[] rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
+            byte[] rented = Arrays.Shared.Rent(Encoding.UTF8.GetByteCount(text));
             ReadOnlyMemory<byte> whole = rented.AsMemory(0, Encoding.UTF8.GetBytes(text, rented));
             if (isHtml)
                 ResponseCompression.RespondUnlessTold(_exchange.Core, "text/html; charset=utf-8"u8, whole, rented);
@@ -303,7 +303,7 @@ public readonly struct HttpResponse
     public ValueTask WriteAsync(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        byte[] rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(text));
+        byte[] rented = Arrays.Shared.Rent(Encoding.UTF8.GetByteCount(text));
         return _exchange.Core.WriteAsync(new BodyPiece(rented.AsMemory(0, Encoding.UTF8.GetBytes(text, rented)), rented));
     }
 

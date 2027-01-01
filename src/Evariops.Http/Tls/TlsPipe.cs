@@ -262,7 +262,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
                 return true;
             }
 
-            byte[] whole = ArrayPool<byte>.Shared.Rent(length);
+            byte[] whole = Arrays.Shared.Rent(length);
             try
             {
                 rest.Slice(0, length).CopyTo(whole);
@@ -270,7 +270,7 @@ internal sealed class TlsPipe : IDuplexPipe, IHandshakeCarrier
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(whole);
+                Arrays.Shared.Return(whole);
             }
         }
 

@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
+using Evariops.Http.Buffers;
 using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Hosting;
@@ -49,10 +50,10 @@ internal readonly struct ProxyHeader
         if (came.IsSingleSegment)
             return Read(came.FirstSpan, out header);
         int length = (int)Math.Min(came.Length, Most);
-        byte[] whole = ArrayPool<byte>.Shared.Rent(length);
+        byte[] whole = Arrays.Shared.Rent(length);
         came.Slice(0, length).CopyTo(whole);
         Answer answer = Read(whole.AsSpan(0, length), out header);
-        ArrayPool<byte>.Shared.Return(whole);
+        Arrays.Shared.Return(whole);
         return answer;
     }
 

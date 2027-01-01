@@ -1,4 +1,4 @@
-using System.Buffers;
+using Evariops.Http.Buffers;
 
 namespace Evariops.Http.Quic;
 
@@ -69,10 +69,10 @@ internal sealed class Incoming
         int needed = (int)(end - Read), held = (int)(_end - Read);
         if (_start + needed <= _bytes.Length)
             return;
-        byte[] into = needed <= _bytes.Length ? _bytes : ArrayPool<byte>.Shared.Rent(Math.Max(needed, Math.Min(2 * _bytes.Length, 1 << 20)));
+        byte[] into = needed <= _bytes.Length ? _bytes : Arrays.Shared.Rent(Math.Max(needed, Math.Min(2 * _bytes.Length, 1 << 20)));
         _bytes.AsSpan(_start, held).CopyTo(into);
         if (into != _bytes && _bytes.Length > 0)
-            ArrayPool<byte>.Shared.Return(_bytes);
+            Arrays.Shared.Return(_bytes);
         _bytes = into;
         _start = 0;
     }
@@ -89,7 +89,7 @@ internal sealed class Incoming
             return default;
         if (behind > count)
         {
-            array = ArrayPool<byte>.Shared.Rent(count);
+            array = Arrays.Shared.Rent(count);
             Bytes.CopyTo(array);
             Consume(count);
             return array.AsMemory(0, count);
@@ -97,7 +97,7 @@ internal sealed class Incoming
 
         array = _bytes;
         ReadOnlyMemory<byte> piece = array.AsMemory(_start, count);
-        _bytes = behind == 0 ? [] : ArrayPool<byte>.Shared.Rent(behind);
+        _bytes = behind == 0 ? [] : Arrays.Shared.Rent(behind);
         array.AsSpan(_start + count, behind).CopyTo(_bytes);
         _start = 0;
         Read += count;
@@ -117,7 +117,7 @@ internal sealed class Incoming
     public void Release()
     {
         if (_bytes.Length > 0)
-            ArrayPool<byte>.Shared.Return(_bytes);
+            Arrays.Shared.Return(_bytes);
         _bytes = [];
         _start = 0;
         _behind.Clear();

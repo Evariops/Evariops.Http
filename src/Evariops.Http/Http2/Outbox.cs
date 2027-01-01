@@ -114,7 +114,7 @@ internal sealed class Outbox(bool isReadLater) : IKeepsArrays
         if (_count > 0)
             Array.Clear(_pieces, 0, _count); // which would have the memory of others live on
         foreach (byte[] array in _arrays)
-            ArrayPool<byte>.Shared.Return(array);
+            Arrays.Shared.Return(array);
         _arrays.Clear();
         long rests = _rests;
         _ofPieces = Held = _rests = _count = _inPieces = 0;

@@ -77,17 +77,17 @@ internal sealed class PooledBuffer : IBufferWriter<byte>
         _start = _end = 0;
         if (_bytes.Length == 0)
             return;
-        ArrayPool<byte>.Shared.Return(_bytes);
+        Arrays.Shared.Return(_bytes);
         _bytes = [];
     }
 
     private void Grow(int size)
     {
         int length = Length;
-        byte[] larger = ArrayPool<byte>.Shared.Rent(Math.Max(checked(length + size), Math.Min(Math.Max(4096, length * 2), 1 << 30)));
+        byte[] larger = Arrays.Shared.Rent(Math.Max(checked(length + size), Math.Min(Math.Max(4096, length * 2), 1 << 30)));
         _bytes.AsSpan(_start, length).CopyTo(larger);
         if (_bytes.Length > 0)
-            ArrayPool<byte>.Shared.Return(_bytes);
+            Arrays.Shared.Return(_bytes);
         _bytes = larger;
         _start = 0;
         _end = length;

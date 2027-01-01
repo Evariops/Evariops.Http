@@ -60,7 +60,7 @@ internal sealed class Unsent : IBufferWriter<byte>
     {
         int had = _open?.Length ?? 0;
         Close();
-        return _open = ArrayPool<byte>.Shared.Rent(Math.Max(size, Math.Clamp(2 * had, LeastArray, MostArray)));
+        return _open = Arrays.Shared.Rent(Math.Max(size, Math.Clamp(2 * had, LeastArray, MostArray)));
     }
 
     /// <summary>Nothing more is written to the array.</summary>
@@ -71,7 +71,7 @@ internal sealed class Unsent : IBufferWriter<byte>
         if (_end > 0)
             Add(array.AsMemory(0, _end), array);
         else
-            ArrayPool<byte>.Shared.Return(array);
+            Arrays.Shared.Return(array);
         (_open, _end) = (null, 0);
     }
 
@@ -136,7 +136,7 @@ internal sealed class Unsent : IBufferWriter<byte>
     public static void GiveBack(byte[]? array)
     {
         if (array is { Length: > 0 })
-            ArrayPool<byte>.Shared.Return(array);
+            Arrays.Shared.Return(array);
     }
 
     // ---- Sent -----------------------------------------------------------------------------------------------
@@ -208,7 +208,7 @@ internal sealed class Unsent : IBufferWriter<byte>
     public byte[] Join()
     {
         Close();
-        byte[] whole = ArrayPool<byte>.Shared.Rent(checked((int)Length));
+        byte[] whole = Arrays.Shared.Rent(checked((int)Length));
         int at = 0;
         for (int i = _first; i < _first + _count; i++)
         {
@@ -229,7 +229,7 @@ internal sealed class Unsent : IBufferWriter<byte>
             if (first.IsShown)
                 leaving!.Keep(array, first.Bytes.Length);
             else
-                ArrayPool<byte>.Shared.Return(array);
+                Arrays.Shared.Return(array);
         }
 
         Remove();

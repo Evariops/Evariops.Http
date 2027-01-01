@@ -480,7 +480,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         if (_buffer.IsEmpty)
             return 0;
         int limit = watch.Limits.MaxRequestHeadersTotalSize, most = (int)Math.Min(_buffer.Length, limit + 4);
-        byte[] rented = ArrayPool<byte>.Shared.Rent(most);
+        byte[] rented = Arrays.Shared.Rent(most);
         try
         {
             Span<byte> text = rented.AsSpan(0, most);
@@ -503,7 +503,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            Arrays.Shared.Return(rented);
         }
     }
 

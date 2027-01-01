@@ -40,9 +40,9 @@ public sealed class SharedMemory : IDisposable
         })
         .Map(Verb.Get, "/large", static exchange =>
         {
-            byte[] large = ArrayPool<byte>.Shared.Rent(Megabyte);
+            byte[] large = Arrays.Shared.Rent(Megabyte);
             exchange.Response.Send("application/octet-stream"u8, large.AsSpan(0, Megabyte));
-            ArrayPool<byte>.Shared.Return(large);
+            Arrays.Shared.Return(large);
             return default;
         })
         .Map(Verb.Get, "/smaller", static exchange =>
@@ -555,5 +555,23 @@ public sealed class SharedMemory : IDisposable
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    /// <summary>What nobody uses is not kept for ever: the collector has it, when it has gone through everything.</summary>
+    [Fact]
+    public void What_is_not_used_is_given_up()
+    {
+        int made = 0;
+        var spare = new Spare<object>(() =>
+        {
+            made++;
+            return new object();
+        }, most: 2);
+        spare.Give(new object());
+        spare.Give(spare.Take());
+        Assert.Equal(0, made);
+        Unused.Give();
+        spare.Take();
+        Assert.Equal(1, made);
     }
 }

@@ -465,7 +465,7 @@ internal sealed class Http2Connection
         int length = LengthOf(header);
         if (buffer.Length < FrameHeader + length)
             return false;
-        byte[] payload = ArrayPool<byte>.Shared.Rent(length);
+        byte[] payload = Arrays.Shared.Rent(length);
         try
         {
             buffer.Slice(FrameHeader, length).CopyTo(payload);
@@ -473,7 +473,7 @@ internal sealed class Http2Connection
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(payload);
+            Arrays.Shared.Return(payload);
         }
 
         buffer = buffer.Slice(FrameHeader + length);

@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using Evariops.Http.Buffers;
 using Evariops.Http.Http3;
@@ -149,7 +148,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
             if (_turn.WriteError is not null || _turn.Ends)
             {
                 if (array is not null)
-                    ArrayPool<byte>.Shared.Return(array);
+                    Arrays.Shared.Return(array);
                 throw _turn.WriteError is null ? new InvalidOperationException("The stream has ended.") : new IOException(_turn.WriteError.Message, _turn.WriteError);
             }
 
@@ -157,7 +156,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
             {
                 _out.Write(bytes.Span);
                 if (array is not null)
-                    ArrayPool<byte>.Shared.Return(array);
+                    Arrays.Shared.Return(array);
             }
             else
             {

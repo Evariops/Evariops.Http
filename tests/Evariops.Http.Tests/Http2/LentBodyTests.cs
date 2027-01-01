@@ -73,11 +73,11 @@ public sealed class LentBodyTests
     {
         for (int size = 4096; size <= 1 << 20; size *= 2)
         {
-            byte[][] arrays = [.. Enumerable.Range(0, 20).Select(_ => ArrayPool<byte>.Shared.Rent(size))];
+            byte[][] arrays = [.. Enumerable.Range(0, 20).Select(_ => Arrays.Shared.Rent(size))];
             foreach (byte[] array in arrays)
                 array.AsSpan().Fill((byte)'z');
             foreach (byte[] array in arrays)
-                ArrayPool<byte>.Shared.Return(array);
+                Arrays.Shared.Return(array);
         }
     }
 

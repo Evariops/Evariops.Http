@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -241,7 +240,7 @@ public static class StaticFiles
             return;
         }
 
-        byte[] piece = ArrayPool<byte>.Shared.Rent(Piece);
+        byte[] piece = Arrays.Shared.Rent(Piece);
         try
         {
             using OpenFile file = Open(path.AsSpan(0, isVariant ? path.Length : path.Length - Brotli.Length), isVariant);
@@ -257,7 +256,7 @@ public static class StaticFiles
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(piece);
+            Arrays.Shared.Return(piece);
             HeldBytes.Give(Piece);
         }
 
@@ -311,7 +310,7 @@ public static class StaticFiles
                     continue;
                 }
 
-                piece ??= ArrayPool<byte>.Shared.Rent(Piece);
+                piece ??= Arrays.Shared.Rent(Piece);
                 Memory<byte> room = piece.AsMemory(0, (int)Math.Min(Piece, end - at)); // of what was told, whatever is added to it meanwhile
                 count = OperatingSystem.IsLinux() && exchange.Watch.IsServedByRing ? await file.Source.ReadAsync(at, room, next: end - at - room.Length).ConfigureAwait(false)
                     : at == from ? RandomAccess.Read(file.Handle, room.Span, at)
@@ -327,7 +326,7 @@ public static class StaticFiles
         finally
         {
             if (piece is not null)
-                ArrayPool<byte>.Shared.Return(piece); // it was not written
+                Arrays.Shared.Return(piece); // it was not written
             End(file, isCounted);
         }
     }

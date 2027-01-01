@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Evariops.Http.Buffers;
+using Evariops.IO.Rings;
 
 namespace Evariops.Http.Tests;
 
@@ -61,5 +62,31 @@ public sealed class SpareTests
         var taken = new ConcurrentBag<Tool>(Enumerable.Range(0, 1000).Select(_ => spare.Take()));
         Assert.InRange(made, 1000 - 2 * Environment.ProcessorCount, 1000);
         Assert.Equal(1000, taken.Distinct().Count());
+    }
+
+    /// <summary>A ring has its own, and what was made for it serves it again.</summary>
+    [Fact]
+    public async Task A_ring_makes_no_more_than_it_needs_at_once()
+    {
+        int made = 0;
+        var spare = new Spare<Tool>(() =>
+        {
+            Interlocked.Increment(ref made);
+            return new Tool();
+        }, most: 4);
+        await using var rings = new RingPool(new RingPoolOptions { Rings = 1 });
+        await rings.Run(() =>
+        {
+            for (int i = 0; i < 1000; i++)
+            {
+                (Tool one, Tool other) = (spare.Take(), spare.Take());
+                Assert.NotSame(one, other);
+                spare.Give(one);
+                spare.Give(other);
+            }
+
+            return default;
+        });
+        Assert.Equal(2, made);
     }
 }

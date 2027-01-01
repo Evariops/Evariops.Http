@@ -1,11 +1,11 @@
 using System.Buffers;
 using System.Buffers.Text;
 using System.Text;
+using Evariops.Http.Buffers;
+using Evariops.Http.Protocol;
 using ManagedCompressions.Brotli;
 using ManagedCompressions.Zlib;
 using ManagedCompressions.Zstd;
-using Evariops.Http.Buffers;
-using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Compression;
 
@@ -88,7 +88,7 @@ internal static class ResponseCompression
         if (coding == Coding.None)
             return false;
 
-        byte[] into = ArrayPool<byte>.Shared.Rent(coding switch
+        byte[] into = Arrays.Shared.Rent(coding switch
         {
             Coding.Zstandard => ZstdCompressor.GetMaxCompressedLength(body.Length),
             Coding.Brotli => BrotliCompressor.GetMaxCompressedLength(body.Length),
@@ -98,7 +98,7 @@ internal static class ResponseCompression
         exchange.AddKnown("vary"u8, "accept-encoding"u8);
         if (!isDone)
         {
-            ArrayPool<byte>.Shared.Return(into);
+            Arrays.Shared.Return(into);
             return false;
         }
 

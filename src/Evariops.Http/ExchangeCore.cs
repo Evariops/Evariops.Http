@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
@@ -542,10 +541,10 @@ internal abstract class ExchangeCore
     {
         const int OnStack = 512;
         byte[]? rented = null;
-        Span<byte> into = location.Length <= OnStack / UriText.MostPerChar ? stackalloc byte[OnStack] : rented = ArrayPool<byte>.Shared.Rent(location.Length * UriText.MostPerChar);
+        Span<byte> into = location.Length <= OnStack / UriText.MostPerChar ? stackalloc byte[OnStack] : rented = Arrays.Shared.Rent(location.Length * UriText.MostPerChar);
         WriteField("location"u8, into[..UriText.WriteReference(location, into)]);
         if (rented is not null)
-            ArrayPool<byte>.Shared.Return(rented);
+            Arrays.Shared.Return(rented);
     }
 
     // ---- A response that is there whole ---------------------------------------------------------------------
