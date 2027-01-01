@@ -17,21 +17,34 @@ internal sealed class DotNetCryptography : TlsCryptography
 
     internal override TlsHash NewHash(HashAlgorithmName hash) => new Hash(hash);
 
-    internal override void Hmac(HashAlgorithmName hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> bytes, Span<byte> into) => CryptographicOperations.HmacData(hash, key, bytes, into);
+    // ---- What makes secrets, and cleans behind it ---------------------------------------------------------------
 
-    internal override void Extract(HashAlgorithmName hash, ReadOnlySpan<byte> secret, ReadOnlySpan<byte> salt, Span<byte> into) => HKDF.Extract(hash, secret, salt, into);
+    internal override void Hmac(HashAlgorithmName hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> bytes, Span<byte> into)
+    {
+        CryptographicOperations.HmacData(hash, key, bytes, into);
+        Registers.Clean();
+    }
 
-    internal override void Expand(HashAlgorithmName hash, ReadOnlySpan<byte> secret, ReadOnlySpan<byte> info, Span<byte> into) => HKDF.Expand(hash, secret, into, info);
+    internal override void Extract(HashAlgorithmName hash, ReadOnlySpan<byte> secret, ReadOnlySpan<byte> salt, Span<byte> into)
+    {
+        HKDF.Extract(hash, secret, salt, into);
+        Registers.Clean();
+    }
 
-    // ---- The exchange of keys ---------------------------------------------------------------------------------
+    internal override void Expand(HashAlgorithmName hash, ReadOnlySpan<byte> secret, ReadOnlySpan<byte> info, Span<byte> into)
+    {
+        HKDF.Expand(hash, secret, into, info);
+        Registers.Clean();
+    }
 
     internal override bool TryEncapsulate(MLKemAlgorithm algorithm, ReadOnlySpan<byte> theirs, Span<byte> ciphertext, Span<byte> secret)
     {
         const int Seed = 32;
         if (!IsKey(theirs[..^Seed]))
             return false;
-        using MLKem key = MLKem.ImportEncapsulationKey(algorithm, theirs);
-        key.Encapsulate(ciphertext, secret);
+        using (MLKem key = MLKem.ImportEncapsulationKey(algorithm, theirs))
+            key.Encapsulate(ciphertext, secret);
+        Registers.CleanFar();
         return true;
     }
 
@@ -57,18 +70,22 @@ internal sealed class DotNetCryptography : TlsCryptography
 
     internal override bool TryAgreeX25519(ReadOnlySpan<byte> theirs, Span<byte> ours, Span<byte> secret)
     {
-        using X25519DiffieHellman key = X25519DiffieHellman.GenerateKey();
-        key.ExportPublicKey(ours);
-        try
+        using (X25519DiffieHellman key = X25519DiffieHellman.GenerateKey())
         {
-            key.DeriveRawSecretAgreement(theirs, secret);
-        }
-        catch (CryptographicException)
-        {
-            return false;
+            key.ExportPublicKey(ours);
+            try
+            {
+                key.DeriveRawSecretAgreement(theirs, secret);
+            }
+            catch (CryptographicException)
+            {
+                return false;
+            }
         }
 
-        return secret.ContainsAnyExcept((byte)0);
+        bool isOne = secret.ContainsAnyExcept((byte)0);
+        Registers.CleanFar();
+        return isOne;
     }
 #else
     private static bool HasX25519 => false;

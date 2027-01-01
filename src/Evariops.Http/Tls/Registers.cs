@@ -2,18 +2,25 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using X86 = System.Runtime.Intrinsics.X86;
 
-namespace Evariops.Http.AwsLc;
+namespace Evariops.Http.Tls;
 
 /// <summary>
-/// The registers of the processor, where the library leaves the last secret that it made: it cleans its memory, and not these. .NET puts them on the stack, where nobody cleans them: those of parameters when what is called
-/// next is not compiled yet, or was called often enough to be made better, and the first ones when the call comes back while .NET collects its memory.
+/// The registers of the processor, where a library of cryptography leaves the last secret that it made: it cleans its memory, and not these. They get to the stack, where nobody cleans them: .NET puts those of parameters there
+/// when what is called next is not compiled yet, or was called often enough to be made better, and the first ones when the call comes back while it collects its memory; and the system puts all of them there when it looks for what a
+/// library calls.
 /// </summary>
 internal static class Registers
 {
-    private const int Under = 512; // .NET 10 and 11 put them within 200 bytes, whether the code is optimized or not
+    private const int Under = 512, FarUnder = 16 * 1024; // .NET 10 and 11 put them within 200 bytes, whether the code is optimized or not
 
     [InlineArray(Under)]
     private struct Room
+    {
+        private byte _first;
+    }
+
+    [InlineArray(FarUnder)]
+    private struct LargeRoom
     {
         private byte _first;
     }
@@ -35,6 +42,17 @@ internal static class Registers
             CleanNumbers(0, 0, 0, 0); // on x64, it has four registers for the first four parameters, of either kind and not of both
         Unsafe.SkipInit(out Room room);
         CryptographicOperations.ZeroMemory(room); // which is never left out, as what nobody reads may be
+    }
+
+    /// <summary>The same behind a call of .NET, which has made others before it came back: they may have put them far below.</summary>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    public static void CleanFar(double a = 0, double b = 0, double c = 0, double d = 0, double e = 0, double f = 0, double g = 0, double h = 0, nint i = 0, nint j = 0, nint k = 0, nint l = 0, nint m = 0, nint n = 0, nint o = 0, nint p = 0)
+    {
+        if (OperatingSystem.IsWindows())
+            CleanNumbers(0, 0, 0, 0);
+        Unsafe.SkipInit(out LargeRoom room);
+        CryptographicOperations.ZeroMemory(room);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]

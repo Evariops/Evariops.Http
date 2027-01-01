@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Evariops.Http.Tls;
 using Microsoft.Win32.SafeHandles;
 
 namespace Evariops.Http.AwsLc;

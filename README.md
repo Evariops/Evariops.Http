@@ -193,7 +193,7 @@ don't pass, with the reasons.
 ## Before you get attached
 
 - **It is for today's systems.** On Linux that's the latest long-term kernel, 6.18 today; on Windows it's 11 24H2 and Server 2025. Older ones may work, but nobody looks after them. Linux is where it is fast: io_uring has no
-  equivalent on Windows, where connections use .NET's sockets. Windows and arm64 are new, and we haven't run the tests there yet.
+  equivalent on Windows, where connections use .NET's sockets. The CI runs the tests on both, on x64 and on arm64.
 - **TLS is 1.3 with a post-quantum key exchange, or nothing, unless you ask for less.** That is on purpose, and it has a price: browsers older than Chrome and Edge 131, Firefox 132 or
   Safari 26 are turned away. By Cloudflare's count, that is still over a quarter of browser traffic.
 - **Post-quantum by default means .NET 11**, or .NET 10 with `Evariops.Http.AwsLc`: the key exchange of browsers needs it. If you're stuck with older clients, `.UseKeyExchanges(TlsKeyExchanges.PostQuantum | TlsKeyExchanges.X25519)` takes them, but what they send isn't

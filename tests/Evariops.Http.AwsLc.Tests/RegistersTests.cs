@@ -98,18 +98,58 @@ public sealed unsafe class RegistersTests
         };
         if (what == "X25519")
             one = new byte[32];
+        Look(does, secret, key, rounds, into, less);
+        kept.ForEach(static k => k.Dispose());
+    }
+
+    private static void Look(Action does, params byte[][] secrets)
+    {
         delegate*<void> seeVectors = s_seeVectors, seeNumbers = s_seeNumbers;
         for (int i = 0; i < 3; i++)
         {
             does();
             seeVectors();
-            Assert.False(IsSeen(secret, key, rounds, into, less), "It is in the registers of vectors.");
+            Assert.False(IsSeen(secrets), "It is in the registers of vectors.");
             does();
             seeNumbers();
-            Assert.False(IsSeen(secret, key, rounds, into, less), "It is in the registers of numbers.");
+            Assert.False(IsSeen(secrets), "It is in the registers of numbers.");
+        }
+    }
+
+    public static TheoryData<string> OfDotNet => ["HMAC", "HKDF-Extract", "HKDF-Expand", "HKDF-Expand, less than a hash", "HKDF-Expand, SHA-256", "ML-KEM-768", "ML-KEM-1024", "X25519"];
+
+    /// <summary>The same of what .NET calls for a server that is told nothing: OpenSSL leaves as much there, and so may Windows.</summary>
+    [Theory]
+    [MemberData(nameof(OfDotNet))]
+    public void No_call_of_dot_NET_leaves_a_secret_in_the_registers(string what)
+    {
+        TlsCryptography system = TlsCryptography.OfSystem;
+        Assert.SkipUnless(what[0] != 'M' || MLKem.IsSupported, "This system has no ML-KEM.");
+        Assert.SkipUnless(what[0] != 'X' || system.Supports(TlsKeyExchanges.X25519), "X25519 comes with .NET 11.");
+        byte[] secret = RandomNumberGenerator.GetBytes(48), text = RandomNumberGenerator.GetBytes(48), into = new byte[48], less = new byte[what.EndsWith("SHA-256", StringComparison.Ordinal) ? 16 : 32], share = new byte[32], point = [9, .. new byte[31]];
+        Action does;
+        if (what[0] == 'M')
+        {
+            MLKemAlgorithm algorithm = what == "ML-KEM-768" ? MLKemAlgorithm.MLKem768 : MLKemAlgorithm.MLKem1024;
+            using MLKem key = MLKem.GenerateKey(algorithm);
+            byte[] theirs = key.ExportEncapsulationKey(), ciphertext = new byte[algorithm.CiphertextSizeInBytes];
+            does = () => system.TryEncapsulate(algorithm, theirs, ciphertext, less);
+        }
+        else
+        {
+            does = what switch
+            {
+                "HMAC" => () => system.Hmac(HashAlgorithmName.SHA384, secret, text, into),
+                "HKDF-Extract" => () => system.Extract(HashAlgorithmName.SHA384, secret, text, into),
+                "HKDF-Expand" => () => system.Expand(HashAlgorithmName.SHA384, secret, text, into),
+                "HKDF-Expand, less than a hash" => () => system.Expand(HashAlgorithmName.SHA384, secret, text, less),
+                "HKDF-Expand, SHA-256" => () => system.Expand(HashAlgorithmName.SHA256, secret, text, less),
+                "X25519" => () => system.TryAgreeX25519(point, share, less),
+                _ => throw new NotSupportedException(what),
+            };
         }
 
-        kept.ForEach(static k => k.Dispose());
+        Look(does, secret, into, less);
     }
 
     /// <summary>A call that comes back while .NET collects its memory waits for that, and .NET puts the first registers aside meanwhile, on the stack.</summary>

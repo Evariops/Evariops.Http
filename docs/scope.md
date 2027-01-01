@@ -67,7 +67,7 @@ server slower than it was is not taken.
 - **OpenAPI**: nothing describes the routes. The generator sees what their handlers take and return, and most statuses by the `Reply` that they make; attributes could say the rest.
 - **WebSockets**: no subprotocol.
 - **TLS**: no client certificate.
-- **Windows and arm64, tried**: both are written for, and built. The tests were run on neither yet: the CI does it (`.github/workflows/ci.yml`), and what it finds is to be put right first. AWS-LC was made on neither, which a release needs.
+- **AWS-LC on Windows and arm64**: it was made on neither yet, which a release needs. The rest is tried there by the CI, on Linux and on Windows, on x64 and on arm64 (`.github/workflows/ci.yml`). No load was ever measured there.
 
 ## What a release waits for
 
