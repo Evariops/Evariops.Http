@@ -27,6 +27,9 @@ internal sealed class Incoming
         Read = Ready = _end = 0;
     }
 
+    /// <summary>Whether it came with many holes, and there is the memory for them still.</summary>
+    public bool WasLong { get; private set; }
+
     /// <summary>What may be read.</summary>
     public ReadOnlySpan<byte> Bytes => _bytes.AsSpan(_start, (int)(Ready - Read));
 
@@ -47,6 +50,7 @@ internal sealed class Incoming
         if (offset > Ready)
         {
             _behind.Add(offset, end);
+            WasLong |= _behind.Count > Ranges.Many;
             if (_behind.Count > MostHoles)
                 throw new QuicException(QuicError.Internal, "What comes has more holes than are kept.");
             return;

@@ -849,7 +849,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <summary>Nobody knows anything of the stream any more: it may be another.</summary>
     public void Keep(QuicStream stream)
     {
-        if (_spareStreams.Count < MostSpare)
+        if (_spareStreams.Count < MostSpare && stream.IsLight)
             _spareStreams.Push(stream);
     }
 

@@ -62,6 +62,76 @@ public sealed class QuicStreams(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>
         Assert.Empty(client.Ends);
     }
 
+    /// <summary>The bytes of a response are lost, and its end comes, by a packet of its own: the client has them in the end, whether another request began meanwhile or not.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task What_is_lost_before_the_end_is_sent_again(bool servedBefore, bool anotherBegins)
+    {
+        const int Length = 100;
+        QuicClient client = Connect();
+        long id = 0;
+        if (servedBefore)
+        {
+            (IQuicStream before, _) = await ServeAsync(client, id, Length); // as long as the next
+            before.Leave();
+            client.HearAll();
+            id += 4;
+        }
+
+        int lost = client.Datagrams.Count;
+        client.IsLost = at => at == lost;
+        client.Say(QuicClient.Stream(id, 0, [1], isLast: true));
+        IQuicStream stream = await AcceptAsync(client);
+        await stream.ReadAsync();
+        byte[] sent = QuicClient.Random(Length);
+        await stream.WriteAsync(sent, isLast: false);
+        client.Hear();
+        Assert.Equal(lost + 1, client.Datagrams.Count);
+        await stream.WriteAsync(Array.Empty<byte>(), isLast: true);
+        await stream.DisposeAsync();
+        stream.Leave();
+        client.Hear();
+        client.Say(client.Acknowledgment(Application)); // of the end
+        if (anotherBegins)
+            await ServeAsync(client, id + 4, Length);
+        for (int i = 0; i < 20 && !client.IsEnded(id); i++)
+        {
+            client.Now = Math.Max(client.Now + Trip, Math.Min(client.Link.LookAt, client.Now + 1_000_000));
+            client.AcknowledgeAll();
+        }
+
+        Assert.True(client.IsEnded(id));
+        Assert.Equal(sent, client.Sent(id).Bytes);
+        Assert.Empty(client.Ends);
+    }
+
+    /// <summary>A stream that came in a thousand pieces, the last first, has memory for as many: it is not kept for another, or a client would have the server hold that of all its streams, and nobody count it.</summary>
+    [Fact]
+    public async Task One_that_had_much_to_remember_is_not_kept()
+    {
+        const int Pieces = 900, Together = 100;
+        QuicClient client = Connect();
+        for (int from = 0; from < Pieces; from += Together)
+            client.Say([.. Enumerable.Range(from, Together).SelectMany(static i => QuicClient.Stream(0, 2 * i + 1, [1]))]);
+        client.Say(QuicClient.Stream(0, 0, new byte[1000]));
+        client.Say(QuicClient.Stream(0, 1000, new byte[2 * Pieces - 1000], isLast: true));
+        IQuicStream stream = await AcceptAsync(client);
+        while (!stream.IsEnded)
+            await stream.ReadAsync();
+        await stream.WriteAsync(new byte[] { 1 }, isLast: true);
+        await stream.DisposeAsync();
+        stream.Leave();
+        client.HearAll();
+        (IQuicStream second, _) = await ServeAsync(client, 4, 1);
+        Assert.NotSame(stream, second);
+        second.Leave();
+        client.HearAll();
+        (IQuicStream third, _) = await ServeAsync(client, 8, 1);
+        Assert.Same(second, third);
+    }
+
     /// <summary>Whoever serves a stream may still call it once the client has all of it: it is no other before he has left it, nor before the client has all.</summary>
     [Theory]
     [InlineData(false, true)]

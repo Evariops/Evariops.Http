@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using Evariops.Http.Hosting;
 using Evariops.Http.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
+using Evariops.IO.Rings;
 using Evariops.IO.Rings.Network;
 using static Evariops.Http.Tests.Http3.Http3Client;
 
@@ -20,6 +22,49 @@ public sealed class UdpPortTests : IAsyncDisposable
         private int _here;      // calls, since it began to
 
         public int Sent, SentHere, MostHere, Largest;
+
+        /// <summary>A ring, for the alarms of the thread that receives.</summary>
+        public RingPool? Rings;
+        public readonly ConcurrentQueue<(TimeSpan After, RingAlarm Alarm)> Alarms = new();
+        public int AskedElsewhere;
+        public volatile bool IsIdle; // it takes nothing meanwhile
+
+        public override bool IsRing => Rings is not null;
+
+        public override void Serve(Action<object?> action, object? state)
+        {
+            try
+            {
+                _ = Rings!.Run(() =>
+                {
+                    action(state);
+                    return default;
+                });
+            }
+            catch (ObjectDisposedException)
+            {
+                // The test is over, and a timer of the connection has still rung
+            }
+        }
+
+        public override RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state)
+        {
+            RingAlarm? alarm = Rings is null ? null : RingAlarm.TrySet(after, action, state); // it is its ring that calls
+            if (Rings is not null && Volatile.Read(ref _answering) == Environment.CurrentManagedThreadId)
+            {
+                Rings.Run(() =>
+                {
+                    alarm = RingAlarm.TrySet(after, action, state);
+                    return default;
+                }).Wait();
+            }
+
+            if (alarm is null)
+                Interlocked.Increment(ref AskedElsewhere);
+            else
+                Alarms.Enqueue((after, alarm));
+            return alarm;
+        }
 
         public Port() => _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
 
@@ -52,7 +97,7 @@ public sealed class UdpPortTests : IAsyncDisposable
             var from = new SocketAddress(AddressFamily.InterNetwork);
             while (!stops.IsCancellationRequested)
             {
-                if (!_socket.Poll(1000, SelectMode.SelectRead))
+                if (IsIdle || !_socket.Poll(1000, SelectMode.SelectRead))
                     continue;
                 while (_socket.Available > 0)
                     endpoint.Take(this, datagram.AsSpan(0, _socket.ReceiveFrom(datagram, SocketFlags.None, from)), new RingDatagramPath(from));
@@ -123,6 +168,64 @@ public sealed class UdpPortTests : IAsyncDisposable
         Assert.InRange(_port.SentHere, 1, _port.Sent - 1);
         Assert.InRange(_port.MostHere, 1, 2); // and never more, however much the handler has to say meanwhile
         Assert.Equal(QuicLink.LeastDatagram, _port.Largest); // which is what this client has room for
+    }
+
+    /// <summary>
+    /// Another thread that has something sent has a time of its own to keep, and a timer for it: the alarm of the ring stays as it is. Cancelled from there it would lie in the ring until its time, with one more for each piece
+    /// that a handler sends.
+    /// </summary>
+    [Fact]
+    public async Task An_alarm_of_the_ring_is_left_to_it()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "There are rings on Linux alone.");
+        await using var rings = new RingPool(new RingPoolOptions { Rings = 1 });
+        _port.Rings = rings;
+        var goesOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Router router = new Router().Map(Verb.Get, "/", async exchange =>
+        {
+            exchange.Response.Start("text/plain"u8, -1);
+            await exchange.Response.WriteAsync("first"u8.ToArray());
+            await exchange.Response.FlushAsync();
+            await goesOn.Task;
+            await exchange.Response.WriteAsync("second"u8.ToArray());
+        });
+        Task serving = Task.Run(async () =>
+        {
+            ServerConnection connection = (await _endpoint.AcceptAsync())!;
+            await connection.ServeAsync(router, null, isHttp2: false);
+            await connection.EndAsync();
+        }, TestContext.Current.CancellationToken);
+        using var stops = new CancellationTokenSource();
+        Task carrying = Task.Factory.StartNew(() => _port.Carry(_endpoint, stops.Token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        await using (OpenSslQuic client = await OpenSslQuic.ConnectAsync(_port.Address, _identity.CertificateFile))
+        {
+            await (await client.OpenAsync(isBidirectional: false)).WriteAsync((byte[])[0, .. Frame(Settings)]);
+            using OpenSslQuic.Stream stream = await client.OpenAsync();
+            await stream.WriteAsync(Block(Request("GET")), ends: true);
+            await UntilAsync(() => _port.Alarms.LastOrDefault().After > TimeSpan.FromSeconds(5)); // nothing is on its way any more: what is left is the time after which a client is gone
+            _port.IsIdle = true;
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+            int asked = Volatile.Read(ref _port.AskedElsewhere);
+            RingAlarm alarm = _port.Alarms.Last().Alarm;
+            goesOn.SetResult();
+            await UntilAsync(() => Volatile.Read(ref _port.AskedElsewhere) > asked);
+            await Task.Delay(20, TestContext.Current.CancellationToken); // what would be done with it follows at once
+            Assert.True(alarm.Cancel());
+            _port.IsIdle = false;
+            Assert.Equal("firstsecond"u8.ToArray(), BodyOf(Read(await stream.ReadAllAsync())));
+            client.Close(0x100);
+            await serving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        }
+
+        await stops.CancelAsync();
+        await carrying;
+
+        static async Task UntilAsync(Func<bool> isSo)
+        {
+            for (int i = 0; i < 2000 && !isSo(); i++)
+                await Task.Delay(5, TestContext.Current.CancellationToken);
+            Assert.True(isSo());
+        }
     }
 
     /// <summary>A client whose port is another is where it was, for all that is known; and one that has another address is not.</summary>

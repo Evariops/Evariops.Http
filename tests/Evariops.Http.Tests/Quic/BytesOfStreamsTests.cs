@@ -6,6 +6,46 @@ namespace Evariops.Http.Tests.Quic;
 /// <summary>The parts that a stream is made of, each against something that does the same slowly: what comes and what leaves, in any order, twice or lost.</summary>
 public sealed class BytesOfStreamsTests
 {
+    /// <summary>What was there is not to be had any more, by who forgets to ask how many there are.</summary>
+    [Fact]
+    public void Ranges_that_are_gone_are_not_given()
+    {
+        var ranges = new Ranges();
+        Assert.Throws<ArgumentOutOfRangeException>(() => ranges[0]);
+        ranges.Add(3, 5);
+        Assert.Equal((3, 5), ranges[0]);
+        ranges.Clear();
+        Assert.Throws<ArgumentOutOfRangeException>(() => ranges[0]);
+    }
+
+    /// <summary>A packet may say that a stream ends, and nothing else: that it has come says nothing of the bytes, whatever came of those of the stream before.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_end_without_bytes_acknowledges_none(bool servedBefore)
+    {
+        var bytes = new Outgoing();
+        if (servedBefore)
+        {
+            bytes.Write(new byte[10]);
+            bytes.Next(100, 100);
+            bytes.Acknowledge(0, 10);
+            Assert.Equal(10, bytes.Acknowledged);
+            bytes.Begin();
+        }
+
+        bytes.Write([1, 2, 3]);
+        Assert.Equal((0, 3), bytes.Next(100, 100));
+        bytes.Acknowledge(3, 3);
+        Assert.Equal(0, bytes.Acknowledged);
+        bytes.Lose(0, 3);
+        Assert.Equal((0, 3), bytes.Next(100, 100));
+        var packet = new byte[3];
+        var writer = new FrameWriter(packet);
+        bytes.WriteTo(ref writer, 0, 3);
+        Assert.Equal([1, 2, 3], packet);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

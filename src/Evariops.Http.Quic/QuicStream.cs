@@ -295,11 +295,18 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
             _turn.FinalSize = end;
     }
 
-    /// <summary>The client sends no more, and what it sent may not come.</summary>
+    /// <summary>Whether it is worth keeping for another: one that had much to remember has the memory for that, which nobody counts.</summary>
+    public bool IsLight => !_in.WasLong && !_out.WasLong;
+
+    /// <summary>
+    /// The client gives up what it sends. All of it may be there, when it had said already where that ends (RFC 9000, 3.2): then nothing changes. Otherwise it is not whole, though every byte has come that was sent, and who
+    /// reads it is not to take it for that.
+    /// </summary>
     public void TakeReset(long finalSize)
     {
+        bool isWhole = _in.Ready == _turn.FinalSize;
         See(finalSize, isLast: true);
-        if (!_turn.IsReadOver && _in.Ready < finalSize)
+        if (!_turn.IsReadOver && !isWhole)
         {
             EndRead(GivenUp("client"));
             _turn.Departure.Tell(); // its request will never be whole

@@ -38,6 +38,9 @@ internal sealed class Outgoing(ArrayPool<byte>? pool = null)
         Written = Sent = Acknowledged = 0;
     }
 
+    /// <summary>Whether it had much at once to remember, and has the memory for it still.</summary>
+    public bool WasLong { get; private set; }
+
     /// <summary>Whether there is anything to send, up to a limit that the client gives for what it has not seen yet.</summary>
     public bool HasToSend(long limit) => _lost.Count > 0 || Sent < Math.Min(Written, limit);
 
@@ -58,6 +61,7 @@ internal sealed class Outgoing(ArrayPool<byte>? pool = null)
     public void Add(ReadOnlyMemory<byte> bytes, byte[]? array, int cost)
     {
         _pieces.Enqueue(new Piece(Written, bytes, array, cost));
+        WasLong |= _pieces.Count > 2 * Ranges.Many;
         Written += bytes.Length;
         Cost += cost;
     }
@@ -104,7 +108,8 @@ internal sealed class Outgoing(ArrayPool<byte>? pool = null)
     {
         _acknowledged.Add(start, end);
         _lost.Remove(start, end); // it was only late
-        if (_acknowledged[0].Start > Acknowledged)
+        WasLong |= _acknowledged.Count > Ranges.Many || _lost.Count > Ranges.Many;
+        if (_acknowledged.Count == 0 || _acknowledged[0].Start > Acknowledged) // what ends the stream alone has no bytes
             return;
         Acknowledged = _acknowledged[0].End;
         while (_pieces.TryPeek(out Piece first) && first.End <= Acknowledged)
@@ -126,6 +131,7 @@ internal sealed class Outgoing(ArrayPool<byte>? pool = null)
         }
 
         _lost.Add(start, end);
+        WasLong |= _lost.Count > Ranges.Many;
     }
 
     private void End(in Piece piece)

@@ -46,7 +46,8 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     /// <summary>Where its client is now: it may go elsewhere.</summary>
     protected override IPEndPoint? Peer => _client.Path.RemoteAddress;
 
-    private long _cameBefore = long.MaxValue; // all that it was given
+    private const long Unknown = long.MaxValue;
+    private long _cameBefore = Unknown; // all that it was given
 
     internal override long CameBefore => Volatile.Read(ref _cameBefore);
 
@@ -81,7 +82,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     /// </summary>
     public bool Take(Span<byte> datagram, in RingDatagramPath from, Mark mark, long now, long cameBefore)
     {
-        Volatile.Write(ref _cameBefore, cameBefore);
+        SeeWhenItCame(cameBefore);
         UdpPeer client = _client;
         bool isHere = client.Path.HasSameRemote(from);
         if (!_isOpen)
@@ -118,6 +119,19 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         if (!isHere)
             _client = (UdpPeer)_link.Path!;
         return true;
+    }
+
+    /// <summary>It never goes back: the ports of an endpoint are of several threads, and one that is late may have a datagram of this client too, when it has moved.</summary>
+    private void SeeWhenItCame(long cameBefore)
+    {
+        long known = Volatile.Read(ref _cameBefore);
+        while (known < cameBefore || known == Unknown)
+        {
+            long now = Interlocked.CompareExchange(ref _cameBefore, cameBefore, known);
+            if (now == known)
+                return;
+            known = now;
+        }
     }
 
     private void TakeWaiting()
@@ -327,9 +341,10 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         _ringsAt = at;
         long after = Math.Clamp(at - QuicEndpoint.Now, 1000, int.MaxValue * 1000L);
         RingAlarm? alarm = port.TrySetAlarm(TimeSpan.FromMicroseconds(after), static c => ((QuicConnection)c!).Ring(), this);
-        Interlocked.Exchange(ref _alarm, alarm)?.Cancel();
-        if (alarm is null)
-            _timer.Change((after + 999) / 1000, Timeout.Infinite);
+        if (alarm is not null)
+            Interlocked.Exchange(ref _alarm, alarm)?.Cancel();
+        else
+            _timer.Change((after + 999) / 1000, Timeout.Infinite); // and that of the ring is let ring, if there is one: cancelled from here, it would stay in the ring until its time, with each that follows it
     }
 
     /// <summary>Nothing more is to be known of it.</summary>

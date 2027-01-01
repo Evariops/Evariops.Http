@@ -468,7 +468,8 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
     [Theory]
     [InlineData("stops", true)]
     [InlineData("resets before all came", true)]
-    [InlineData("resets after all came", false)]
+    [InlineData("resets where it is", true)]
+    [InlineData("resets after its end", false)]
     [InlineData("ends its side", false)]
     [InlineData("stops another", false)]
     [InlineData("closes the connection", true)]
@@ -488,8 +489,11 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
             case "resets before all came":
                 client.Say(Frame(FrameType.ResetStream, 0, 9, 4));
                 break;
-            case "resets after all came":
+            case "resets where it is":
                 client.Say(Frame(FrameType.ResetStream, 0, 9, 3));
+                break;
+            case "resets after its end":
+                client.Say([.. Stream(0, 3, [], isLast: true), .. Frame(FrameType.ResetStream, 0, 9, 3)]);
                 break;
             case "ends its side":
                 client.Say(Stream(0, 3, [], isLast: true));
@@ -509,17 +513,21 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
         Assert.Equal(isTold, stream.ClientLeft.IsCancellationRequested);
     }
 
-    /// <summary>3.2: a stream that the client gives up fails for who reads it, but when all of it came before.</summary>
+    /// <summary>
+    /// 3.2: a stream that the client gives up fails for who reads it, but when all of it came before, and its end. Without that end it is not whole, though every byte is there that was sent: what a client sends of a file and
+    /// then thinks better of would be taken for the file.
+    /// </summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_stream_that_the_client_gives_up(bool allCame)
+    [InlineData(3, true)]
+    [InlineData(3, false)]
+    [InlineData(15_000, false)]
+    public async Task A_stream_that_the_client_gives_up(int length, bool hasEnded)
     {
         QuicClient client = Client().Connect();
-        client.Say(Stream(0, 0, [1, 2, 3]));
-        client.Say(Frame(FrameType.ResetStream, 0, 9, allCame ? 3 : 15_000));
+        client.Say(Stream(0, 0, [1, 2, 3], isLast: hasEnded));
+        client.Say(Frame(FrameType.ResetStream, 0, 9, length));
         IQuicStream stream = await AcceptAsync(client);
-        if (allCame)
+        if (hasEnded)
         {
             Assert.Equal([1, 2, 3], await ReadAsync(stream, 10));
             Assert.True(stream.IsEnded);
@@ -527,8 +535,24 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
         }
 
         await Assert.ThrowsAnyAsync<IOException>(async () => await stream.ReadAsync(new byte[10]));
+        if (length == 3)
+            return;
         client.Say(Frame(FrameType.ResetStream, 4, 9, 15_000));
         Assert.Equal([70_000], Assert.Single(client.Heard, static h => h.Type == FrameType.MaxData).Numbers); // what will never come is read
+    }
+
+    /// <summary>Whoever has read all that came, and waits for more, is told at once.</summary>
+    [Fact]
+    public async Task Who_waits_for_more_learns_that_the_client_gives_up()
+    {
+        QuicClient client = Client().Connect();
+        client.Say(Stream(0, 0, [1, 2, 3]));
+        IQuicStream stream = await AcceptAsync(client);
+        Assert.Equal(3, (await stream.ReadAsync()).Length);
+        Task<ReadOnlyMemory<byte>> reading = stream.ReadAsync().AsTask();
+        Assert.False(reading.IsCompleted);
+        client.Say(Frame(FrameType.ResetStream, 0, 9, 3));
+        await Assert.ThrowsAnyAsync<IOException>(() => reading.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
     }
 
     /// <summary>

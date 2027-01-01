@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Evariops.Http.Quic;
 
 /// <summary>Numbers, as the rows that they make: from the first up to one that is not among them. They are in order, and no two touch.</summary>
@@ -7,7 +9,19 @@ internal sealed class Ranges
 
     public int Count { get; private set; }
 
-    public (long Start, long End) this[int index] => _all[index];
+    /// <summary>One of the rows. What lies behind the last is of rows that are there no more.</summary>
+    public (long Start, long End) this[int index]
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Count);
+            return _all[index];
+        }
+    }
+
+    /// <summary>From how many rows on they take memory that is not to be left where nothing is.</summary>
+    public const int Many = 16;
 
     /// <summary>Whether all these are among them.</summary>
     public bool Has(long start, long end)
