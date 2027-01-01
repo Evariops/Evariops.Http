@@ -63,15 +63,16 @@ internal sealed class Head
         _cookies = null;
     }
 
-    /// <summary>A copy of what it holds, in as much memory as that takes, or null: it is not like most.</summary>
-    public Head? Copy(int most)
-    {
-        if (_crumbCount > 0 || _trailerCount > 0 || Used + Count * Unsafe.SizeOf<Field>() > most)
-            return null;
-        return new Head(Bytes.AsSpan(0, Used).ToArray(), Fields.AsSpan(0, Count).ToArray()) { Used = Used, Count = Count, _cookieAt = _cookieAt };
-    }
+    /// <summary>A copy of what it holds, in as much memory as that takes.</summary>
+    public Head Copy() => new(Bytes.AsSpan(0, Used).ToArray(), Fields.AsSpan(0, Count).ToArray()) { Used = Used, Count = Count, _cookieAt = _cookieAt };
 
-    /// <summary>Takes what such a copy holds. There is nothing here before.</summary>
+    /// <summary>Whether a copy has all that it holds: nothing came behind its body, nor were its cookies cut.</summary>
+    public bool IsPlain => _crumbCount == 0 && _trailerCount == 0;
+
+    /// <summary>What a copy takes.</summary>
+    public int UsedSize => Used + Count * Unsafe.SizeOf<Field>();
+
+    /// <summary>Takes what such a copy holds, or has it take this, in the place of what was there.</summary>
     public void CopyFrom(Head other)
     {
         Ensure(other.Used);
