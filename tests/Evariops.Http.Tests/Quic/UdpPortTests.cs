@@ -50,14 +50,14 @@ public sealed class UdpPortTests : IAsyncDisposable
             }
         }
 
-        public override RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state)
+        public override RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state, RingAlarm? before = null)
         {
-            RingAlarm? alarm = Rings is null ? null : RingAlarm.TrySet(after, action, state); // it is its ring that calls
+            RingAlarm? alarm = Rings is null ? null : SetHere(); // it is its ring that calls
             if (Rings is not null && Volatile.Read(ref _answering) == Environment.CurrentManagedThreadId)
             {
                 Rings.Run(() =>
                 {
-                    alarm = RingAlarm.TrySet(after, action, state);
+                    alarm = SetHere();
                     return default;
                 }).Wait();
             }
@@ -67,6 +67,8 @@ public sealed class UdpPortTests : IAsyncDisposable
             else
                 Alarms.Enqueue((after, alarm));
             return alarm;
+
+            RingAlarm? SetHere() => before is not null && before.TrySetAgain(after) ? before : RingAlarm.TrySet(after, action, state);
         }
 
         public Port() => _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));

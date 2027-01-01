@@ -32,8 +32,14 @@ public sealed class QuicEndpointOnRingsTests() : QuicEndpointTests(HttpTransport
 
         // And who has no connection
         await Stranger.SendToAsync(Hello(1, version: 2), there, Cancelled);
-        SocketReceiveFromResult came = await Stranger.ReceiveFromAsync(new byte[2000], new IPEndPoint(IPAddress.Any, 0), Cancelled);
-        Assert.Equal(there, came.RemoteEndPoint);
+        EndPoint from;
+        do
+        {
+            from = (await Stranger.ReceiveFromAsync(new byte[2000], new IPEndPoint(IPAddress.Any, 0), Cancelled)).RemoteEndPoint;
+        }
+        while (((IPEndPoint)from).Port != there.Port); // the server of another test may answer late who had this port before
+
+        Assert.Equal(there, from);
     }
 
     /// <summary>

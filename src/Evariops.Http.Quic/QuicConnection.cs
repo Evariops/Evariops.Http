@@ -370,7 +370,10 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         return last == 0;
     }
 
-    /// <summary>For the next time that there is something to do though nothing happens. A timer that rings too early is let to: most of what it is for is over by then.</summary>
+    /// <summary>
+    /// For the next time that there is something to do though nothing happens. The ring has one alarm for each connection, and puts it off for next to nothing. Any other thread lets what is set ring too early: most of what
+    /// it is for is over by then.
+    /// </summary>
     private void SetTimer()
     {
         if (_link.IsOver)
@@ -388,15 +391,25 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         if (_hasRung)
             (_hasRung, _ringsAt) = (false, long.MaxValue);
         long at = _link.LookAt;
-        if (at >= _ringsAt)
+        if (at == _ringsAt)
             return;
-        _ringsAt = at;
         long after = Math.Clamp(at - QuicEndpoint.Now, 1000, int.MaxValue * 1000L);
-        RingAlarm? alarm = port.TrySetAlarm(TimeSpan.FromMicroseconds(after), static c => ((QuicConnection)c!).Ring(), this);
+        RingAlarm? before = Volatile.Read(ref _alarm), alarm = port.TrySetAlarm(TimeSpan.FromMicroseconds(after), static c => ((QuicConnection)c!).Ring(), this, before);
         if (alarm is not null)
-            Interlocked.Exchange(ref _alarm, alarm)?.Cancel();
-        else
+        {
+            if (alarm != before)
+                Interlocked.Exchange(ref _alarm, alarm)?.Cancel();
+        }
+        else if (at < _ringsAt)
+        {
             _timer.Change((after + 999) / 1000, Timeout.Infinite); // and that of the ring is let ring, if there is one: cancelled from here, it would stay in the ring until its time, with each that follows it
+        }
+        else
+        {
+            return;
+        }
+
+        _ringsAt = at;
     }
 
     /// <summary>Nothing more is to be known of it. Any thread.</summary>

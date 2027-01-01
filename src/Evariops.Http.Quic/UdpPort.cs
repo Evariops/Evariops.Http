@@ -61,8 +61,11 @@ internal abstract class UdpPort
     /// <summary>Whether the thread that asks is that one. Another does what it was to serve, when it has no time for that.</summary>
     public virtual bool IsHere => false;
 
-    /// <summary>Has the thread that receives, which is to call this, do that after some time. Null: it does not, and the caller has a timer of its own for it.</summary>
-    public virtual RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state) => null;
+    /// <summary>
+    /// Has the thread that receives, which is to call this, do that after some time. Null: it does not, and the caller has a timer of its own for it. The alarm that it had for the same is set again, if it can be, which costs
+    /// next to nothing when it is put off.
+    /// </summary>
+    public virtual RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state, RingAlarm? before = null) => null;
 
     /// <summary>Has the thread that receives do that as soon as it can, though it may be code of the application, or another.</summary>
     public virtual void Serve(Action<object?> action, object? state) => ThreadPool.UnsafeQueueUserWorkItem(action, state, preferLocal: false);

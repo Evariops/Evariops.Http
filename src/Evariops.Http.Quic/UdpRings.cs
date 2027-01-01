@@ -21,7 +21,8 @@ internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
 
         public override long CameBefore => port.CameBefore;
 
-        public override RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state) => port.TrySetAlarm(after, action, state);
+        public override RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state, RingAlarm? before = null) =>
+            before is not null && before.TrySetAgain(after) ? before : port.TrySetAlarm(after, action, state);
 
         protected override IMemoryOwner<byte>? KeepAll() => port.TryKeep();
 
