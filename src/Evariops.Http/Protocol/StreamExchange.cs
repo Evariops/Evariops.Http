@@ -40,6 +40,9 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
 
     public bool TooLarge => _turn.IsTooLarge;
 
+    /// <summary>Whether that is its head. What comes behind its body may be there before its handler begins, and is told to whoever reads it.</summary>
+    public bool IsHeadTooLarge => _turn.IsTooLarge && !_turn.IsTrailer;
+
     /// <summary>
     /// Whether this serves no other request, ever: somebody still waited here for something of one whose handler was done, a read or a write that it has given up, and goes on with what it finds here; or it was a WebSocket,
     /// that an application may have kept. There are few of either, and another stream is soon made.

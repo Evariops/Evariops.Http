@@ -257,7 +257,8 @@ public sealed class StaleExchangeTests
         {
             var connection = new EngineConnection(router, isHttp2: true);
             byte[] Post(string path) => [0x83, 0x86, .. Literal(":path", path), .. Literal(":authority", "a")];
-            await connection.SendAsync([.. Preface, .. Frame(Headers, EndHeaders, 1, Post("/gives/up")), .. Frame(Data, EndStream, 1, [])]);
+            await connection.SendAsync([.. Preface, .. Frame(Headers, EndHeaders, 1, Post("/gives/up"))]);
+            await connection.SendAsync(Frame(Data, EndStream, 1, []));
             await connection.SendAsync([.. Frame(Headers, EndHeaders, 3, Post("/next")), .. Frame(Data, EndStream, 3, [.. "secret"u8])]);
             Assert.Equal("gonesecret", Encoding.Latin1.GetString([.. Read(connection.TakeAnswer()).Where(static f => f.Type == Data).SelectMany(static f => f.Payload)]));
         }

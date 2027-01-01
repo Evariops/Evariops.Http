@@ -36,7 +36,7 @@ public sealed class ArchitectureTests
     public void QUIC_needs_the_server_and_not_the_other_way_round()
     {
         Assembly quic = typeof(Evariops.Http.Quic.PacketKeys).Assembly;
-        Assert.All(quic.GetReferencedAssemblies(), static a => Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.Http" or "Evariops.IO.Rings.Network", a.Name));
+        Assert.All(quic.GetReferencedAssemblies(), static a => Assert.True((a.Name!.StartsWith("System.", StringComparison.Ordinal) && a.Name != "System.Net.Quic") || a.Name is "Evariops.Http" or "Evariops.IO.Rings" or "Evariops.IO.Rings.Network", a.Name));
         Assert.DoesNotContain(s_engine.GetReferencedAssemblies(), a => a.Name == quic.GetName().Name);
         Assert.Empty(NativeLibrariesOf(quic));
     }

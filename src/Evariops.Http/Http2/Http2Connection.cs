@@ -57,6 +57,7 @@ internal sealed class Http2Connection
     private readonly Dictionary<int, Http2Stream> _streams = [];
     private readonly Queue<Http2Stream> _sending = new(); // those that have something to send, and room for it
     private readonly Queue<Http2Stream> _parked = new();  // requests whose client is to take some of its responses first
+    private readonly Queue<Http2Stream> _begun = new();   // those that have a body, until all that came is taken: it may be there already
     private long _held;                                   // of these responses, in memory of the connection
     private long _came;                                   // of bodies, that their handlers have not read
     private long _costs;                                  // of the streams themselves, with their heads
@@ -322,7 +323,7 @@ internal sealed class Http2Connection
             Drop(stream);
         }
 
-        while (_parked.TryDequeue(out Http2Stream? stream))
+        while (_parked.TryDequeue(out Http2Stream? stream) || _begun.TryDequeue(out stream))
             Recycle(stream);
         _block?.Release();
         _out.GiveUp(_isFlushing ? _sent : null);
@@ -345,6 +346,7 @@ internal sealed class Http2Connection
                 Stop();
             if (_hasPreface || TakePreface(ref buffer))
                 TakeFrames(ref buffer);
+            ServeBegun();
         }
         catch (Http2Exception e)
         {
@@ -654,6 +656,36 @@ internal sealed class Http2Connection
             Refuse(stream, Http2Error.RefusedStream);
         else if (_held > MostHeld || _parked.Count > 0)
             Park(stream);
+        else if (ends)
+            Serve(stream);
+        else
+            Begin(stream);
+    }
+
+    /// <summary>
+    /// The body of a request most often comes right behind its head: its handler would begin, wait for it, and go on a moment later, and it costs less to take the body first. Nor does the handler of a request that is given up
+    /// by then ever begin.
+    /// </summary>
+    private void Begin(Http2Stream stream)
+    {
+        Keep(stream);
+        _begun.Enqueue(stream);
+    }
+
+    /// <summary>All that came is taken.</summary>
+    private void ServeBegun()
+    {
+        while (!_isOver && _begun.Count > 0)
+            ServeFirst();
+    }
+
+    private void ServeFirst()
+    {
+        Http2Stream stream = _begun.Dequeue();
+        if (stream.IsAborted)
+            Recycle(stream); // given up meanwhile
+        else if (_held > MostHeld || _parked.Count > 0)
+            _parked.Enqueue(stream);
         else
             Serve(stream);
     }
@@ -741,7 +773,7 @@ internal sealed class Http2Connection
         Exception? error = null;
         try
         {
-            if (stream.TooLarge)
+            if (stream.IsHeadTooLarge)
                 stream.Respond(431);
             else if (stream.IsTargetTooLong)
                 stream.Respond(414);
@@ -881,6 +913,8 @@ internal sealed class Http2Connection
             Read(stream, length - payload.Length, isPadding: true);
         if (!stream.Receive(payload, isLast))
             ResetAny(id, Http2Error.Protocol);
+        else if (isLast && _begun.TryPeek(out Http2Stream? first) && first == stream)
+            ServeFirst(); // its body is there, all of it
         else
             SeeWhetherDone(id);
     }
