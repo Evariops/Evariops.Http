@@ -235,7 +235,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         const int MostTries = 10;
         for (int tries = 1; ; tries++)
         {
-            IPEndPoint where = tries == 1 ? endpoint.Address : FreeForUdp(endpoint.Address);
+            IPEndPoint where = tries % 2 != 0 ? endpoint.Address : FreeForUdp(endpoint.Address); // by turns: a port that is free for the one may be taken for the other, and on a busy machine most are
             ServerListener listener;
             try
             {
@@ -261,7 +261,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
                 }
                 catch (SocketException e) when (endpoint.Address.Port == 0 && (e.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied) && tries < MostTries)
                 {
-                    Forsake(listener); // the port that the system chose is free for TCP, and not for UDP, or kept by Windows for something else: it chooses again, for UDP
+                    Forsake(listener); // the port that the system chose is free for TCP, and not for UDP, or kept by Windows for something else: it chooses again
                     continue;
                 }
                 catch
