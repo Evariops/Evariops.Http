@@ -3,9 +3,10 @@
   <!-- What is of this machine alone, and not in the repository -->
   <Import Project="Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
 
-  <!-- Evariops.IO, whose libraries are not published yet: a clone beside this one -->
+  <!-- Evariops.IO, whose libraries are not published yet, and ManagedCompressions, whose next version is not: clones beside this one -->
   <PropertyGroup>
     <RingsSource Condition="'$(RingsSource)' == ''">$(MSBuildThisFileDirectory)../Evariops.IO</RingsSource>
+    <CompressionsSource Condition="'$(CompressionsSource)' == ''">$(MSBuildThisFileDirectory)../ManagedCompressions</CompressionsSource>
   </PropertyGroup>
 
   <!-- They are not of the solution, and MSBuild makes such a project of a solution in its own default configuration: Debug, whose code .NET does not optimize, however the solution is built -->

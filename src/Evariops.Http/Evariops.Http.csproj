@@ -17,11 +17,9 @@
     <PackageReference Include="Evariops.Formats.SimdJson" PrivateAssets="none" />
     <!-- .NET 11 has it itself, and its generator too -->
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Condition="'$(TargetFramework)' == 'net10.0'" />
-    <!-- Published; from its sources where CompressionsSource says that they are, to measure a change of both -->
-    <PackageReference Include="ManagedCompressions.Brotli" Condition="'$(CompressionsSource)' == ''" />
-    <PackageReference Include="ManagedCompressions.Zlib" Condition="'$(CompressionsSource)' == ''" />
-    <ProjectReference Include="$(CompressionsSource)/src/ManagedCompressions.Brotli/ManagedCompressions.Brotli.csproj" Condition="'$(CompressionsSource)' != ''" />
-    <ProjectReference Include="$(CompressionsSource)/src/ManagedCompressions.Zlib/ManagedCompressions.Zlib.csproj" Condition="'$(CompressionsSource)' != ''" />
+    <!-- From their sources too, for what 0.6.0 does not have yet -->
+    <ProjectReference Include="$(CompressionsSource)/src/ManagedCompressions.Brotli/ManagedCompressions.Brotli.csproj" />
+    <ProjectReference Include="$(CompressionsSource)/src/ManagedCompressions.Zlib/ManagedCompressions.Zlib.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
@@ -43,8 +41,9 @@
     </ItemGroup>
   </Target>
 
-  <Target Name="FindRings" BeforeTargets="CollectPackageReferences;ResolveProjectReferences" Condition="!Exists('$(RingsSource)/src/Evariops.IO.Rings.Network')">
-    <Error Text="Evariops.IO.Rings.Network is not in $(RingsSource). Until it is published, clone Evariops.IO beside this repository, or say where it is: -p:RingsSource=..., or in Directory.Build.local.props." />
+  <Target Name="FindSources" BeforeTargets="CollectPackageReferences;ResolveProjectReferences">
+    <Error Condition="!Exists('$(RingsSource)/src/Evariops.IO.Rings.Network')" Text="Evariops.IO.Rings.Network is not in $(RingsSource). Until it is published, clone Evariops.IO beside this repository, or say where it is: -p:RingsSource=..., or in Directory.Build.local.props." />
+    <Error Condition="!Exists('$(CompressionsSource)/src/ManagedCompressions.Zlib')" Text="ManagedCompressions.Zlib is not in $(CompressionsSource). Until its next version is published, clone ManagedCompressions beside this repository, or say where it is: -p:CompressionsSource=..., or in Directory.Build.local.props." />
   </Target>
 
   <ItemGroup>

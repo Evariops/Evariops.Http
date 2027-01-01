@@ -45,11 +45,12 @@ build, and it costs what you would have written by hand. A lambda it can't handl
 
 ## Try it
 
-You need Linux or Windows and the .NET 11 SDK, plus OpenSSL 3.5 or later for TLS on Linux. Nothing is on NuGet yet, so you clone two repositories side by side: this one, and
-[Evariops.IO](https://github.com/Evariops/Evariops.IO), which brings io_uring.
+You need Linux or Windows and the .NET 11 SDK, plus OpenSSL 3.5 or later for TLS on Linux. Nothing is on NuGet yet, so you clone three repositories side by side: this one,
+[Evariops.IO](https://github.com/Evariops/Evariops.IO), which brings io_uring, and [ManagedCompressions](https://github.com/Evariops/ManagedCompressions), which makes responses smaller.
 
 ```sh
 git clone https://github.com/Evariops/Evariops.IO.git
+git clone https://github.com/Evariops/ManagedCompressions.git
 git clone https://github.com/Evariops/Evariops.Http.git
 cd Evariops.Http
 dotnet run --project samples/WebServer -c Release -- ~/Pictures
@@ -218,7 +219,7 @@ dotnet test --solution Evariops.Http.slnx -c Release
 dotnet test --solution Evariops.Http.slnx -c Release -p:Aot=true   # the same tests, made native
 ```
 
-If your clone of Evariops.IO is somewhere else, add `-p:RingsSource=/path/to/Evariops.IO`.
+If your clones of Evariops.IO and ManagedCompressions are somewhere else, add `-p:RingsSource=/path/to/Evariops.IO` and `-p:CompressionsSource=/path/to/ManagedCompressions`.
 
 ## License
 
