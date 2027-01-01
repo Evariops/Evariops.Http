@@ -235,11 +235,21 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
         const int MostTries = 10;
         for (int tries = 1; ; tries++)
         {
-            ServerListener listener = endpoint.Listens is not null
-                ? endpoint.Listens(context)
-                : OperatingSystem.IsLinux() && context.Rings is not null
-                ? new RingListener(context.Rings.Listen(endpoint.Address), _options.HandlersMayBlock, _stopping.Token)
-                : new SocketListener(endpoint.Address, _options.Backlog, _stopping.Token, Tell);
+            IPEndPoint where = tries == 1 ? endpoint.Address : FreeForUdp(endpoint.Address);
+            ServerListener listener;
+            try
+            {
+                listener = endpoint.Listens is not null
+                    ? endpoint.Listens(context)
+                    : OperatingSystem.IsLinux() && context.Rings is not null
+                    ? new RingListener(context.Rings.Listen(where), _options.HandlersMayBlock, _stopping.Token)
+                    : new SocketListener(where, _options.Backlog, _stopping.Token, Tell);
+            }
+            catch (SocketException e) when (tries is > 1 and < MostTries && e.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+            {
+                continue; // now it is TCP that somebody has there
+            }
+
             if (_http3 is not null && endpoint.Tls is not null && !endpoint.IsProxied)
             {
                 try
@@ -251,7 +261,7 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
                 }
                 catch (SocketException e) when (endpoint.Address.Port == 0 && (e.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied) && tries < MostTries)
                 {
-                    Forsake(listener); // the port that the system chose is free for TCP, and not for UDP, or kept by Windows for something else: it chooses again
+                    Forsake(listener); // the port that the system chose is free for TCP, and not for UDP, or kept by Windows for something else: it chooses again, for UDP
                     continue;
                 }
                 catch
@@ -264,6 +274,14 @@ public sealed class HttpServer : IRoutes, IAsyncDisposable
             listeners.Add((listener, endpoint));
             return;
         }
+    }
+
+    /// <summary>The address with a port that the system chooses for UDP. Windows keeps some for others by the hundred, for UDP alone, and for TCP chooses one after the other: it would be in the same hundred each time.</summary>
+    private static IPEndPoint FreeForUdp(IPEndPoint address)
+    {
+        using var socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(address);
+        return new IPEndPoint(address.Address, ((IPEndPoint)socket.LocalEndPoint!).Port);
     }
 
     /// <summary>Whether the connections are io_uring's (<see cref="HttpServerOptions.Transport"/>). Known once the server has started.</summary>

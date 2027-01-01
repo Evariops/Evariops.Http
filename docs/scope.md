@@ -124,14 +124,14 @@ Where the thread pool serves (`HandlersMayBlock`, .NET's sockets), a thread wait
 The server is the same, but for what the system has not, or does in another way:
 
 - **Connections are those of .NET's sockets**: there is no io_uring, and nothing is said of that in the log. Windows does not tell how much of a response a client has taken: one that reads slowly has a time that goes by how much it is
-  sent, where Linux has one for each piece that it takes.
+  sent, where Linux has one for each piece that it takes. And Windows takes all of what it is given as soon as it has any room, be it 20 MB for a client that reads nothing: it is given 128 KB at once.
 - **HTTP/3 has one socket**, where Linux shares the clients among several, and says nothing to routers nor hears them (ECN). Datagrams leave together (`UDP_SEND_MSG_SIZE`) as they do on Linux.
 - **The cryptography of .NET is CNG**, which has ML-KEM and ML-DSA once Windows is up to date. AWS-LC is there too.
 - **A file is known by what its volume calls it**: 64 bits on NTFS, 128 on ReFS, which Windows gives by one call and without opening it (`GetFileInformationByName`). Of a link, and of a file whose bytes a volume keeps once for
   several, it has to be opened.
 - **A name is the same in capitals.** A file is kept once however its name is written, but routes are not looked for that way: `/Secret.txt` is no route of `/secret.txt`, and is the same file.
 - **A path goes to Windows as it is written** (`\\?\`): `NUL` is no device, and `a.txt.` is not `a.txt`. A name with a colon has no file, for `a.txt::$DATA` would be one, nor has one with any of `\\ * ? " < > |`.
-- **Who writes a new version may replace the file while it is sent**, as on Linux. One that is written to in place is seen to have changed once its writer closes it, for Windows says so no sooner.
+- **Who writes a new version may replace the file while it is sent**, as on Linux. At the very moment that somebody opens it, Windows may say that he may not: he tries again. One that is written to in place is seen to have changed once its writer closes it, for Windows says so no sooner.
 
 ## The versions of a file
 

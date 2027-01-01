@@ -167,7 +167,14 @@ public sealed class TlsCertificate
     /// <summary>Its file, as whoever runs the server knows it.</summary>
     internal string File => _certificateFile;
 
-    private ServerIdentity Read(TlsSignature? before) => new(System.IO.File.ReadAllText(_certificateFile), System.IO.File.ReadAllText(_keyFile), before, _clock);
+    private ServerIdentity Read(TlsSignature? before) => new(TextOf(_certificateFile), TextOf(_keyFile), before, _clock);
+
+    /// <summary>Whoever renews it may write there meanwhile, or put another file in its place: Windows would tell him that he may not.</summary>
+    private static string TextOf(string file)
+    {
+        using var reader = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return reader.ReadToEnd();
+    }
 
     private Files Look()
     {

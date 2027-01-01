@@ -9,8 +9,8 @@ internal sealed class SocketListener : ServerListener
 {
     /// <summary>
     /// What the kernel holds of a connection and has not sent, when more is written. It would take some megabytes of each client that does not read, which nothing here sees, and which count all the same
-    /// in the memory that a container is given. What is on its way is not of that: a fast client far away is sent as much at a time as before. Windows has no such growth: it takes 64 KB, and says that the rest has
-    /// left once its client has it.
+    /// in the memory that a container is given. What is on its way is not of that: a fast client far away is sent as much at a time as before. Windows is told no such thing: it is given no more than that at once
+    /// (<see cref="SocketWriter"/>).
     /// </summary>
     public const int MostUnsent = 128 * 1024;
 
@@ -55,9 +55,13 @@ internal sealed class SocketListener : ServerListener
     {
         while (true)
         {
+            // Windows accepts into a socket that there is already. .NET makes it, and leaves it to the collector when the listener is closed just then: its client, whom the system has let in, would wait for that long
+            Socket? own = OperatingSystem.IsWindows() ? new Socket(_socket.AddressFamily, SocketType.Stream, ProtocolType.Tcp) : null;
             try
             {
-                return SocketConnection.Of(await _socket.AcceptAsync().ConfigureAwait(false), _stopping);
+                Socket accepted = await _socket.AcceptAsync(own).ConfigureAwait(false);
+                own = null;
+                return SocketConnection.Of(accepted, _stopping);
             }
             catch (Exception e) when (_isUnbound && e is (ObjectDisposedException or SocketException)) // whatever the kernel calls that: it depends on how far it was
             {
@@ -70,6 +74,10 @@ internal sealed class SocketListener : ServerListener
                     continue;
                 _failed(e);
                 await Task.Delay(s_afterRefusal).ConfigureAwait(false);
+            }
+            finally
+            {
+                own?.Dispose();
             }
         }
     }
