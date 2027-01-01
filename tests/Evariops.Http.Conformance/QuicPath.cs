@@ -216,7 +216,7 @@ internal sealed class QuicPath(QuicClient client, int seed)
                 }
             }
 
-            client.Link.Receive(datagram, client.Now, place, mark);
+            client.Receive(datagram, client.Now, place, mark);
             if (length > MostOfAcknowledgment && client.Link.IsAgreed)
                 Served();
         }
@@ -256,7 +256,7 @@ internal sealed class QuicPath(QuicClient client, int seed)
         }
 
         byte[] room = client.Room;
-        for (int length; (length = client.Link.Write(room, client.Now, out IPath? to, out Mark mark)) > 0;)
+        for (int length; (length = client.Write(room, client.Now, out IPath? to, out Mark mark)) > 0;)
         {
             Went(to, room.AsSpan(0, length));
             Carry(toServer: false, room[..length], to, mark);

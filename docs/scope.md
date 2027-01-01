@@ -33,7 +33,7 @@ server slower than it was is not taken.
 | Saying all this in few lines, in the manner of ASP.NET Core's minimal APIs: `MapGet`, `MapFiles`, `Text`, URLs to listen to, and lambdas that take what they need and return their response | there, by code that is generated as the application is built |
 | Responses of another status, and errors that say what is wrong, in JSON (RFC 9457): `Reply`, `HttpResponse.Problem` | there. The server explains what a client can put right, as a parameter or a body; a 404, a 405 or a 500 of its own is a status alone |
 | Headers and cookies as parameters of a handler (`FromHeader`, `FromCookie`), pages and single files as its response (`Reply.Html`, `Reply.File`) | there |
-| A request that cannot reach another: what a handler was given does not leave it (`EVHTTP007`, `EVHTTP008`), is of its request alone if it does (`Exchange`), and bodies are lent as spans, that nobody can keep | there, over each version |
+| A request that cannot reach another: what a handler was given does not leave it (`EVHTTP007`, `EVHTTP008`), is of its request alone if it does (`Exchange`), and bodies are lent as spans, that nobody can keep; and what the server itself does for one later than now is done for that one, or not at all (`Claim`) | there, over each version |
 | A request that says two things at once, or that has a say in what is not its own: a value that the query has twice is a 400 unless a handler takes them all (`string[]`), a header in several lines has the value of them all, `Reply.Redirect` stays on the site, and `Reply.File` in its directory | there |
 | Trying an application: a certificate for the machine where it is written (`TlsCertificate.ForDevelopment`), and a client without a network for its tests (`HttpServer.CreateClient`) | there |
 | JSON, both ways, by Evariops.Formats.SimdJson | there, for whole bodies: neither a response that is written as its values come, nor lines of JSON |
@@ -281,6 +281,7 @@ library beside the server, which it knows and which does not know it: who has no
 | Another address of the client, and somebody else who says that he is the client (RFC 9000, 9); what routers say (13.4) | there and tested, with clients that move at any moment over the same paths; and over the loopback, with the QUIC of OpenSSL behind a relay |
 | UDP, by io_uring where the system has it and by .NET's sockets elsewhere, as `HttpServerOptions.Transport` says: several ports at an address, that the kernel shares the clients among, and up to 64 KB of datagrams by one call; clients that have to show that they are at their address when many come at once | there and tested over the loopback, both ways, with the QUIC of OpenSSL, curl and Firefox as clients |
 | Handlers run by the ring that received their request, as for HTTP/1.1 and HTTP/2, unless they may block | there and tested |
+| A connection that no thread waits for: what is done to it, by whichever thread, goes by one lane in the order that it came in (`Lane`) | there and tested; a test has the list of what elsewhere still has a lock, which only gets shorter |
 
 - **.NET's own client of HTTP/3 will not connect to it.** `HttpClient` takes libmsquic too, whose 2.6.5 has no ML-KEM: it offers X25519 and the curves of NIST, of which `X25519` alone is taken, where a server is told to take it.
   Browsers have `X25519MLKEM768` over QUIC as over TCP.

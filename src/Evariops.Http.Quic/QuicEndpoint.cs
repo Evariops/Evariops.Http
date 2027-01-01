@@ -146,7 +146,7 @@ internal sealed class QuicEndpoint : ServerListener
         _secrets.WriteResetToken(resetToken, own);
         var client = new UdpPeer(from);
         connection = new QuicConnection(this, port, client, name, _isServedByRings);
-        connection.Begin(new QuicLink(_offer, header, own, resetToken, _limits, beforeRetry, now, connection.Schedule, client, port.CanMark));
+        connection.Begin(new QuicLink(_offer, header, own, resetToken, _limits, beforeRetry, now, connection.HasToSend, client, port.CanMark, connection.Lane));
         Interlocked.Increment(ref _handshakes);
         QuicConnection there = _connections.GetOrAdd(name, connection); // another port may have had the same, if the client's address was another's meanwhile
         if (there != connection)

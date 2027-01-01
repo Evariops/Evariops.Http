@@ -164,14 +164,14 @@ internal static class JsonBodies
         if (exchange.TryGetHeader("content-type"u8, out ReadOnlySpan<byte> type) && !(isJson = IsJson(type)))
             throw NotJson($"The body is not JSON in UTF-8: '{Encoding.Latin1.GetString(type)}'.");
         ValueTask body = exchange.LendWholeAsync(most);
-        return body.IsCompletedSuccessfully ? new(Read(exchange.Body, isJson, reader)) : WaitAsync(exchange, body, isJson, reader);
+        return body.IsCompletedSuccessfully ? new(Read(exchange.Body, isJson, reader)) : WaitAsync(new Exchange(exchange), body, isJson, reader);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private static async ValueTask<T?> WaitAsync<T>(ExchangeCore exchange, ValueTask body, bool isJson, Reader<T> reader)
+    private static async ValueTask<T?> WaitAsync<T>(Exchange exchange, ValueTask body, bool isJson, Reader<T> reader)
     {
         await body.ConfigureAwait(false);
-        return Read(exchange.Body, isJson, reader);
+        return Read(exchange.Core.Body, isJson, reader);
     }
 
     private const int Large = 1024 * 1024, TimesItsLength = 10; // what JSON takes in memory while it is read: six or seven times its length, and more if its values are small

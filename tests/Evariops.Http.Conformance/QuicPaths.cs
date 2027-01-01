@@ -21,7 +21,7 @@ public sealed class QuicPaths(CnsaIdentity cnsa, ITestOutputHelper output) : ICl
     private static async Task EchoAsync(QuicClient client)
     {
         while (await client.Link.AcceptAsync() is { } stream)
-            _ = EchoAsync(stream);
+            _ = EchoAsync(new StreamInLane(stream, client.Link.Lane));
     }
 
     private static async Task EchoAsync(IQuicStream stream)
@@ -79,7 +79,7 @@ public sealed class QuicPaths(CnsaIdentity cnsa, ITestOutputHelper output) : ICl
             Assert.Equal(texts[i], client.Sent(4 * i).Bytes);
         Assert.Empty(client.Ends);
         Assert.Empty(_watched.Twice);
-        await client.Link.CloseAsync(0);
+        client.Link.Close(0);
         await served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
@@ -126,7 +126,7 @@ public sealed class QuicPaths(CnsaIdentity cnsa, ITestOutputHelper output) : ICl
             Assert.Equal(texts[i], client.Sent(4 * i).Bytes);
         Assert.Empty(client.Ends);
         Assert.Empty(_watched.Twice);
-        await client.Link.CloseAsync(0);
+        client.Link.Close(0);
         await served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 

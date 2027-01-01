@@ -1,3 +1,5 @@
+using Evariops.Http.Protocol;
+
 namespace Evariops.Http.Http3;
 
 /// <summary>
@@ -6,14 +8,17 @@ namespace Evariops.Http.Http3;
 /// </summary>
 internal interface IQuicConnection
 {
-    /// <summary>The next stream that the client begins, or null once the connection is over. Asked by one at a time.</summary>
+    /// <summary>Who does something with the connection or with one of its streams is in there, but where it is said that any thread may.</summary>
+    Lane Lane { get; }
+
+    /// <summary>The next stream that the client begins, or null once the connection is over. Asked by one at a time, on any thread.</summary>
     ValueTask<IQuicStream?> AcceptAsync();
 
-    /// <summary>A stream of the server's own, that it alone writes to. Asked by one at a time.</summary>
+    /// <summary>A stream of the server's own, that it alone writes to. Asked by one at a time, on any thread.</summary>
     ValueTask<IQuicStream> OpenAsync();
 
-    /// <summary>Ends the connection and all its streams at once.</summary>
-    ValueTask CloseAsync(long error);
+    /// <summary>Ends the connection and all its streams at once. Any thread.</summary>
+    void Close(long error);
 }
 
 /// <summary>What is written to a stream.</summary>
@@ -38,7 +43,7 @@ internal interface IQuicStream : IAsyncDisposable
     CancellationToken ClientLeft { get; }
 
     /// <summary>
-    /// The next bytes that came, as many as there are, or none: the client has ended its side. They stay there until the next read, or until the stream is disposed: the client may send as many more only then.
+    /// Any thread. The next bytes that came, as many as there are, or none: the client has ended its side. They stay there until the next read, or until the stream is disposed: the client may send as many more only then.
     /// </summary>
     ValueTask<ReadOnlyMemory<byte>> ReadAsync();
 

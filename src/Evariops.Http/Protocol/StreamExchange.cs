@@ -50,6 +50,13 @@ internal abstract class StreamExchange : ExchangeCore, IFieldSink
     /// </summary>
     public bool IsLost { get; protected set; }
 
+    /// <summary>A read that is not over goes on with this, at any moment: it may have what it waited for already.</summary>
+    internal override void EndTurn()
+    {
+        base.EndTurn();
+        IsLost |= IsReading;
+    }
+
     /// <summary>The head is larger than is read: what it asks is not known.</summary>
     protected void GiveHeadUp() => _turn.IsHeadTooLarge = true;
 

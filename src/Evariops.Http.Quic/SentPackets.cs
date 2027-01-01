@@ -22,7 +22,7 @@ internal enum Told : byte
 /// <param name="End">Up to where.</param>
 /// <param name="IsLast">Whether the stream ends there.</param>
 /// <param name="Turn">Which of those that its object served, one after the other.</param>
-internal readonly record struct Sent(Told What, QuicStream? Stream = null, long Start = 0, long End = 0, bool IsLast = false, uint Turn = 0);
+internal readonly record struct Sent(Told What, QuicStream? Stream = null, long Start = 0, long End = 0, bool IsLast = false, int Turn = 0);
 
 /// <param name="First">Where what it told begins, for the <see cref="SentPackets"/> that has it.</param>
 /// <param name="Count">How much it told.</param>

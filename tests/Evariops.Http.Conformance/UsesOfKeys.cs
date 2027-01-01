@@ -267,7 +267,7 @@ public sealed class UsesOfKeys(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>,
         client.Heard.Clear();
         if (what == "the end")
         {
-            Assert.True(client.Link.CloseAsync(0).IsCompletedSuccessfully);
+            client.Link.Close(0);
         }
         else
         {

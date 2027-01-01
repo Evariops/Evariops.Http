@@ -1,5 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Security.Cryptography;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
@@ -15,13 +15,14 @@ namespace Evariops.Http.Quic;
 /// the server what it serves.
 /// </summary>
 /// <remarks>
-/// One thread at a time answers. That may be the one that receives, when nothing has to be computed for long; the thread pool does the rest, and all of the handshake, whose
-/// keys and signature would make the other clients of the port wait. When it is a ring's, it serves the requests too, unless handlers may block: those that came together are answered together.
+/// Whoever does something with it is in its lane, and answers as he leaves (<see cref="Leaves"/>), when that does not take long. The thread pool does the rest, and all of the handshake, whose keys and signature would make the
+/// other clients of the port wait. When a ring receives, it serves the requests too, unless handlers may block: those that came together are answered together.
 /// </remarks>
 internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPeer client, ulong name, bool isServedByRing) : ServerConnection(endpoint.Stopping), IThreadPoolWorkItem
 {
-    private const int MostWaiting = 64; // datagrams, during the handshake: a client has no more to say
-    private const int MostSendsHere = 2;
+    private const int MostWaiting = 64;  // datagrams, during the handshake: a client has no more to say
+    private const int MostLeft = 256;    // that come while somebody else is in the lane
+    private const int MostSendsHere = 2; // by who has others to look after
 
     private QuicLink _link = null!;
     private volatile UdpPeer _client = client; // where it was lately: the link knows better
@@ -29,16 +30,17 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     private RingAlarm? _alarm; // of the ring, which wakes no other thread for it
 
     // Until the handshake is over
-    private readonly Queue<(byte[] Datagram, Mark Mark)> _waiting = new();
+    private readonly Mailbox<(byte[] Datagram, Mark Mark)> _waiting = new(MostWaiting);
     private volatile bool _isOpen;
     private int _isShaking = 1;
 
-    // Who answers, and whether there is more to do since
-    private int _isBusy, _isWanted;
-    private int _sendsHere; // calls, by the thread that receives since it began to answer
+    // What is to be done before the lane is left
+    private bool _mustAnswer, _isTakingIn, _isToServe;
+    private bool _hasRung, _hasFailed, _hasTold;
     private long _ringsAt = long.MaxValue;
-    private volatile bool _hasRung;
-    private bool _hasFailed, _hasTold;
+
+    private int _isScheduled; // the thread pool is to answer
+    private int _left;
 
     private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously); // the client has been told, or has told it
     private int _isForgotten, _isCut;
@@ -59,15 +61,22 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
 
     internal override ValueTask ComeBackAsync()
     {
-        ValueTask isBack = _link.HoldBack(_isBack);
-        port.Serve(static c => ((QuicConnection)c!).ServeAndAnswer(), this);
+        ValueTask isBack = _isBack.Wait();
+        Lane.Do(static c => c._link.Raise(c._isBack), this);
         return isBack;
     }
+
+    /// <summary>That of the link which it carries.</summary>
+    public Lane Lane => field ??= new Lane(Leaves, endpoint.Tell);
+
+    /// <summary>In the lane: there is something to send, which leaves when whoever is there does.</summary>
+    public void HasToSend() => _mustAnswer = true;
 
     /// <summary>Before anything else.</summary>
     public void Begin(QuicLink link)
     {
         _link = link;
+        _link.HoldsBack = isServedByRing;
         _timer = new Timer(static c => ((QuicConnection)c!).RingElsewhere(), this, Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -83,42 +92,49 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     public bool Take(Span<byte> datagram, in RingDatagramPath from, Mark mark, long now, long cameBefore)
     {
         SeeWhenItCame(cameBefore);
-        UdpPeer client = _client;
-        bool isHere = client.Path.HasSameRemote(from);
         if (!_isOpen)
         {
-            if (!isHere)
+            if (!_client.Path.HasSameRemote(from))
                 return false; // nobody goes elsewhere before the handshake is over
-            lock (_waiting)
-            {
-                if (!_isOpen)
-                {
-                    if (_waiting.Count < MostWaiting)
-                        _waiting.Enqueue((datagram.ToArray(), mark));
-                    datagram = default;
-                }
-            }
-
-            if (datagram.IsEmpty)
-            {
-                Schedule();
-                return false;
-            }
+            _waiting.Put((datagram.ToArray(), mark));
+            Schedule(); // it may be open since: what waits is looked for all the same
+            return false;
         }
 
-        try
+        if (Lane.TryEnter(out Lane.Turn turn))
         {
-            _link.Receive(datagram, now, isHere ? client : new UdpPeer(from), mark, holdsBack: isServedByRing);
-        }
-        catch
-        {
-            _link.GoOn(here: false); // nobody is to answer
-            throw;
+            using (turn)
+                Take(datagram, from, mark, now);
+            return true;
         }
 
-        if (!isHere)
-            _client = (UdpPeer)_link.Path!;
+        if (Interlocked.Increment(ref _left) > MostLeft)
+        {
+            Interlocked.Decrement(ref _left); // it is lost, as it might have been on its way
+            return true;
+        }
+
+        byte[] copy = Arrays.Shared.Rent(datagram.Length);
+        datagram.CopyTo(copy);
+        (int length, RingDatagramPath where) = (datagram.Length, from);
+        Lane.Do(c =>
+        {
+            Interlocked.Decrement(ref c._left);
+            c.Take(copy.AsSpan(0, length), where, mark, now);
+            Arrays.Shared.Return(copy);
+        }, this);
         return true;
+    }
+
+    /// <summary>In the lane. What it brings about is done once all that came with it is there.</summary>
+    private void Take(Span<byte> datagram, in RingDatagramPath from, Mark mark, long now)
+    {
+        UdpPeer client = _client;
+        bool isThere = client.Path.HasSameRemote(from);
+        _link.Receive(datagram, now, isThere ? client : new UdpPeer(from), mark);
+        if (!isThere)
+            _client = (UdpPeer)_link.Path!;
+        _isTakingIn = true;
     }
 
     /// <summary>It never goes back: the ports of an endpoint are of several threads, and one that is late may have a datagram of this client too, when it has moved.</summary>
@@ -134,22 +150,13 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         }
     }
 
+    /// <summary>On a thread that may take its time: the handshake is in there.</summary>
     private void TakeWaiting()
     {
-        while (true)
+        foreach ((byte[] datagram, Mark mark) in _waiting.TakeAll())
         {
-            (byte[] Datagram, Mark Mark) next;
-            lock (_waiting)
-            {
-                if (!_waiting.TryDequeue(out next))
-                {
-                    _isOpen = _link.IsAgreed;
-                    return;
-                }
-            }
-
             bool wasAgreed = _link.IsAgreed;
-            _link.Receive(next.Datagram, QuicEndpoint.Now, mark: next.Mark);
+            _link.Receive(datagram, QuicEndpoint.Now, mark: mark);
             if (_link.Refusal is { } refusal && !_hasTold)
             {
                 _hasTold = true;
@@ -161,6 +168,8 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             EndHandshake();
             endpoint.Accept(this);
         }
+
+        _isOpen = _link.IsAgreed;
     }
 
     /// <summary>It is over, for better or worse: another may take its place.</summary>
@@ -172,118 +181,156 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
 
     // ---- What leaves --------------------------------------------------------------------------------------------------------
 
-    /// <summary>There is something to send, or may be: the thread pool sees to it. What is written meanwhile goes with it.</summary>
-    public void Schedule()
+    /// <summary>Whoever entered the lane is about to leave it, and what he did, or others had left, may have brought about something to send, or that somebody goes on.</summary>
+    /// <param name="again">Whether he was about to before: others have something to do all the time, and he is not to stay for that.</param>
+    private void Leaves(bool again)
     {
-        if (_servedBy != 0 && _servedBy == Environment.CurrentManagedThreadId)
-            return; // which answers once it is done
-        if (TryBegin())
+        if (_isTakingIn)
+            return; // more may come: Answer follows
+        if (_link.HasHeldBack)
+        {
+            if (!_isToServe)
+            {
+                _isToServe = true;
+                port.Serve(static c => ((QuicConnection)c!).ServeAndAnswer(), this); // for all that came together to have one answer
+            }
+        }
+        else if (!_mustAnswer || Volatile.Read(ref _isScheduled) != 0)
+        {
+            // There is nothing to do, or somebody else is about to
+        }
+        else if (again || !_isOpen)
+        {
+            Schedule();
+        }
+        else
+        {
+            AnswerHere(mayTakeLong: false);
+        }
+    }
+
+    private void Schedule()
+    {
+        if (Interlocked.Exchange(ref _isScheduled, 1) == 0)
             ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
+    }
+
+    void IThreadPoolWorkItem.Execute()
+    {
+        Interlocked.Exchange(ref _isScheduled, 0);
+        if (Lane.TryEnter(out Lane.Turn turn))
+        {
+            using (turn)
+                AnswerHere(mayTakeLong: true);
+        }
+        else
+        {
+            Lane.Do(static c => c._mustAnswer = true, this);
+        }
     }
 
     private volatile int _servedBy; // the thread that serves what came, while it does
 
-    /// <summary>The same, for the thread that has received: here and now, unless it is long. A ring has what came served before that, for all of it to have one answer.</summary>
-    public void Answer()
+    /// <summary>The thread that receives has nothing more for now.</summary>
+    public void Answer() => Lane.Do(static c => (c._isTakingIn, c._mustAnswer) = (false, true), this);
+
+    /// <summary>Has those go on who waited for what came. A ring does that in the lane: all that it has waits for the handlers that it serves, whoever is there. When it has others do so, the connection goes on meanwhile.</summary>
+    private void ServeAndAnswer()
     {
-        if (isServedByRing && _link.HoldsBack)
+        if (!Lane.TryEnter(out Lane.Turn turn))
         {
-            port.Serve(static c => ((QuicConnection)c!).ServeAndAnswer(), this);
+            Lane.Do(static c => c._isToServe = false, this); // whoever is there has this called again
             return;
         }
 
-        if (!TryBegin())
-            return;
-        _sendsHere = 0;
-        AnswerNow(isReceiving: true);
-    }
+        using (turn)
+        {
+            _isToServe = false;
+            if (port.IsHere)
+            {
+                (int servedBy, _servedBy) = (_servedBy, Environment.CurrentManagedThreadId); // it may be called within a handler that waits
+                bool letsIn = Lane.LetHandlersIn(true);
+                while (_link.TryGetHeldBack(out Signal? next))
+                {
+                    next.GoOn(here: true);
+                    Lane.DoLeft(); // what others have left for those that are served here is before what the next ones do
+                }
 
-    private void ServeAndAnswer()
-    {
-        _servedBy = Environment.CurrentManagedThreadId;
-        _link.GoOn();
+                Lane.LetHandlersIn(letsIn);
+                _servedBy = servedBy;
+                _mustAnswer = true;
+                return;
+            }
+        }
+
+        while (TryGetHeldBack(out Signal? next))
+        {
+            _servedBy = Environment.CurrentManagedThreadId;
+            next.GoOn(here: true);
+        }
+
         _servedBy = 0;
-        if (!TryBegin())
-            return;
-        _sendsHere = 0;
-        AnswerNow(isReceiving: true);
+        Lane.Do(static c => c._mustAnswer = true, this);
     }
 
-    private bool TryBegin()
+    /// <summary>The next one, for a thread that is not in the lane. None, when somebody else is there, who sees to it that they go on.</summary>
+    private bool TryGetHeldBack([NotNullWhen(true)] out Signal? next)
     {
-        Interlocked.Exchange(ref _isWanted, 1);
-        return Interlocked.Exchange(ref _isBusy, 1) == 0;
+        next = null;
+        if (!Lane.TryEnter(out Lane.Turn turn))
+            return false;
+        using (turn)
+        {
+            return _link.TryGetHeldBack(out next);
+        }
     }
-
-    void IThreadPoolWorkItem.Execute() => AnswerNow(isReceiving: false);
 
     /// <summary>It is time, says the alarm of a ring.</summary>
-    private void Ring()
-    {
-        _hasRung = true;
-        Answer();
-    }
+    private void Ring() => Lane.Do(static c => (c._hasRung, c._mustAnswer) = (true, true), this);
 
     /// <summary>Or the timer of a thread that has no alarm. Where there is a ring, that one answers, and sets its own for the next time.</summary>
     private void RingElsewhere()
     {
         if (port.IsRing)
-        {
             port.Serve(static c => ((QuicConnection)c!).Ring(), this);
-            return;
-        }
-
-        _hasRung = true;
-        Schedule();
+        else
+            Ring();
     }
 
-    private void AnswerNow(bool isReceiving)
+    /// <summary>In the lane. Sends what there is, and sees when there will be more.</summary>
+    /// <param name="mayTakeLong">Whether that may be much, for a thread that has nothing else to do. Otherwise, such a one goes on with the rest.</param>
+    private void AnswerHere(bool mayTakeLong)
     {
-        while (true)
+        _mustAnswer = false;
+        try
         {
-            Interlocked.Exchange(ref _isWanted, 0);
-            try
+            if (mayTakeLong && !_waiting.IsEmpty)
+                TakeWaiting();
+            for (int sends = 1; !SendNext(_link, port, _client, QuicEndpoint.Now, out int length); sends++)
             {
-                if (!_isOpen)
-                    TakeWaiting();
-                if (!TrySend(isReceiving))
+                if (mayTakeLong)
                 {
-                    ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false); // which goes on in the place of this
+                    Lane.DoLeft(); // the client has something to say meanwhile, and may take more then
+                }
+                else if (sends >= MostSendsHere || length == UdpRoom.Length)
+                {
+                    _mustAnswer = true;
+                    Schedule();
                     return;
                 }
-
-                SetTimer();
-            }
-            catch (Exception e)
-            {
-                endpoint.Tell(e);
-                if (_hasFailed)
-                    Forget(); // it cannot even be ended
-                else
-                    _ = _link.CloseAsync((long)Http3Error.InternalError); // which has this go round once more, for that to leave
-                _hasFailed = true;
             }
 
-            Volatile.Write(ref _isBusy, 0);
-            Interlocked.MemoryBarrier();
-            if (Volatile.Read(ref _isWanted) == 0 || Interlocked.Exchange(ref _isBusy, 1) == 1)
-                return;
+            SetTimer();
         }
-    }
-
-    /// <summary>Sends all that there is. False: there is more, and the thread that receives has others to look after.</summary>
-    private bool TrySend(bool isReceiving)
-    {
-        bool isAll;
-        do
+        catch (Exception e)
         {
-            isAll = SendNext(_link, port, _client, QuicEndpoint.Now, out int length);
-            if (isReceiving && !isAll && (++_sendsHere >= MostSendsHere || length == UdpRoom.Length))
-                break;
+            endpoint.Tell(e);
+            if (_hasFailed)
+                Forget(); // it cannot even be ended
+            else
+                _link.Close((long)Http3Error.InternalError); // which is to leave too
+            _hasFailed = true;
         }
-        while (!isAll);
-
-        return isAll;
     }
 
     /// <summary>Sends the next datagrams, as many as may leave together, for they go to the same place and say the same. Gives whether there is nothing behind them.</summary>
@@ -347,7 +394,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
             _timer.Change((after + 999) / 1000, Timeout.Infinite); // and that of the ring is let ring, if there is one: cancelled from here, it would stay in the ring until its time, with each that follows it
     }
 
-    /// <summary>Nothing more is to be known of it.</summary>
+    /// <summary>Nothing more is to be known of it. Any thread.</summary>
     public void Forget()
     {
         if (Interlocked.Exchange(ref _isForgotten, 1) != 0)
@@ -356,7 +403,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
         endpoint.Forget(name, this);
         _timer.Dispose();
         Interlocked.Exchange(ref _alarm, null)?.Cancel(); // else it would keep this until then
-        _link.Dispose();
+        Lane.Do(static l => l.Dispose(), _link);
         _over.TrySetResult();
     }
 
@@ -375,7 +422,7 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     {
         try
         {
-            await _link.CloseAsync((long)error).ConfigureAwait(false); // if it was not over already
+            _link.Close((long)error); // if it was not over already
             await _over.Task.ConfigureAwait(false);
         }
         finally
@@ -390,6 +437,6 @@ internal sealed class QuicConnection(QuicEndpoint endpoint, UdpPort port, UdpPee
     {
         if (Interlocked.Exchange(ref _isCut, 1) != 0)
             _over.TrySetResult(); // it was told before, and nothing leaves
-        _ = _link.CloseAsync((long)Http3Error.InternalError);
+        _link.Close((long)Http3Error.InternalError);
     }
 }

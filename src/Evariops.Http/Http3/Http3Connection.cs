@@ -38,7 +38,7 @@ internal sealed class Http3Connection
     private readonly Router _router;
     private readonly ConnectionWatch _watch;
 
-    private readonly Lock _hold = new(); // of what follows
+    // What follows is for who is in the lane
     private readonly Dictionary<long, Http3Stream> _streams = [];
     private readonly Stack<Http3Stream> _spare = new();
     private readonly Queue<TaskCompletionSource> _parked = new(); // requests whose client is to take some of its responses first
@@ -53,9 +53,11 @@ internal sealed class Http3Connection
     private const int OfStream = 8 * 1024; // that one costs by itself, with what QUIC has of it
 
     private readonly KnownHeads _heads = new();
-    private readonly Lock _reading = new(); // of those: streams are served by many threads
 
     public ConnectionWatch Watch => _watch;
+
+    /// <summary>Who does something with the connection, or with the response of one of its streams, is in there (<see cref="IQuicConnection.Lane"/>).</summary>
+    public Lane Lane { get; }
 
     private long _held; // of the responses, in memory of the connection
     private long _costs; // of the streams themselves, with their heads
@@ -64,11 +66,12 @@ internal sealed class Http3Connection
     public Http3Connection(IQuicConnection quic, Router router, ConnectionWatch watch)
     {
         _quic = quic;
+        Lane = quic.Lane;
         _router = router;
         _watch = watch;
         watch.IsTls = true; // there is no HTTP/3 without
         watch.WaitsFor = WaitsFor;
-        watch.Ends = Stop;
+        watch.Ends = () => Lane.Do(static c => c.Stop(), this);
     }
 
     /// <summary>
@@ -79,21 +82,30 @@ internal sealed class Http3Connection
     {
         if (Volatile.Read(ref _noise) is > 0 and int noise)
             Interlocked.Add(ref _noise, -Math.Min(noise, NoiseForgotten));
-        lock (_hold)
+        if (!Lane.TryEnter(out Lane.Turn turn))
         {
-            foreach (Http3Stream stream in _streams.Values) // whoever waits there goes on elsewhere: none is over before this is
-            {
-                if (_isStopping)
-                    stream.TellStop(); // it may have become a WebSocket since
-                stream.Look();
-            }
-
-            if (_isStopping && _streams.Count == 0 && ++_lingered > ForItsEnd)
-                Fail(Http3Error.None);
-            bool came = _next != _nextThen;
-            _nextThen = _next;
-            return came || _streams.Count > 0 ? For.Nothing : For.Request;
+            Lane.Do(static c => c.Look(), this); // by who is there
+            return For.Nothing;
         }
+
+        using (turn)
+            return Look();
+    }
+
+    private For Look()
+    {
+        foreach (Http3Stream stream in _streams.Values) // whoever waits there goes on elsewhere: none is over before this is
+        {
+            if (_isStopping)
+                stream.TellStop(); // it may have become a WebSocket since
+            stream.Look();
+        }
+
+        if (_isStopping && _streams.Count == 0 && ++_lingered > ForItsEnd)
+            Fail(Http3Error.None);
+        bool came = _next != _nextThen;
+        _nextThen = _next;
+        return came || _streams.Count > 0 ? For.Nothing : For.Request;
     }
 
     // ---- Its beginning and its end --------------------------------------------------------------------------
@@ -102,17 +114,21 @@ internal sealed class Http3Connection
     {
         try
         {
-            _ = TellAsync(SettingsOf(_watch.Limits));
+            Lane.Do(static c => c.Tell(SettingsOf(c._watch.Limits)), this);
             while (await _quic.AcceptAsync().ConfigureAwait(false) is { } stream)
             {
                 if (!_watch.IsHere)
                     await _watch.ComeBackAsync().ConfigureAwait(false);
                 if (!stream.IsBidirectional)
+                {
                     _ = FollowAsync(stream);
-                else if (Take(stream) is { } request)
-                    _ = ServeAsync(request);
-                else
-                    _ = RefuseAsync(stream);
+                    continue;
+                }
+
+                Http3Stream? request;
+                using (await Lane.EnterAsync(Claim.OfConnection))
+                    request = Take(stream);
+                _ = request is null ? RefuseAsync(stream) : ServeAsync(request);
             }
         }
         catch (Exception e) when (HttpEngine.IsEnd(e))
@@ -120,51 +136,43 @@ internal sealed class Http3Connection
         }
         finally
         {
-            End();
+            Lane.Do(static c => c.End(), this);
         }
     }
 
     /// <summary>The connection is over: so is whatever still waits for it.</summary>
     private void End()
     {
-        lock (_hold)
-        {
-            _isOver = true;
-            foreach (Http3Stream stream in _streams.Values)
-                stream.Reset(Http3Error.RequestCancelled);
-            while (_parked.TryDequeue(out TaskCompletionSource? parked))
-                parked.TrySetResult();
-        }
+        _isOver = true;
+        foreach (Http3Stream stream in _streams.Values)
+            stream.Reset(Http3Error.RequestCancelled);
+        while (_parked.TryDequeue(out TaskCompletionSource? parked))
+            parked.TrySetResult();
     }
 
     /// <summary>The server stops, or nothing was asked for long: the client begins no more requests here, those that run are answered.</summary>
     private void Stop()
     {
-        bool tells;
-        lock (_hold)
-        {
-            tells = !_isStopping;
-            if (tells)
-                _firstRefused = _next;
-            _isStopping = true;
-            foreach (Http3Stream stream in _streams.Values)
-                stream.TellStop();
-        }
-
+        bool tells = !_isStopping;
+        if (tells)
+            _firstRefused = _next;
+        _isStopping = true;
+        foreach (Http3Stream stream in _streams.Values)
+            stream.TellStop();
         if (!tells)
             return;
         var frame = new byte[2 + Varint.MostBytes];
         int size = Varint.Write(frame.AsSpan(2), _firstRefused);
         frame[0] = (byte)Http3Frame.GoAway;
         frame[1] = (byte)size;
-        _ = TellAsync(frame.AsMemory(0, 2 + size));
+        Tell(frame.AsMemory(0, 2 + size));
     }
 
     /// <summary>Ends the connection, for the first of the reasons that it is given.</summary>
     public void Fail(Http3Error error)
     {
         if (Interlocked.Exchange(ref _isClosing, 1) == 0)
-            _ = CloseAsync(error);
+            _quic.Close((long)error);
     }
 
     /// <summary>Something failed that is no client's doing. It is told of, and the connection ends: nobody knows what is left of it, and its client would wait for ever.</summary>
@@ -172,22 +180,6 @@ internal sealed class Http3Connection
     {
         _watch.Observer.Tell(e, null, _watch.Client);
         Fail(Http3Error.InternalError);
-    }
-
-    private async Task CloseAsync(Http3Error error)
-    {
-        try
-        {
-            await _quic.CloseAsync((long)error).ConfigureAwait(false);
-        }
-        catch (Exception e) when (HttpEngine.IsEnd(e))
-        {
-            // It is over already
-        }
-        catch (Exception e)
-        {
-            Break(e);
-        }
     }
 
     /// <summary>What a client makes this work for without asking for anything.</summary>
@@ -201,11 +193,7 @@ internal sealed class Http3Connection
     public void GivenUp() => Noise(NoiseOfReset);
 
     /// <summary>Writes to the stream that says how the connection goes, one after the other.</summary>
-    private Task TellAsync(ReadOnlyMemory<byte> bytes)
-    {
-        lock (_hold)
-            return _told = TellAsync(_told, bytes);
-    }
+    private void Tell(ReadOnlyMemory<byte> bytes) => _told = TellAsync(_told, bytes);
 
     private async Task TellAsync(Task before, ReadOnlyMemory<byte> bytes)
     {
@@ -213,7 +201,10 @@ internal sealed class Http3Connection
         try
         {
             _control ??= await _quic.OpenAsync().ConfigureAwait(false);
-            await _control.WriteAsync(new QuicPiece(bytes)).ConfigureAwait(false);
+            ValueTask writing;
+            using (await Lane.EnterAsync(Claim.OfConnection))
+                writing = _control.WriteAsync(new QuicPiece(bytes));
+            await writing.ConfigureAwait(false);
         }
         catch (Exception e) when (HttpEngine.IsEnd(e))
         {
@@ -230,52 +221,29 @@ internal sealed class Http3Connection
     /// <summary>A stream of the client, for as long as its request runs. Null: the server had begun to stop.</summary>
     private Http3Stream? Take(IQuicStream quic)
     {
-        lock (_hold)
-        {
-            if (_isOver || (_isStopping && quic.Id >= _firstRefused) || !TryAdd(ref _costs, OfStream))
-                return null;
-            Http3Stream stream = _spare.TryPop(out Http3Stream? spare) ? spare : new Http3Stream(this);
-            stream.Begin(quic);
-            _streams.Add(quic.Id, stream);
-            _next = Math.Max(_next, quic.Id + 4);
-            return stream;
-        }
+        if (_isOver || (_isStopping && quic.Id >= _firstRefused) || !TryAdd(ref _costs, OfStream))
+            return null;
+        Http3Stream stream = _spare.TryPop(out Http3Stream? spare) ? spare : new Http3Stream(this);
+        stream.Begin(quic);
+        _streams.Add(quic.Id, stream);
+        _next = Math.Max(_next, quic.Id + 4);
+        return stream;
     }
 
-    /// <summary>Has a request be that of a head which came before (<see cref="KnownHeads.TryTell"/>). Nobody waits for that: it is soon read.</summary>
-    public bool TryTell(ReadOnlySpan<byte> block, bool ends, Http3Stream request)
-    {
-        if (!_reading.TryEnter())
-            return false;
-        try
-        {
-            return _heads.TryTell(block, ends, version: 0, request);
-        }
-        finally
-        {
-            _reading.Exit();
-        }
-    }
+    /// <summary>Has a request be that of a head which came before (<see cref="KnownHeads.TryTell"/>).</summary>
+    public bool TryTell(ReadOnlySpan<byte> block, bool ends, Http3Stream request) => _heads.TryTell(block, ends, version: 0, request);
 
     /// <summary>A head was read, that is one of a request.</summary>
-    public void Read(ReadOnlySpan<byte> block, bool ends, Http3Stream request)
-    {
-        if (!_reading.TryEnter())
-            return;
-        try
-        {
-            _heads.Read(block, ends, version: 0, request);
-        }
-        finally
-        {
-            _reading.Exit();
-        }
-    }
+    public void Read(ReadOnlySpan<byte> block, bool ends, Http3Stream request) => _heads.Read(block, ends, version: 0, request);
 
     private async Task RefuseAsync(IQuicStream stream)
     {
-        stream.AbortRead((long)Http3Error.RequestRejected); // which it may ask again elsewhere
-        stream.AbortWrite((long)Http3Error.RequestRejected);
+        using (await Lane.EnterAsync(Claim.OfConnection))
+        {
+            stream.AbortRead((long)Http3Error.RequestRejected); // which it may ask again elsewhere
+            stream.AbortWrite((long)Http3Error.RequestRejected);
+        }
+
         await EndAsync(stream).ConfigureAwait(false);
     }
 
@@ -283,7 +251,10 @@ internal sealed class Http3Connection
     {
         try
         {
-            await stream.DisposeAsync().ConfigureAwait(false);
+            ValueTask disposing;
+            using (await Lane.EnterAsync(Claim.OfConnection))
+                disposing = stream.DisposeAsync();
+            await disposing.ConfigureAwait(false);
         }
         catch (Exception e) when (HttpEngine.IsEnd(e))
         {
@@ -297,6 +268,7 @@ internal sealed class Http3Connection
     private async Task ServeAsync(Http3Stream stream)
     {
         long id = stream.Id;
+        var claim = new Claim(stream.Turns);
         Exception? error = null;
         bool isRequest = false;
         try
@@ -312,10 +284,15 @@ internal sealed class Http3Connection
         long cost = OfStream;
         if (isRequest)
         {
-            if (stream.HeadSize > 1024 && TryAdd(ref _costs, stream.HeadSize)) // else, it is served all the same: it is there already
-                cost += stream.HeadSize;
+            if (stream.HeadSize > 1024)
+            {
+                using (await Lane.EnterAsync(claim))
+                    cost += TryAdd(ref _costs, stream.HeadSize) ? stream.HeadSize : 0; // else, it is served all the same: it is there already
+            }
+
             try
             {
+                await Lane.OutAsync(); // somebody else may have gone on with this, who was in the lane
                 await (IsFull ? ServeLaterAsync(stream) : Serve(stream)).ConfigureAwait(false);
             }
             catch (Exception e)
@@ -333,30 +310,45 @@ internal sealed class Http3Connection
 
         try
         {
-            await stream.EndAsync(error).ConfigureAwait(false);
+            bool isOver;
+            using (await Lane.EnterAsync(claim))
+            {
+                isOver = stream.End(error);
+                if (isOver && !stream.IsWatched)
+                {
+                    IsOver(id, stream, cost); // as most are, in one turn
+                    return;
+                }
+            }
+
+            if (!isOver)
+                await stream.EndAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
             Break(e);
         }
-        finally
-        {
-            if (stream.IsWatched)
-            {
-                _watch.Observer.End(stream, error);
-                stream.EndTurn(); // for who was told
-            }
 
-            lock (_hold)
-            {
-                _streams.Remove(id);
-                stream.Release();
-                Interlocked.Add(ref _costs, -cost);
-                Counts();
-                if (!stream.IsLost && _spare.Count < MostSpare)
-                    _spare.Push(stream);
-            }
+        if (stream.IsWatched)
+        {
+            await Lane.OutAsync();
+            _watch.Observer.End(stream, error);
+            stream.EndTurn(); // for who was told
         }
+
+        using (await Lane.EnterAsync(claim))
+            IsOver(id, stream, cost);
+    }
+
+    /// <summary>Nobody has anything to do with the request any more. Its object serves the next one, unless somebody may still come back to it.</summary>
+    private void IsOver(long id, Http3Stream stream, long cost)
+    {
+        _streams.Remove(id);
+        stream.Release();
+        _costs -= cost;
+        Counts();
+        if (!stream.IsLost && _spare.Count < MostSpare)
+            _spare.Push(stream);
     }
 
     private ValueTask Serve(Http3Stream stream)
@@ -380,7 +372,7 @@ internal sealed class Http3Connection
     private async ValueTask ServeLaterAsync(Http3Stream stream)
     {
         Task? room = null;
-        lock (_hold)
+        using (await Lane.EnterAsync(new Claim(stream.Turns)))
         {
             if (!_isOver && IsFull)
             {
@@ -392,6 +384,7 @@ internal sealed class Http3Connection
 
         if (room is not null)
             await room.ConfigureAwait(false);
+        await Lane.OutAsync();
         if (stream.IsAborted)
             return; // the connection ended meanwhile
         ValueTask served;
@@ -401,7 +394,7 @@ internal sealed class Http3Connection
         }
         finally
         {
-            LetIn(); // it may have written its response, and another may do so too when there is still room
+            Lane.Do(static c => c.LetIn(), this); // it may have written its response, and another may do so too when there is still room
         }
 
         await served.ConfigureAwait(false);
@@ -409,56 +402,42 @@ internal sealed class Http3Connection
 
     private void LetIn()
     {
-        lock (_hold)
-        {
-            if (!IsFull && _parked.TryDequeue(out TaskCompletionSource? parked))
-                parked.TrySetResult();
-        }
+        if (!IsFull && _parked.TryDequeue(out TaskCompletionSource? parked))
+            parked.TrySetResult();
     }
 
     /// <summary>For a stream: so many more bytes are to wait in memory of the connection, of its response or of the body of its request. False: there is no room for them.</summary>
-    public bool TryHold(long bytes)
-    {
-        if (TryAdd(ref _held, bytes))
-            return true;
-        LetIn(); // that may have looked at it meanwhile
-        return false;
-    }
+    public bool TryHold(long bytes) => TryAdd(ref _held, bytes);
 
     private bool TryAdd(ref long what, long bytes)
     {
-        Interlocked.Add(ref what, bytes);
+        what += bytes;
         if (Total <= HeldShare.Own || Counts())
             return true;
-        Interlocked.Add(ref what, -bytes);
+        what -= bytes;
         Counts();
         return false;
     }
 
-    private long Total => Volatile.Read(ref _held) + Volatile.Read(ref _costs);
+    private long Total => _held + _costs;
 
     /// <summary>The same for a few, which wait whether there is room or not.</summary>
-    public void Holds(long bytes) => Interlocked.Add(ref _held, bytes);
+    public void Holds(long bytes) => _held += bytes;
 
     /// <summary>So many bytes wait no longer.</summary>
     public void HoldsNoMore(long bytes)
     {
-        long held = Interlocked.Add(ref _held, -bytes);
+        _held -= bytes;
         if (Total + bytes > HeldShare.Own)
             Counts();
-        if (held <= MostHeld && held + bytes > MostHeld)
+        if (_held <= MostHeld && _held + bytes > MostHeld)
             LetIn();
     }
 
-    private readonly Lock _counting = new();
     private HeldShare _share;
 
     /// <summary>What there is now, whoever added to it last.</summary>
-    private bool Counts()
-    {
-        lock (_counting)
-            return _share.TryHold(Total);
-    }
+    private bool Counts() => _share.TryHold(Total);
 
     // ---- The other streams of the client --------------------------------------------------------------------
 
@@ -474,7 +453,7 @@ internal sealed class Http3Connection
             long type = await NumberAsync(stream, came).ConfigureAwait(false);
             if (type is Control or Encoder or Decoder)
             {
-                lock (_hold)
+                using (await Lane.EnterAsync(Claim.OfConnection))
                 {
                     if ((_known & (1 << (int)type)) != 0)
                         throw new Http3Exception(Http3Error.StreamCreation, "The client has two streams of which it may have one.");
@@ -494,7 +473,10 @@ internal sealed class Http3Connection
             if (type == Push)
                 throw new Http3Exception(Http3Error.StreamCreation, "A client does not push.");
             if (type >= 0)
-                stream.AbortRead((long)Http3Error.StreamCreation); // one that is not known is ignored
+            {
+                using (await Lane.EnterAsync(Claim.OfConnection))
+                    stream.AbortRead((long)Http3Error.StreamCreation); // one that is not known is ignored
+            }
         }
         catch (Http3Exception e)
         {

@@ -8,6 +8,7 @@ using System.Threading.Tasks.Sources;
 using Evariops.Http.Buffers;
 using Evariops.Http.Hosting;
 using Evariops.Http.Http3;
+using Evariops.Http.Protocol;
 
 namespace Evariops.Http.Tests.Http3;
 
@@ -16,7 +17,7 @@ internal sealed class QuicInMemory : IQuicConnection
 {
     private sealed class Watch(QuicInMemory connection, CancellationToken stopping) : ConnectionWatch(stopping)
     {
-        protected internal override void Abort(string reason) => connection.CloseAsync(-1);
+        protected internal override void Abort(string reason) => connection.Close(-1);
 
         internal override bool IsHere => !connection.IsElsewhere;
 
@@ -34,6 +35,8 @@ internal sealed class QuicInMemory : IQuicConnection
     public int ComesBack { get; private set; }
 
     private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(10);
+
+    public Lane Lane { get; } = new();
 
     private readonly Channel<IQuicStream?> _begun = Channel.CreateUnbounded<IQuicStream?>();
     private readonly TaskCompletionSource<QuicInMemoryStream> _control = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -129,11 +132,10 @@ internal sealed class QuicInMemory : IQuicConnection
         return new(control);
     }
 
-    public ValueTask CloseAsync(long error)
+    public void Close(long error)
     {
         _closed.TrySetResult(error);
         End(new IOException("The server closed the connection."));
-        return default;
     }
 }
 

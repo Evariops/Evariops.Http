@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Evariops.Http.Buffers;
@@ -130,8 +131,10 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <param name="wake">Called when there is something to send that no datagram has brought about. It is not to call this back before it returns.</param>
     /// <param name="path">Where the client is, if it may go elsewhere.</param>
     /// <param name="canMark">Whether whoever carries the datagrams can say to routers that they may mark them.</param>
-    public QuicLink(TlsOffer offer, in PacketHeader first, ReadOnlySpan<byte> name, ReadOnlySpan<byte> resetToken, in QuicLimits limits, ReadOnlySpan<byte> beforeRetry, long now, Action wake, IPath? path = null, bool canMark = false)
+    /// <param name="lane">That of whoever carries them.</param>
+    public QuicLink(TlsOffer offer, in PacketHeader first, ReadOnlySpan<byte> name, ReadOnlySpan<byte> resetToken, in QuicLimits limits, ReadOnlySpan<byte> beforeRetry, long now, Action wake, IPath? path = null, bool canMark = false, Lane? lane = null)
     {
+        Lane = lane ?? new Lane();
         _cryptography = offer.Cryptography;
         _recovery = new Recovery(this, canMark);
         (_agreeBy, _idleSince) = (now + MostHandshake, now);
@@ -146,8 +149,8 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             : TransportParameters.Write(first.Destination, default, name, resetToken, limits));
     }
 
-    /// <summary>What is held while anything of the connection is looked at.</summary>
-    public Lock Hold { get; } = new();
+    /// <summary>Whoever does anything with the connection, or with a stream of it, is in there.</summary>
+    public Lane Lane { get; }
 
     /// <summary>Whether the client and the server agreed: the streams may be served.</summary>
     public bool IsAgreed => _isAgreed;
@@ -156,14 +159,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     public TlsRefusal? Refusal { get; private set; }
 
     /// <summary>Whether it is over, and the client knows, or is not there to hear so. Whoever carries it sends all that <see cref="Write"/> gives before it asks.</summary>
-    public bool IsOver
-    {
-        get
-        {
-            lock (Hold)
-                return _state == State.Drained || (_state == State.Closing && !_tellsEnd);
-        }
-    }
+    public bool IsOver => _state == State.Drained || (_state == State.Closing && !_tellsEnd);
 
     /// <summary>Whether nothing is to be known of it any more: no packet of it comes, or only some that are of no use. Whoever carries it forgets it.</summary>
     public bool IsGone => _isGone;
@@ -173,14 +169,11 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     {
         get
         {
-            lock (Hold)
-            {
-                if (_state != State.Open)
-                    return _goneAt == long.MaxValue ? 0 : _goneAt;
-                long at = Math.Min(MayAnswer ? _spaces[Application].AcknowledgeBy : long.MaxValue, Math.Min(_sendAt, _forgetAt)); // what may not be sent waits for the client
-                at = Math.Min(at, Math.Min(_recovery.LookAt(MayAnswer), Math.Min(_paths.LookAt, IdleUntil)));
-                return _isAgreed ? at : Math.Min(at, _agreeBy);
-            }
+            if (_state != State.Open)
+                return _goneAt == long.MaxValue ? 0 : _goneAt;
+            long at = Math.Min(MayAnswer ? _spaces[Application].AcknowledgeBy : long.MaxValue, Math.Min(_sendAt, _forgetAt)); // what may not be sent waits for the client
+            at = Math.Min(at, Math.Min(_recovery.LookAt(MayAnswer), Math.Min(_paths.LookAt, IdleUntil)));
+            return _isAgreed ? at : Math.Min(at, _agreeBy);
         }
     }
 
@@ -204,138 +197,75 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     // ---- Who goes on -----------------------------------------------------------------------------------------------
 
     private readonly Queue<Signal> _raised = new(); // that are held back
-    private bool _holdsBack;
 
-    /// <summary>Whoever waits for that goes on: by another thread, or once the one that receives is done with what came, and says so (<see cref="GoOn"/>).</summary>
+    /// <summary>Whether whoever waits for something that comes goes on once it is taken from here (<see cref="TryGetHeldBack"/>), and not before: there is one thread that serves the connection. If not, any does, at once.</summary>
+    public bool HoldsBack { get; set; }
+
+    /// <summary>Whoever waits for that goes on.</summary>
     public void Raise(Signal signal)
     {
-        if (!_holdsBack)
+        if (!HoldsBack)
             signal.Set();
         else if (signal.TryHoldBack())
             _raised.Enqueue(signal);
     }
 
     /// <summary>Whether anybody is held back.</summary>
-    public bool HoldsBack
-    {
-        get
-        {
-            lock (Hold)
-                return _raised.Count > 0;
-        }
-    }
+    public bool HasHeldBack => _raised.Count > 0;
 
-    /// <summary>Who awaits this goes on with those that are held back.</summary>
-    public ValueTask HoldBack(Signal signal)
-    {
-        lock (Hold)
-        {
-            ValueTask goesOn = signal.Wait();
-            signal.TryHoldBack();
-            _raised.Enqueue(signal);
-            return goesOn;
-        }
-    }
-
-    /// <summary>Whoever was held back goes on, and serves what came before this returns, unless it waits for something else: nothing of the connection is held meanwhile.</summary>
-    /// <param name="here">False: another thread does all that.</param>
-    public void GoOn(bool here = true)
-    {
-        while (true)
-        {
-            Signal? next;
-            lock (Hold)
-            {
-                if (!_raised.TryDequeue(out next))
-                    return;
-            }
-
-            next.GoOn(here);
-        }
-    }
+    /// <summary>The next of those that were held back, if there is one. It goes on, and serves what came before it returns, unless it waits for something else (<see cref="Signal.GoOn"/>).</summary>
+    public bool TryGetHeldBack([NotNullWhen(true)] out Signal? next) => _raised.TryDequeue(out next);
 
     // ---- What comes ------------------------------------------------------------------------------------------------
 
     /// <summary>What routers have said of the packets of the client since the handshake: how full they are on its way here.</summary>
-    public MarksTold Marked
-    {
-        get
-        {
-            lock (Hold)
-                return _spaces[Application].Marked;
-        }
-    }
+    public MarksTold Marked => _spaces[Application].Marked;
 
     /// <summary>The bytes of a datagram that is full, as far as is known of the path.</summary>
-    public int DatagramSize
-    {
-        get
-        {
-            lock (Hold)
-                return Full;
-        }
-    }
-
-    private int Full => _paths.IsMeasured ? _recovery.Size.Value : LeastDatagram;
+    public int DatagramSize => _paths.IsMeasured ? _recovery.Size.Value : LeastDatagram;
 
     /// <summary>Where the client is, as far as is known.</summary>
-    public IPath? Path
-    {
-        get
-        {
-            lock (Hold)
-                return _paths.Here.Name;
-        }
-    }
+    public IPath? Path => _paths.Here.Name;
 
     /// <summary>A datagram for this connection. Its packets are opened where they lie.</summary>
     /// <param name="datagram">Its bytes.</param>
     /// <param name="now">The time.</param>
     /// <param name="from">Where it comes from, or null: from where the client is. Nobody goes elsewhere before the handshake is over.</param>
     /// <param name="mark">What routers say on it.</param>
-    /// <param name="holdsBack">Whether whoever waited for what it brings goes on when <see cref="GoOn"/> is called, and not before.</param>
     /// <exception cref="CryptographicException">The server cannot sign: the client is told that it is not its doing.</exception>
-    public void Receive(Span<byte> datagram, long now, IPath? from = null, Mark mark = Mark.None, bool holdsBack = false)
+    public void Receive(Span<byte> datagram, long now, IPath? from = null, Mark mark = Mark.None)
     {
-        lock (Hold)
+        ClientPath path = _paths.Of(from);
+        path.Came += datagram.Length;
+        if (_state != State.Open)
         {
-            ClientPath path = _paths.Of(from);
-            path.Came += datagram.Length;
-            if (_state != State.Open)
-            {
-                _cameSince++; // the client may not have heard
-                return;
-            }
+            _cameSince++; // the client may not have heard
+            return;
+        }
 
-            _holdsBack = holdsBack;
-            try
+        try
+        {
+            bool isPadded = datagram.Length >= LeastDatagram;
+            for (Span<byte> rest = datagram; _state == State.Open && PacketHeader.TryRead(rest, _name.Length, out PacketHeader header); rest = rest[header.Length..])
             {
-                bool isPadded = datagram.Length >= LeastDatagram;
-                for (Span<byte> rest = datagram; _state == State.Open && PacketHeader.TryRead(rest, _name.Length, out PacketHeader header); rest = rest[header.Length..])
-                {
-                    if (header.Destination.SequenceEqual(_name) || (!_spaces[Initial].IsOver && header.Destination.SequenceEqual(_firstDestination)))
-                        Take(rest[..header.Length], header, isPadded, path, mark, now);
-                }
+                if (header.Destination.SequenceEqual(_name) || (!_spaces[Initial].IsOver && header.Destination.SequenceEqual(_firstDestination)))
+                    Take(rest[..header.Length], header, isPadded, path, mark, now);
             }
-            catch (QuicException e)
-            {
-                End((long)e.Error, isApplication: false, e.Message);
-            }
-            catch (TlsException e)
-            {
-                if (!IsAgreed)
-                    Refusal = TlsRefusal.Of(e);
-                End((long)QuicError.Crypto + (int)e.Alert, isApplication: false, e.Message);
-            }
-            catch (CryptographicException)
-            {
-                End((long)QuicError.Internal, isApplication: false, "");
-                throw;
-            }
-            finally
-            {
-                _holdsBack = false;
-            }
+        }
+        catch (QuicException e)
+        {
+            End((long)e.Error, isApplication: false, e.Message);
+        }
+        catch (TlsException e)
+        {
+            if (!IsAgreed)
+                Refusal = TlsRefusal.Of(e);
+            End((long)QuicError.Crypto + (int)e.Alert, isApplication: false, e.Message);
+        }
+        catch (CryptographicException)
+        {
+            End((long)QuicError.Internal, isApplication: false, "");
+            throw;
         }
     }
 
@@ -849,6 +779,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <summary>Nobody knows anything of the stream any more: it may be another.</summary>
     public void Keep(QuicStream stream)
     {
+        stream.End();
         if (_spareStreams.Count < MostSpare && stream.IsLight)
             _spareStreams.Push(stream);
     }
@@ -861,7 +792,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         while (true)
         {
             ValueTask next;
-            lock (Hold)
+            using (await Lane.EnterAsync(Claim.OfConnection))
             {
                 if (_state != State.Open)
                     return null;
@@ -879,7 +810,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
         while (true)
         {
             ValueTask room;
-            lock (Hold)
+            using (await Lane.EnterAsync(Claim.OfConnection))
             {
                 if (_state != State.Open)
                     throw new IOException("The connection is over.");
@@ -947,21 +878,18 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
     /// <param name="mark">What it says to routers.</param>
     public int Write(Span<byte> datagram, long now, out IPath? to, out Mark mark)
     {
-        lock (Hold)
+        to = _paths.Here.Name;
+        mark = Mark.None;
+        try
         {
-            to = _paths.Here.Name;
-            mark = Mark.None;
-            try
-            {
-                return WriteNext(datagram, now, ref to, ref mark);
-            }
-            catch (QuicException e) // its keys are worn, whatever it had to say, and nothing can be said by others
-            {
-                if (_state == State.Open)
-                    End((long)e.Error, isApplication: false, e.Message);
-                _state = State.Drained;
-                return 0;
-            }
+            return WriteNext(datagram, now, ref to, ref mark);
+        }
+        catch (QuicException e) // its keys are worn, whatever it had to say, and nothing can be said by others
+        {
+            if (_state == State.Open)
+                End((long)e.Error, isApplication: false, e.Message);
+            _state = State.Drained;
+            return 0;
         }
     }
 
@@ -990,7 +918,7 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
             isFree = !_recovery.Congestion.MakesRoomFor(larger);
         }
 
-        datagram = datagram[..Math.Min(datagram.Length, _recovery.IsAsking ? LeastDatagram : Full)]; // what asks is to get there, if anything does
+        datagram = datagram[..Math.Min(datagram.Length, _recovery.IsAsking ? LeastDatagram : DatagramSize)]; // what asks is to get there, if anything does
         _marks = _recovery.Marks.IsOn;
         mark = _marks ? Mark.Capable : Mark.None;
         int length = 0;
@@ -1232,17 +1160,13 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
 
     // ---- The end -------------------------------------------------------------------------------------------------------
 
-    public ValueTask CloseAsync(long error)
+    /// <summary>Any thread.</summary>
+    public void Close(long error) => Lane.Do(l =>
     {
-        lock (Hold)
-        {
-            if (_state == State.Open)
-                End(error, isApplication: true, "");
-        }
-
-        Wake();
-        return default;
-    }
+        if (l._state == State.Open)
+            l.End(error, isApplication: true, "");
+        l.Wake();
+    }, this);
 
     /// <summary>The connection is over: whoever waits for anything of it hears so, and the client is told why.</summary>
     private void End(long error, bool isApplication, string reason)
@@ -1319,15 +1243,12 @@ internal sealed class QuicLink : IQuicConnection, IHandshakeCarrier, ITeller, ID
 
     public void Dispose()
     {
-        lock (Hold)
-        {
-            if (_state == State.Open)
-                End(0, isApplication: false, "");
-            (_state, _isGone) = (State.Drained, true);
-            foreach (Space space in _spaces)
-                space.Dispose();
-            _keys?.Dispose();
-            _tls.Dispose();
-        }
+        if (_state == State.Open)
+            End(0, isApplication: false, "");
+        (_state, _isGone) = (State.Drained, true);
+        foreach (Space space in _spaces)
+            space.Dispose();
+        _keys?.Dispose();
+        _tls.Dispose();
     }
 }

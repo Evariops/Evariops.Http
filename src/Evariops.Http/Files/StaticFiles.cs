@@ -125,7 +125,7 @@ public static class StaticFiles
             case FileCache.Found.File when !(file = Open(path, isVariant)).IsOpen:
                 return false;
             case FileCache.Found.OnDisk when OperatingSystem.IsLinux(): // nobody else is told so
-                sent = Fetch(exchange, cache, words, [.. path, .. isVariant ? default : Brotli], isVariant);
+                sent = Fetch(new Exchange(exchange), cache, words, [.. path, .. isVariant ? default : Brotli], isVariant);
                 return true;
         }
 
@@ -232,11 +232,11 @@ public static class StaticFiles
     /// </summary>
     [SupportedOSPlatform("linux")]
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private static async ValueTask Fetch(ExchangeCore exchange, FileCache cache, Words words, byte[] path, bool isVariant)
+    private static async ValueTask Fetch(Exchange exchange, FileCache cache, Words words, byte[] path, bool isVariant)
     {
         if (!HeldBytes.TryTake(Piece))
         {
-            exchange.Respond(503); // there is no memory left for it to come in
+            exchange.Core.Respond(503); // there is no memory left for it to come in
             return;
         }
 
@@ -260,7 +260,7 @@ public static class StaticFiles
             HeldBytes.Give(Piece);
         }
 
-        await Respond(exchange, cache, words, path, takesBrotli: isVariant, mayWait: true).ConfigureAwait(false);
+        await Respond(exchange.Core, cache, words, path, takesBrotli: isVariant, mayWait: true).ConfigureAwait(false);
     }
 
     /// <summary>One that is not kept, or a part of it.</summary>
@@ -276,7 +276,7 @@ public static class StaticFiles
             throw;
         }
 
-        return Send(exchange, file, from, from + count, isCounted);
+        return Send(new Exchange(exchange), file, from, from + count, isCounted);
     }
 
     private static void End(OpenFile file, bool isCounted)
@@ -293,17 +293,17 @@ public static class StaticFiles
     /// waited for: a connection that is asked for many files counts what it holds of the first before it is asked for the next.
     /// </summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private static async ValueTask Send(ExchangeCore exchange, OpenFile file, long from, long end, bool isCounted)
+    private static async ValueTask Send(Exchange exchange, OpenFile file, long from, long end, bool isCounted)
     {
         byte[]? piece = null;
         try
         {
-            for (long at = from; at < end && exchange.Verb != Verb.Head;)
+            for (long at = from; at < end && exchange.Core.Verb != Verb.Head;)
             {
                 int count;
-                if (exchange.TakesFiles)
+                if (exchange.Core.TakesFiles)
                 {
-                    count = await exchange.WriteFileAsync(file.Source, at, end - at).ConfigureAwait(false);
+                    count = await exchange.Core.WriteFileAsync(file.Source, at, end - at).ConfigureAwait(false);
                     if (count == 0)
                         return;
                     at += count;
@@ -312,12 +312,12 @@ public static class StaticFiles
 
                 piece ??= Arrays.Shared.Rent(Piece);
                 Memory<byte> room = piece.AsMemory(0, (int)Math.Min(Piece, end - at)); // of what was told, whatever is added to it meanwhile
-                count = OperatingSystem.IsLinux() && exchange.Watch.IsServedByRing ? await file.Source.ReadAsync(at, room, next: end - at - room.Length).ConfigureAwait(false)
+                count = OperatingSystem.IsLinux() && exchange.Core.Watch.IsServedByRing ? await file.Source.ReadAsync(at, room, next: end - at - room.Length).ConfigureAwait(false)
                     : at == from ? RandomAccess.Read(file.Handle, room.Span, at)
                     : await RandomAccess.ReadAsync(file.Handle, room, at).ConfigureAwait(false);
                 if (count == 0)
                     return; // it is shorter now: the client sees that
-                ValueTask written = exchange.WriteAsync(new BodyPiece(room[..count], piece)); // which is given away
+                ValueTask written = exchange.Core.WriteAsync(new BodyPiece(room[..count], piece)); // which is given away
                 piece = null;
                 await written.ConfigureAwait(false);
                 at += count;

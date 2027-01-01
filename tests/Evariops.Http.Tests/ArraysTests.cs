@@ -115,7 +115,7 @@ public sealed class ArraysTests
                     Assert.True(ReferenceEquals(arrays[a], Arrays.Shared.Rent(2000)));
             }
 
-            Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+            Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 8 * 1024); // a collection meanwhile counts what the thread had room for: that is 8 KB at the most, and the arrays are 40 MB
             return default;
         });
     }

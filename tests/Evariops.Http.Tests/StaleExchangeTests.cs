@@ -234,22 +234,25 @@ public sealed class StaleExchangeTests
         await connection.EndAsync();
     }
 
-    /// <summary>A handler that gave up waiting for a body: who still waits is told that it is over, and does not get that of the next request.</summary>
+    /// <summary>A handler that gave up waiting for a body: who still waits is told that it is over, and does not get that of the next request. That one is served by another object, for he goes on with this one.</summary>
     [Theory]
     [InlineData(2)]
     [InlineData(3)]
     public async Task What_still_waits_for_a_body_does_not_get_the_next_one(int version)
     {
         Task<bool>? waiting = null;
+        ExchangeCore? left = null, next = null;
         Router router = new Router()
             .MapPost("/gives/up", x =>
             {
+                left = x.Core;
                 waiting = x.Request.ReadAsync().AsTask();
                 Assert.False(waiting.IsCompleted);
                 x.Response.Text("gone"u8);
             })
-            .MapPost("/next", static async x =>
+            .MapPost("/next", async x =>
             {
+                next = x.Core;
                 await x.Request.ReadWholeAsync();
                 x.Response.Text(x.Request.Body);
             });
@@ -272,6 +275,109 @@ public sealed class StaleExchangeTests
         }
 
         await Assert.ThrowsAnyAsync<IOException>(() => waiting!.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        Assert.NotNull(next);
+        Assert.NotSame(left, next);
+    }
+
+    /// <summary>
+    /// A handler that runs where its connection is served, as on a ring, and has another thread write its response. That one finds somebody there, and leaves it: whoever is there knows that the handler is done, and is not to
+    /// end the request before. It would have no response, and the next one would get it.
+    /// </summary>
+    [Fact]
+    public void What_another_thread_has_written_is_of_its_request()
+    {
+        int served = 0;
+        var quic = new QuicInMemory(new Router().MapGet("/{n}", x =>
+        {
+            var other = new Thread(() => x.Response.Text(x.Request.Path));
+            other.Start();
+            Assert.True(other.Join(TimeSpan.FromSeconds(20)));
+            served++;
+        }));
+        var asked = new List<QuicInMemoryStream>();
+        Assert.True(SpinWait.SpinUntil(() => quic.Lane.TryEnter(out _), TimeSpan.FromSeconds(20))); // for ever: each request is served by this thread
+        quic.Lane.LetHandlersIn(true);
+        for (int i = 1; i <= 3; i++)
+        {
+            QuicInMemoryStream stream = quic.Open();
+            Assert.True(stream.SendAsync(Http3Client.Get($"/{i}"), ends: true).IsCompleted);
+            asked.Add(stream);
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                quic.Lane.DoLeft();
+                return stream.Over.IsCompleted;
+            }, TimeSpan.FromSeconds(20)));
+            Assert.Equal(i, served);
+        }
+
+        for (int i = 1; i <= 3; i++)
+        {
+            Task<List<(long Type, byte[] Payload)>> answer = asked[i - 1].AnswerAsync();
+            Assert.True(SpinWait.SpinUntil(() => answer.IsCompleted, TimeSpan.FromSeconds(20)));
+            Assert.Equal($"/{i}", Encoding.Latin1.GetString(Http3Client.BodyOf(Done(answer))));
+        }
+
+        static T Done<T>(Task<T> task) => task.IsCompletedSuccessfully ? task.GetAwaiter().GetResult() : throw task.Exception!;
+    }
+
+    /// <summary>What the server itself does for a handler that does not wait for it: a file that is sent piece by piece, a body that is read from JSON. It goes on with its own request, or with none.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task What_the_server_goes_on_with_is_of_no_other_request_either(int version)
+    {
+        string directory = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(directory, "file"), [.. Enumerable.Repeat((byte)'f', 500_000)], TestContext.Current.CancellationToken);
+            Task? sending = null;
+            Task<User?>? reading = null;
+            Router router = new Router()
+                .MapPost("/sends", x =>
+                {
+                    sending = x.Response.SendFileAsync(new DirectoryInfo(directory), "file").AsTask();
+                    Assert.False(sending.IsCompleted);
+                })
+                .MapPost("/reads", x =>
+                {
+                    reading = x.Request.ReadJsonAsync<User>().AsTask();
+                    Assert.False(reading.IsCompleted);
+                    x.Response.Text("gone"u8);
+                })
+                .MapPost("/next", static async x =>
+                {
+                    await x.Request.ReadWholeAsync();
+                    x.Response.Text(x.Request.Body);
+                });
+            byte[] secret = [.. "{\"id\":7,\"name\":\"secret\"}"u8];
+            if (version == 2)
+            {
+                var connection = new EngineConnection(router, isHttp2: true);
+                byte[] Post(string path) => [0x83, 0x86, .. Literal(":path", path), .. Literal(":authority", "a")];
+                await connection.SendAsync([.. Preface, .. Frame(Headers, EndHeaders | EndStream, 1, Post("/sends"))]);
+                await connection.SendAsync([.. Frame(Headers, EndHeaders, 3, Post("/reads")), .. Frame(Data, 0, 3, [.. "{"u8])]);
+                await connection.SendAsync([.. Frame(Headers, EndHeaders, 5, Post("/next")), .. Frame(Data, EndStream, 5, secret)]);
+                Assert.Equal(secret, Read(connection.TakeAnswer()).Where(static f => f is { Stream: 5, Type: Data }).SelectMany(static f => f.Payload).ToArray());
+            }
+            else
+            {
+                var quic = new QuicInMemory(router);
+                QuicInMemoryStream first = quic.Open(window: 1000);
+                await first.SendAsync(Http3Client.Block(Http3Client.Request("POST", "/sends")), ends: true);
+                await first.AnswerCut;
+                QuicInMemoryStream second = quic.Open();
+                await second.SendAsync([.. Http3Client.Block(Http3Client.Request("POST", "/reads")), .. Http3Client.Frame(Http3Client.Data, [.. "{"u8])]);
+                await second.AnswerAsync();
+                Assert.Equal(secret, Http3Client.BodyOf(await (await quic.AskAsync(Http3Client.Block(Http3Client.Request("POST", "/next")), Http3Client.Frame(Http3Client.Data, secret))).AnswerAsync()));
+            }
+
+            await Assert.ThrowsAnyAsync<Exception>(() => sending!.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            await Assert.ThrowsAnyAsync<Exception>(() => reading!.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     /// <summary>Over HTTP/1.1 that read has the connection: it ends first, what is left of the body is dropped, and the next request is served.</summary>

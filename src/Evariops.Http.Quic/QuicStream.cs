@@ -7,10 +7,10 @@ namespace Evariops.Http.Quic;
 
 /// <summary>
 /// A stream of a connection (RFC 9000, 2 to 4): what the client sends of it is put in order and waits to be read, and what the server writes leaves and stays until the
-/// client has it. Whoever serves the stream calls <see cref="IQuicStream"/>; the rest is the connection's, which holds its lock meanwhile.
+/// client has it. Whoever serves the stream calls <see cref="IQuicStream"/>; the rest is the connection's. All of that is done in its lane.
 /// </summary>
 /// <param name="link">The connection.</param>
-internal sealed class QuicStream(QuicLink link) : IQuicStream
+internal sealed class QuicStream(QuicLink link) : IQuicStream, IServesAgain
 {
     /// <summary>What is of one stream: made anew by <see cref="Begin"/>, for the object serves one after the other.</summary>
     private struct Turn
@@ -45,7 +45,9 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
     }
 
     private Turn _turn;
-    private uint _number; // of the turn: a packet may tell of one that is over, when what it held was told by another too
+
+    /// <summary>The streams that it is, one after the other. A packet may tell of one that is over, when what it held was told by another too.</summary>
+    public Turns Turns { get; } = new();
 
     private readonly Incoming _in = new();
     private readonly Outgoing _out = new();
@@ -57,7 +59,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
     public QuicStream Begin(long id, int window, long allowed)
     {
         _turn = default;
-        _number++;
+        Turns.Next();
         _turn.Id = id;
         _turn.Allowed = _turn.Window = window;
         _turn.FinalSize = _turn.StopError = -1;
@@ -67,6 +69,9 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
         _out.Begin();
         return this;
     }
+
+    /// <summary>It is over, and waits to be another.</summary>
+    public void End() => Turns.Next();
 
     public CancellationToken ClientLeft => _turn.Departure.Token;
 
@@ -80,7 +85,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
     public bool IsQueued { get; set; }
 
     /// <summary>What a packet tells of it.</summary>
-    private Sent Of(Told what, long start = 0, long end = 0, bool isLast = false) => new(what, this, start, end, isLast, _number);
+    private Sent Of(Told what, long start = 0, long end = 0, bool isLast = false) => new(what, this, start, end, isLast, Turns.Now);
 
     private static IOException GivenUp(string by) => new($"The {by} gave the stream up.");
 
@@ -89,14 +94,14 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<ReadOnlyMemory<byte>> ReadAsync()
     {
+        var claim = new Claim(Turns);
         while (true)
         {
             ValueTask more;
-            bool tells;
             ReadOnlyMemory<byte> piece;
-            lock (link.Hold)
+            using (await link.Lane.EnterAsync(claim))
             {
-                tells = TakeBack();
+                bool tells = TakeBack();
                 if (_turn.ReadError is not null)
                     throw new IOException(_turn.ReadError.Message, _turn.ReadError);
                 piece = _in.Take(out _turn.Given);
@@ -105,10 +110,10 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
                 more = _turn.GivenLength > 0 || _turn.IsEnded ? default : _readable.Wait();
                 if (_turn.IsEnded)
                     link.Settle(this);
+                if (tells)
+                    link.Wake();
             }
 
-            if (tells)
-                link.Wake();
             if (piece.Length > 0 || _turn.IsEnded)
                 return piece;
             await more.ConfigureAwait(false);
@@ -142,38 +147,34 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
     public ValueTask WriteAsync(in QuicPiece piece)
     {
         (ReadOnlyMemory<byte> bytes, byte[]? array, bool isLast, bool isFollowed) = piece;
-        ValueTask room = default;
-        lock (link.Hold)
+        if (_turn.WriteError is not null || _turn.Ends)
         {
-            if (_turn.WriteError is not null || _turn.Ends)
-            {
-                if (array is not null)
-                    Arrays.Shared.Return(array);
-                throw _turn.WriteError is null ? new InvalidOperationException("The stream has ended.") : new IOException(_turn.WriteError.Message, _turn.WriteError);
-            }
-
-            if (bytes.Length <= WorthKeeping && link.TryKeep(Outgoing.CostOf(bytes.Length)))
-            {
-                _out.Write(bytes.Span);
-                if (array is not null)
-                    Arrays.Shared.Return(array);
-            }
-            else
-            {
-                bool isCounted = array is not null && link.TryKeep(array.Length);
-                _out.Add(bytes, array, isCounted ? array!.Length : 0);
-                if (array is null ? _out.Written - _out.Acknowledged > MostAhead : !isCounted) // there is no more memory for it: its writer, which counts it too, waits until the client has all
-                {
-                    _turn.GoesOnAt = array is null ? _out.Written - MostAhead / 2 : _out.Written;
-                    room = _written.Wait();
-                    isFollowed = false;
-                }
-            }
-
-            _turn.Ends = isLast;
-            link.Queue(this);
+            if (array is not null)
+                Arrays.Shared.Return(array);
+            throw _turn.WriteError is null ? new InvalidOperationException("The stream has ended.") : new IOException(_turn.WriteError.Message, _turn.WriteError);
         }
 
+        ValueTask room = default;
+        if (bytes.Length <= WorthKeeping && link.TryKeep(Outgoing.CostOf(bytes.Length)))
+        {
+            _out.Write(bytes.Span);
+            if (array is not null)
+                Arrays.Shared.Return(array);
+        }
+        else
+        {
+            bool isCounted = array is not null && link.TryKeep(array.Length);
+            _out.Add(bytes, array, isCounted ? array!.Length : 0);
+            if (array is null ? _out.Written - _out.Acknowledged > MostAhead : !isCounted) // there is no more memory for it: its writer, which counts it too, waits until the client has all
+            {
+                _turn.GoesOnAt = array is null ? _out.Written - MostAhead / 2 : _out.Written;
+                room = _written.Wait();
+                isFollowed = false;
+            }
+        }
+
+        _turn.Ends = isLast;
+        link.Queue(this);
         if (!isFollowed)
             link.Wake();
         return room;
@@ -181,59 +182,47 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
 
     public void AbortRead(long error)
     {
-        lock (link.Hold)
-        {
-            if (_turn.IsReadOver || _turn.IsEnded)
-                return;
-            if (_turn.FinalSize < 0)
-                _turn.StopError = error; // else, all of it is known, if not there
-            EndRead(GivenUp("server"));
-            link.Queue(this);
-            link.Settle(this);
-        }
-
+        if (_turn.IsReadOver || _turn.IsEnded)
+            return;
+        if (_turn.FinalSize < 0)
+            _turn.StopError = error; // else, all of it is known, if not there
+        EndRead(GivenUp("server"));
+        link.Queue(this);
+        link.Settle(this);
         link.Wake();
     }
 
     public void AbortWrite(long error)
     {
-        lock (link.Hold)
-            Reset(error, GivenUp("server"));
+        Reset(error, GivenUp("server"));
         link.Wake();
     }
 
     /// <summary>Nobody serves it any more. What was written still leaves; what was not ended by then never will be, and the client has to see it.</summary>
     public ValueTask DisposeAsync()
     {
-        lock (link.Hold)
+        _turn.IsDisposed = true;
+        TakeBack();
+        if (!_turn.Ends)
+            Reset((long)Http3Error.RequestCancelled, GivenUp("server"));
+        if (_turn.Window > 0 && !_turn.IsEnded && !_turn.IsReadOver)
         {
-            _turn.IsDisposed = true;
-            TakeBack();
-            if (!_turn.Ends)
-                Reset((long)Http3Error.RequestCancelled, GivenUp("server"));
-            if (_turn.Window > 0 && !_turn.IsEnded && !_turn.IsReadOver)
-            {
-                if (_turn.FinalSize < 0)
-                    _turn.StopError = (long)Http3Error.RequestCancelled;
-                EndRead(GivenUp("server"));
-                link.Queue(this);
-            }
-
-            link.Settle(this);
+            if (_turn.FinalSize < 0)
+                _turn.StopError = (long)Http3Error.RequestCancelled;
+            EndRead(GivenUp("server"));
+            link.Queue(this);
         }
 
+        link.Settle(this);
         link.Wake();
         return default;
     }
 
     public void Leave()
     {
-        lock (link.Hold)
-        {
-            _turn.IsLeft = true;
-            if (_turn.IsForgotten)
-                link.Keep(this);
-        }
+        _turn.IsLeft = true;
+        if (_turn.IsForgotten)
+            link.Keep(this);
     }
 
     /// <summary>The connection knows nothing of it any more. Gives whether nobody else does either.</summary>
@@ -432,7 +421,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
     /// <summary>The client has this.</summary>
     public void Acknowledge(in Sent told)
     {
-        if (told.Turn != _number)
+        if (told.Turn != Turns.Now)
             return;
         switch (told.What)
         {
@@ -456,7 +445,7 @@ internal sealed class QuicStream(QuicLink link) : IQuicStream
     /// <summary>This did not come: it is told again, unless something else has made it useless.</summary>
     public void Lose(in Sent told)
     {
-        if (told.Turn != _number)
+        if (told.Turn != Turns.Now)
             return;
         switch (told.What)
         {

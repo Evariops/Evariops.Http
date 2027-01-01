@@ -251,7 +251,7 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
     public async Task A_connection_is_over_once_its_client_is_told()
     {
         QuicClient client = Client().Connect();
-        await client.Link.CloseAsync(0x100);
+        client.Link.Close(0x100);
         Assert.False(client.Link.IsOver);
         client.Hear();
         Assert.Equal([(Application, FrameType.CloseByApplication, 0x100L)], client.Ends);
@@ -324,14 +324,14 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
                 client.Send(client.Packet(Application, random.Next(50) == 0 ? AnyBytes(random) : [.. AnyFrame(random), .. AnyFrame(random)]));
                 client.Drop(); // for it may have changed its name
                 for (; next.IsCompleted && await next is { } stream; next = client.Link.AcceptAsync().AsTask())
-                    served.Add(ServeAsync(stream, random.Next(6)));
+                    served.Add(ServeAsync(new StreamInLane(stream, client.Link.Lane), random.Next(6)));
             }
 
             longest = Math.Max(longest, frames);
             wrong += client.Link.IsOver ? 1 : 0;
-            await client.Link.CloseAsync(0);
+            client.Link.Close(0);
             for (; await next is { } stream; next = client.Link.AcceptAsync().AsTask()) // that came last
-                served.Add(ServeAsync(stream, 5));
+                served.Add(ServeAsync(new StreamInLane(stream, client.Link.Lane), 5));
             await Task.WhenAll(served).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); // nobody waits for ever
         }
 
@@ -850,7 +850,7 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
         client.Say(New(1, 0, 91)); // twice
         client.Send(client.Packet(Application, New(2, 1, 92)));
         var datagram = new byte[1200];
-        int length = client.Link.Write(datagram, client.Now, out _, out _);
+        int length = client.Write(datagram, client.Now, out _, out _);
         Assert.Equal([91, 2, 2, 2], datagram[1..5]);
         Assert.True(client.Keys!.TryOpen(datagram.AsSpan(0, length), 5, client.Numbers[Application][^1], out _, out ReadOnlySpan<byte> payload));
         Assert.True(payload.IndexOf((ReadOnlySpan<byte>)[FrameType.RetireConnectionId, 0]) >= 0);
@@ -877,7 +877,7 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
             client.Now += 1_000;
             if (!isTold && names < 40)
                 continue;
-            for (int length; (length = client.Link.Write(datagram, client.Now, out _, out _)) > 0;)
+            for (int length; (length = client.Write(datagram, client.Now, out _, out _)) > 0;)
             {
                 Assert.True(client.Keys!.TryOpen(datagram.AsSpan(0, length), 5, largest, out largest, out ReadOnlySpan<byte> payload)); // by any of its names, which all have four bytes
                 isOver |= payload.IndexOf((ReadOnlySpan<byte>)[FrameType.Close, (byte)QuicError.ConnectionIdLimit]) >= 0;
@@ -918,7 +918,7 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
         IQuicStream stream = await AcceptAsync(client);
         await stream.ReadAsync(new byte[1]);
         ValueTask<int> waits = stream.ReadAsync(new byte[1]);
-        await client.Link.CloseAsync(0x100);
+        client.Link.Close(0x100);
         await Assert.ThrowsAnyAsync<IOException>(async () => await waits);
         Assert.Null(await client.Link.AcceptAsync());
         await Assert.ThrowsAnyAsync<IOException>(async () => await client.Link.OpenAsync());
@@ -953,7 +953,7 @@ public sealed class QuicConnections(CnsaIdentity cnsa) : IClassFixture<CnsaIdent
         client.SayCrypto(Initial, client.Tls.SayHello()[5..]);
         client.Hear();
         client.Send(new byte[1200]);
-        await client.Link.CloseAsync(0x10C);
+        client.Link.Close(0x10C);
         client.Hear();
         Assert.Equal([(Initial, FrameType.Close, (long)QuicError.Application), (Handshake, FrameType.Close, (long)QuicError.Application)], client.Ends);
     }

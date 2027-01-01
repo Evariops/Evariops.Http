@@ -599,7 +599,7 @@ public sealed class QuicLosses(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>,
     {
         QuicClient client = Connect();
         if (byServer)
-            await client.Link.CloseAsync(0x100);
+            client.Link.Close(0x100);
         else
             client.Send(client.Packet(Application, [FrameType.CloseByApplication, 0, 0]));
         client.Hear();

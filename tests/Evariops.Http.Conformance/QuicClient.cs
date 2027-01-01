@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Evariops.Http.Http3;
+using Evariops.Http.Protocol;
 using Evariops.Http.Quic;
 using Evariops.Http.Tests.Tls;
 using Evariops.Http.Tls;
@@ -161,7 +162,44 @@ internal sealed class QuicClient : IDisposable
     private readonly bool _marks;
     private Mark _heard; // on the datagram that is being read
 
-    public void Send(params byte[] datagram) => Link.Receive(datagram, Now, At, Says);
+    public void Send(params byte[] datagram) => Receive(datagram, Now, At, Says);
+
+    /// <summary>In the lane of the connection: the handler of one of its requests may be there, on another thread, and is waited for.</summary>
+    private Lane.Turn Enter()
+    {
+        Lane.Turn turn;
+        while (!Link.Lane.TryEnter(out turn))
+            Wait(Link.Lane);
+        return turn;
+    }
+
+    /// <summary>For who cannot leave what he has to do: whoever is in the lane is waited for, and what was left before is done when that is this thread.</summary>
+    internal static void Wait(Lane lane)
+    {
+        if (lane.IsHere)
+            lane.DoLeft();
+        else
+            Thread.Yield();
+    }
+
+    public void Receive(Span<byte> datagram, long now, IPath? from = null, Mark mark = Mark.None)
+    {
+        using (Enter())
+            Link.Receive(datagram, now, from, mark);
+    }
+
+    public int Write(Span<byte> datagram, long now, out IPath? to, out Mark mark)
+    {
+        using (Enter())
+            return Link.Write(datagram, now, out to, out mark);
+    }
+
+    /// <summary>Those go on, here, who waited for what came.</summary>
+    public void GoOn()
+    {
+        while (Link.TryGetHeldBack(out Signal? next))
+            next.GoOn(here: true);
+    }
 
     /// <summary>Sends a packet that holds this, and hears what the server answers.</summary>
     public void Say(int space, params byte[] payload)
@@ -261,7 +299,7 @@ internal sealed class QuicClient : IDisposable
     public void Hear()
     {
         byte[] datagram = Room;
-        for (int length; (length = Link.Write(datagram, Now, out IPath? to, out Mark mark)) > 0;)
+        for (int length; (length = Write(datagram, Now, out IPath? to, out Mark mark)) > 0;)
         {
             Datagrams.Add(length);
             Said.Add(mark);
@@ -276,7 +314,7 @@ internal sealed class QuicClient : IDisposable
     public void Drop()
     {
         var datagram = new byte[1200];
-        while (Link.Write(datagram, Now, out _, out _) > 0)
+        while (Write(datagram, Now, out _, out _) > 0)
         {
         }
     }
@@ -413,10 +451,63 @@ internal sealed class QuicClient : IDisposable
 
     public void Dispose()
     {
-        Link.Dispose();
+        using (Enter())
+            Link.Dispose();
         Tls.Dispose();
         _initial.Dispose();
         _handshake?.Dispose();
         Keys?.Dispose();
+    }
+}
+
+/// <summary>A stream that is served on another thread than that of the client: what is done with it is done in the lane of its connection, which is waited for.</summary>
+internal sealed class StreamInLane(IQuicStream stream, Lane lane) : IQuicStream
+{
+    private Lane.Turn Enter()
+    {
+        Lane.Turn turn;
+        while (!lane.TryEnter(out turn))
+            QuicClient.Wait(lane);
+        return turn;
+    }
+
+    public long Id => stream.Id;
+
+    public bool IsBidirectional => stream.IsBidirectional;
+
+    public bool IsEnded => stream.IsEnded;
+
+    public CancellationToken ClientLeft => stream.ClientLeft;
+
+    public ValueTask<ReadOnlyMemory<byte>> ReadAsync() => stream.ReadAsync(); // any thread
+
+    public ValueTask WriteAsync(in QuicPiece piece)
+    {
+        using (Enter())
+            return stream.WriteAsync(piece);
+    }
+
+    public void Leave()
+    {
+        using (Enter())
+            stream.Leave();
+    }
+
+    public void AbortRead(long error)
+    {
+        using (Enter())
+            stream.AbortRead(error);
+    }
+
+    public void AbortWrite(long error)
+    {
+        using (Enter())
+            stream.AbortWrite(error);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        using (Enter())
+            return stream.DisposeAsync();
     }
 }

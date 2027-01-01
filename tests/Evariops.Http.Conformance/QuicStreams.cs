@@ -276,24 +276,26 @@ public sealed class QuicStreams(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>
             readBy = Environment.CurrentManagedThreadId;
         }
 
+        client.Link.HoldsBack = true;
         Task served = ServeAsync();
-        client.Link.Receive(client.Packet(Application, QuicClient.Stream(0, 0, [1])), client.Now, holdsBack: true);
-        Assert.True(client.Link.HoldsBack);
+        client.Receive(client.Packet(Application, QuicClient.Stream(0, 0, [1])), client.Now);
+        Assert.True(client.Link.HasHeldBack);
         Assert.Null(stream);
-        client.Link.GoOn();
-        Assert.Equal((here, 0, false), (acceptedBy, readBy, client.Link.HoldsBack));
-        client.Link.Receive(client.Packet(Application, QuicClient.Stream(0, 1, [2])), client.Now, holdsBack: true);
-        client.Link.Receive(client.Packet(Application, QuicClient.Stream(0, 2, [3], isLast: true)), client.Now, holdsBack: true);
+        client.GoOn();
+        Assert.Equal((here, 0, false), (acceptedBy, readBy, client.Link.HasHeldBack));
+        client.Receive(client.Packet(Application, QuicClient.Stream(0, 1, [2])), client.Now);
+        client.Receive(client.Packet(Application, QuicClient.Stream(0, 2, [3], isLast: true)), client.Now);
         Assert.Equal(0, readBy);
-        client.Link.GoOn();
+        client.GoOn();
         Assert.Equal(here, readBy);
         await served;
 
         // Else another thread does, and nobody has to say so
+        client.Link.HoldsBack = false;
         Task<IQuicStream?> next = client.Link.AcceptAsync().AsTask();
-        client.Link.Receive(client.Packet(Application, QuicClient.Stream(4, 0, [1])), client.Now);
+        client.Receive(client.Packet(Application, QuicClient.Stream(4, 0, [1])), client.Now);
         Assert.Equal(4, (await next.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken))!.Id);
-        Assert.False(client.Link.HoldsBack);
+        Assert.False(client.Link.HasHeldBack);
     }
 
     /// <summary>Who is held back is not lost when the connection ends meanwhile, nor told twice.</summary>
@@ -303,20 +305,21 @@ public sealed class QuicStreams(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>
     public async Task Who_is_held_back_goes_on_when_the_connection_ends(bool byClient)
     {
         QuicClient client = Connect();
+        client.Link.HoldsBack = true;
         Task<IQuicStream?> accepted = client.Link.AcceptAsync().AsTask();
-        client.Link.Receive(client.Packet(Application, QuicClient.Stream(0, 0, [1])), client.Now, holdsBack: true);
+        client.Receive(client.Packet(Application, QuicClient.Stream(0, 0, [1])), client.Now);
         if (byClient)
-            client.Link.Receive(client.Packet(Application, Frame(FrameType.CloseByApplication, 0, 0)), client.Now, holdsBack: true);
+            client.Receive(client.Packet(Application, Frame(FrameType.CloseByApplication, 0, 0)), client.Now);
         else
-            await client.Link.CloseAsync(0);
+            client.Link.Close(0);
         Assert.False(accepted.IsCompleted);
-        client.Link.GoOn();
+        client.GoOn();
         Assert.Null(await accepted.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
     }
 
     private sealed class Watch(IQuicConnection connection, CancellationToken stopping) : ConnectionWatch(stopping)
     {
-        protected internal override void Abort(string reason) => connection.CloseAsync((long)Http3Error.None);
+        protected internal override void Abort(string reason) => connection.Close((long)Http3Error.None);
     }
 
     /// <summary>What is made for a request is for the collector to find: a small object for each, and a server under load spends its time there.</summary>
@@ -342,7 +345,7 @@ public sealed class QuicStreams(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>
             made.Clear();
             byte[] asked = client.Packet(Application, [.. Enumerable.Range(0, Together).SelectMany(i => QuicClient.Stream(4 * (round * Together + i), 0, head, isLast: true))]);
             long before = GC.GetAllocatedBytesForCurrentThread();
-            client.Link.Receive(asked, client.Now);
+            client.Receive(asked, client.Now);
             taken = Math.Min(taken, GC.GetAllocatedBytesForCurrentThread() - before);
             for (int i = 0; i < 5000 && !client.IsEnded(4 * (round * Together + Together - 1)); i++)
             {
@@ -351,7 +354,7 @@ public sealed class QuicStreams(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>
                 do
                 {
                     before = GC.GetAllocatedBytesForCurrentThread();
-                    length = client.Link.Write(room, client.Now, out _, out _);
+                    length = client.Write(room, client.Now, out _, out _);
                     if (length > 1000)
                         left = Math.Min(left, GC.GetAllocatedBytesForCurrentThread() - before);
                     if (length > 0)
@@ -364,12 +367,12 @@ public sealed class QuicStreams(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>
                 served1 = Math.Min(served1, made[^1].Made - made[0].Made);
             byte[] acknowledged = client.Packet(Application, client.Acknowledgment(Application));
             before = GC.GetAllocatedBytesForCurrentThread();
-            client.Link.Receive(acknowledged, client.Now += Trip);
+            client.Receive(acknowledged, client.Now += Trip);
             taken = Math.Min(taken, GC.GetAllocatedBytesForCurrentThread() - before);
         }
 
         Assert.Equal((0, 0, 0), (taken, served1, left));
-        await client.Link.CloseAsync(0);
+        client.Link.Close(0);
         await served.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 }

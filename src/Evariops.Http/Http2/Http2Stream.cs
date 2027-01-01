@@ -316,7 +316,7 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange
     internal override void EndTurn()
     {
         base.EndTurn();
-        IsLost |= _readable.IsAwaited || _writable.IsAwaited;
+        IsLost |= _writable.IsAwaited;
         _readable.Fail(this, static _ => Aborted());
         _writable.Fail(this, static _ => Aborted());
     }

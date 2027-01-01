@@ -8,11 +8,15 @@ namespace Evariops.Http.Quic;
 [SupportedOSPlatform("linux")]
 internal sealed class UdpRings(QuicEndpoint endpoint) : IRingDatagramReceiver
 {
+    private static readonly RingLocal<object> s_rings = new(static () => new object()); // which are asked only whether they are there
+
     private sealed class Port(RingDatagramPort port) : UdpPort
     {
         public override bool CanMark => true;
 
         public override bool IsRing => true;
+
+        public override bool IsHere => s_rings.Current is not null;
 
         public override long CameBefore => port.CameBefore;
 

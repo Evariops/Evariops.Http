@@ -12,7 +12,7 @@ public sealed class QuicHttp3(CnsaIdentity cnsa) : IClassFixture<CnsaIdentity>, 
 {
     private sealed class Watch(IQuicConnection connection, CancellationToken stopping) : ConnectionWatch(stopping)
     {
-        protected internal override void Abort(string reason) => connection.CloseAsync((long)Http3Error.None);
+        protected internal override void Abort(string reason) => connection.Close((long)Http3Error.None);
     }
 
     private static readonly byte[] s_large = QuicClient.Random(3_000_000);

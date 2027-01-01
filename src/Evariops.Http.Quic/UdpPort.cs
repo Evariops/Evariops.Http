@@ -23,6 +23,9 @@ internal abstract class UdpPort
     /// <summary>Whether the thread that receives is always the same, which has times to keep (<see cref="TrySetAlarm"/>) and things to serve.</summary>
     public virtual bool IsRing => false;
 
+    /// <summary>Whether the thread that asks is that one. Another does what it was to serve, when it has no time for that.</summary>
+    public virtual bool IsHere => false;
+
     /// <summary>Has the thread that receives, which is to call this, do that after some time. Null: it does not, and the caller has a timer of its own for it.</summary>
     public virtual RingAlarm? TrySetAlarm(TimeSpan after, Action<object?> action, object? state) => null;
 
