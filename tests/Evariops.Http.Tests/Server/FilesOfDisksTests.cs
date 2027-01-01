@@ -76,6 +76,11 @@ public sealed class FilesOfDisksTests : IDisposable
     private static async Task<byte[]> GetAsync(HttpServer server, string path, Version version, string? accepts = null)
     {
         using var client = new HttpClient();
+        return await GetAsync(client, server, path, version, accepts);
+    }
+
+    private static async Task<byte[]> GetAsync(HttpClient client, HttpServer server, string path, Version version, string? accepts = null)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{server.Addresses[version.Major == 2 ? 1 : 0].Port}{path}") { Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
         if (accepts is not null)
             request.Headers.Add("Accept-Encoding", accepts);
@@ -132,10 +137,11 @@ public sealed class FilesOfDisksTests : IDisposable
         long answers = 0;
         Task[] clients = [.. Enumerable.Range(0, 16).Select(_ => Task.Run(async () =>
         {
+            using var client = new HttpClient(); // which keeps its connection: one for each request would take all the ports that there are
             while (!over.IsCancellationRequested)
             {
                 int before = Volatile.Read(ref there);
-                int got = int.Parse(Encoding.ASCII.GetString(await GetAsync(server, "/files/a", new Version(major, major == 1 ? 1 : 0))), System.Globalization.CultureInfo.InvariantCulture);
+                int got = int.Parse(Encoding.ASCII.GetString(await GetAsync(client, server, "/files/a", new Version(major, major == 1 ? 1 : 0))), System.Globalization.CultureInfo.InvariantCulture);
                 Assert.True(got >= before, $"{got} once {before} was there");
                 Interlocked.Increment(ref answers);
             }
