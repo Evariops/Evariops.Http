@@ -832,6 +832,7 @@ internal sealed class Http2Connection
 
         if (isDone)
         {
+            served.GetAwaiter().GetResult(); // it may serve again from then on
             if (Lane.HasLeft)
                 Lane.DoLeft();
             if (Complete(stream, error))

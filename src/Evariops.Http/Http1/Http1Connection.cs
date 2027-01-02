@@ -183,6 +183,10 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
                             Respond(500);
                         }
                     }
+                    else
+                    {
+                        served.GetAwaiter().GetResult(); // what gives it may serve again once somebody has asked, and is not before (IValueTaskSource)
+                    }
 
                     EndTurn();
                     if (IsReading)
@@ -272,6 +276,7 @@ internal sealed class Http1Connection(PipeReader input, PipeWriter output, Route
             served = _isShared && _turn.AsksToUpgrade ? ServeAlone() : Serve();
             if (!served.IsCompletedSuccessfully || _turn.Stage != Stage.Whole || !_turn.KeepsAlive || BodyLeftUnread || IsReading || _lent is not null || output.UnflushedBytes >= MostUnflushed)
                 return false;
+            served.GetAwaiter().GetResult();
             EndTurn();
             TakeHeld();
             ReturnHead();
