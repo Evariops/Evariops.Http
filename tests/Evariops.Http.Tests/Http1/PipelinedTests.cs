@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using System.Text;
+using static Evariops.Http.Tests.Http2.LentBodyTests;
 
 namespace Evariops.Http.Tests.Http1;
 
@@ -72,9 +73,12 @@ public sealed class PipelinedTests
         }
     }
 
+    private static readonly string s_large = string.Concat(Enumerable.Range(0, 40_000));
+
     [Theory]
     [InlineData("whole")]
     [InlineData("static")]
+    [InlineData("large")]
     [InlineData("pieces")]
     [InlineData("status")]
     [InlineData("body")]
@@ -128,6 +132,9 @@ public sealed class PipelinedTests
                     case "static":
                         x.Response.SendStatic("text/plain"u8, "second"u8.ToArray());
                         break;
+                    case "large": // it lies in several pieces
+                        x.Response.Send("text/plain"u8, Halves(Encoding.ASCII.GetBytes(s_large)));
+                        break;
                     case "pieces":
                         x.Response.Start("text/plain"u8, 6);
                         await x.Response.WriteAsync("sec"u8);
@@ -180,7 +187,7 @@ public sealed class PipelinedTests
         if (what == "head")
             Assert.EndsWith("Content-Length: 6\r\n\r\n", parts[^1]);
         else if (what is not ("status" or "socket"))
-            Assert.EndsWith("\r\n\r\nsecond", parts[^1]);
+            Assert.True(parts[^1].EndsWith($"\r\n\r\n{(what == "large" ? s_large : "second")}", StringComparison.Ordinal), parts[^1][..Math.Min(parts[^1].Length, 300)]);
     }
 
     /// <summary>The handler does not wait for what it has begun, and is done: all of it is in its own response, and the next one is whole.</summary>

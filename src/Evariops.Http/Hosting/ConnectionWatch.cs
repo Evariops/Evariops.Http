@@ -136,6 +136,9 @@ public abstract class ConnectionWatch
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GoBack() => ExecutionContext.Restore(_around!);
 
+    /// <summary>Has something done with that around it, whoever calls. What is around him is there again once this returns: he may be anybody, who has ended what a handler waited for.</summary>
+    internal void Run(ContextCallback does, object of) => ExecutionContext.Run(_around!, does, of);
+
     /// <summary>It is served from here on.</summary>
     internal void Begins()
     {

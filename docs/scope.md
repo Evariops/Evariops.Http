@@ -12,7 +12,7 @@ server slower than it was is not taken.
 - **Everything is .NET.** The tests, conformance suites, load tools and scripts of this repository are C#. None of them needs a container, another
   language or another repository. The vectors of Wycheproof are data, fetched the first time by the tests of AWS-LC, at the checksum that Go's database of checksums has for them.
 - **Only what an application or a host needs is public**, and each change to it is declared (`PublicAPI.Unshipped.txt`).
-- **What is hot allocates nothing per request**, and works on UTF-8 bytes.
+- **What is hot allocates nothing per request**, and works on UTF-8 bytes. When a handler waits, .NET makes what it waits with, and the server next to nothing more.
 - **It is for the systems of today**: Linux with the latest kernel that has long-term support (6.18, in December 2026), and the latest Windows (11 24H2 and Server 2025, or later). An older one may do, and nothing is done for it.
 
 ## What it covers

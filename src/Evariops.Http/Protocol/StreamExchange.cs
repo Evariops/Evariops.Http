@@ -319,8 +319,8 @@ internal abstract class StreamExchange(Lane lane) : ExchangeCore, IFieldSink, IS
     /// <summary>In the lane: the whole response. The body is given, and what is left of it goes.</summary>
     private protected abstract void RespondHere(ReadOnlySpan<byte> contentType, Unsent body);
 
-    /// <summary>The same with a body that is the caller's again as soon as this returns, of a response that has not been said (<see cref="SaysAll"/>): that is for this to do.</summary>
-    private protected abstract void RespondHere(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body);
+    /// <summary>The same with a body that is the caller's again as soon as this returns. If the response has not been said yet (<see cref="SaysAll"/>), that is for this to do.</summary>
+    private protected abstract void RespondHere(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body, bool isSaid);
 
     /// <summary>In the lane: the head of a response whose body comes in pieces.</summary>
     private protected abstract void StartHere(ReadOnlySpan<byte> contentType, long length);
@@ -344,7 +344,7 @@ internal abstract class StreamExchange(Lane lane) : ExchangeCore, IFieldSink, IS
             using (turn)
             {
                 if (!_turn.IsAborted)
-                    RespondHere(contentType, body);
+                    RespondHere(contentType, body, isSaid: false);
             }
 
             return;
@@ -353,9 +353,7 @@ internal abstract class StreamExchange(Lane lane) : ExchangeCore, IFieldSink, IS
         if (_turn.IsAborted)
             return;
         SaysAll(contentType, !body.IsEmpty);
-        Unsent copy = s_bodies.Take();
-        copy.Write(body);
-        _ = RespondLater(contentType.ToArray(), copy);
+        LateResponse.Leave(Lane, this, Turns, contentType, body);
     }
 
     private protected sealed override void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body)
@@ -373,9 +371,7 @@ internal abstract class StreamExchange(Lane lane) : ExchangeCore, IFieldSink, IS
             }
             else
             {
-                Unsent given = s_bodies.Take();
-                body.MoveTo(given);
-                _ = RespondLater(contentType.ToArray(), given);
+                LateResponse.Leave(Lane, this, Turns, contentType, body);
             }
         }
 
@@ -391,23 +387,21 @@ internal abstract class StreamExchange(Lane lane) : ExchangeCore, IFieldSink, IS
     }
 
     /// <summary>It is done behind what was left before. The end of the request, and whatever else is of the stream, comes behind it.</summary>
-    private async Task RespondLater(byte[] contentType, Unsent body)
+    internal sealed override void RespondLate(ReadOnlySpan<byte> contentType, Unsent body)
     {
-        using (await Lane.EnterAsync(new Claim(Turns)))
+        try
         {
-            try
-            {
-                if (!_turn.IsAborted)
-                    RespondHere(contentType, body);
-            }
-            catch (Exception e)
-            {
-                Break(e); // nobody else hears of it
-            }
+            if (_turn.IsAborted)
+                return;
+            if (body.IsOne && body.Length < WorthKeeping)
+                RespondHere(contentType, body.Whole, isSaid: true);
+            else
+                RespondHere(contentType, body);
         }
-
-        body.GiveUp();
-        s_bodies.Give(body);
+        catch (Exception e)
+        {
+            Break(e);
+        }
     }
 
     internal sealed override void Start(ReadOnlySpan<byte> contentType, long length)
@@ -512,6 +506,44 @@ internal abstract class StreamExchange(Lane lane) : ExchangeCore, IFieldSink, IS
             await Lane.OutAsync(); // whatever becomes of it: the handler goes on behind this
         }
     }
+
+    // ---- Its handler, when that waits --------------------------------------------------------------------------
+
+    private ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter _served;
+    private Action? _goesOn;
+
+    /// <summary>
+    /// Its handler waits: the connection is told once it is done (<see cref="HandlerIsDone"/>). By what the stream has already, for each that waits would make objects otherwise; and with what was around the connection as it began
+    /// around it, and not what the handler has put there: others are served there.
+    /// </summary>
+    public void Follow(ValueTask served)
+    {
+        _served = served.ConfigureAwait(false).GetAwaiter();
+        if (_served.IsCompleted)
+            GoOn(); // it has failed, or is done by now
+        else
+            _served.UnsafeOnCompleted(_goesOn ??= () => Watch.Run(static s => ((StreamExchange)s!).GoOn(), this));
+    }
+
+    private void GoOn()
+    {
+        ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter served = _served;
+        _served = default; // the stream may serve another before this returns
+        Exception? error = null;
+        try
+        {
+            served.GetResult();
+        }
+        catch (Exception e)
+        {
+            error = e;
+        }
+
+        HandlerIsDone(error);
+    }
+
+    /// <summary>Its handler is done, or has failed so. What it has left is before this.</summary>
+    private protected abstract void HandlerIsDone(Exception? error);
 
     // ---- As a WebSocket ---------------------------------------------------------------------------------------
 

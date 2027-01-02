@@ -592,6 +592,9 @@ internal abstract class ExchangeCore
     /// <summary>The whole response, from pieces: they are taken from there.</summary>
     private protected abstract void RespondPieces(ReadOnlySpan<byte> contentType, Unsent body);
 
+    /// <summary>In the lane: a whole response that was said while somebody else was there, and was found right then (<see cref="LateResponse"/>). What is taken of the body is no more in there. Nobody hears of what is thrown here.</summary>
+    internal abstract void RespondLate(ReadOnlySpan<byte> contentType, Unsent body);
+
     /// <summary>A response without a body.</summary>
     internal void Respond(int status)
     {

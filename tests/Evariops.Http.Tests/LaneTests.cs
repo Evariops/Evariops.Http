@@ -205,6 +205,84 @@ public sealed class LaneTests
         }
     }
 
+    private sealed class Regular : IKeepsPiece<Regular>, IServesAgain
+    {
+        private Lane.Piece<Regular>? _kept;
+
+        public ref Lane.Piece<Regular>? Kept => ref _kept;
+
+        public Turns Turns { get; } = new();
+
+        public int Done { get; set; }
+    }
+
+    /// <summary>Something that is left for at each request is left with what it has, and nothing is made for that but the first time. Two at once have one each, and what is not done, for it came too late, gives it back too.</summary>
+    [Fact]
+    public void What_is_left_again_is_left_with_the_same()
+    {
+        var lane = new Lane();
+        var regular = new Regular();
+        LeaveOnce();
+        Lane.Piece<Regular>? first = regular.Kept;
+        Assert.NotNull(first);
+        for (int i = 0; i < 10; i++)
+        {
+            LeaveOnce(isLate: i % 2 == 0);
+            Assert.Same(first, regular.Kept);
+        }
+
+        Assert.Equal(6, regular.Done);
+        using (Enter(lane))
+            Elsewhere(() =>
+            {
+                for (int i = 0; i < 3; i++)
+                    lane.Do(static r => r.Done++, regular);
+                Assert.Null(regular.Kept);
+            });
+        Assert.Equal(9, regular.Done);
+        Assert.NotNull(regular.Kept);
+
+        void LeaveOnce(bool isLate = false)
+        {
+            using (Enter(lane))
+            {
+                Elsewhere(() => lane.Do(static r => r.Done++, regular));
+                Assert.Null(regular.Kept); // the lane has it
+                if (isLate)
+                    regular.Turns.Next();
+            }
+        }
+    }
+
+    /// <summary>Threads that leave something for the same object at once never have the same piece: each thing is done once, in the order of whoever left it.</summary>
+    [Fact]
+    public async Task Many_leave_for_the_same()
+    {
+        const int Flows = 8, Each = 50_000;
+        var lane = new Lane();
+        Regular[] all = [new(), new()];
+        await Task.WhenAll(Enumerable.Range(0, Flows).Select(flow => Task.Run(async () =>
+        {
+            for (int i = 0; i < Each; i++)
+            {
+                if (i % 8 == flow)
+                {
+                    using (await lane.EnterAsync(Claim.OfConnection))
+                        all[i & 1].Done++;
+                }
+                else
+                {
+                    lane.Do(static r => r.Done++, all[i & 1]);
+                }
+
+                if (lane.KeepsHandlersOut)
+                    await lane.OutAsync();
+            }
+        }))).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+        using (await lane.ComeInAsync())
+            Assert.Equal((Flows * Each / 2, Flows * Each / 2), (all[0].Done, all[1].Done));
+    }
+
     /// <summary>A handler never goes on in the lane, however soon the thread that is to go on with it does so.</summary>
     [Fact]
     public async Task Who_goes_out_is_out()

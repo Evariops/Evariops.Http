@@ -226,6 +226,7 @@ internal sealed class Http3Connection
             return null;
         Http3Stream stream = _spare.TryPop(out Http3Stream? spare) ? spare : new Http3Stream(this);
         stream.Begin(quic);
+        stream.Cost = OfStream;
         _streams.Add(quic.Id, stream);
         _next = Math.Max(_next, quic.Id + 4);
         return stream;
@@ -268,9 +269,7 @@ internal sealed class Http3Connection
 
     private async Task ServeAsync(Http3Stream stream)
     {
-        long id = stream.Id;
         var claim = new Claim(stream.Turns);
-        Exception? error = null;
         bool isRequest = false;
         try
         {
@@ -282,46 +281,94 @@ internal sealed class Http3Connection
             Break(e);
         }
 
-        long cost = OfStream;
-        if (isRequest)
+        if (!isRequest)
         {
-            if (stream.HeadSize > 1024)
-            {
-                using (await Lane.EnterAsync(claim))
-                    cost += TryAdd(ref _costs, stream.HeadSize) ? stream.HeadSize : 0; // else, it is served all the same: it is there already
-            }
+            Noise(NoiseOfReset);
+            End(stream, null);
+            return;
+        }
 
-            try
-            {
-                await Lane.OutAsync(); // somebody else may have gone on with this, who was in the lane
-                await (IsFull ? ServeLaterAsync(stream) : Serve(stream)).ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                error = stream.CauseOf(e);
-                _watch.Observer.Failed(error, stream, stream.Client);
-            }
+        if (stream.HeadSize > 1024)
+        {
+            using (await Lane.EnterAsync(claim))
+                stream.Cost += TryAdd(ref _costs, stream.HeadSize) ? stream.HeadSize : 0; // else, it is served all the same: it is there already
+        }
 
-            stream.EndTurn();
+        ValueTask served = default;
+        Exception? error = null;
+        try
+        {
+            await Lane.OutAsync(); // somebody else may have gone on with this, who was in the lane
+            served = IsFull ? ServeLaterAsync(stream) : Serve(stream);
+        }
+        catch (Exception e)
+        {
+            error = e;
+        }
+
+        if (served.IsCompletedSuccessfully)
+        {
+            served.GetAwaiter().GetResult(); // it may serve again from then on
+            HandlerIsDone(stream, error);
         }
         else
         {
-            Noise(NoiseOfReset);
+            stream.Follow(served); // what this has is not kept for as long as a handler waits
         }
+    }
 
+    /// <summary>A handler is done (<see cref="StreamExchange.Follow"/>). What it has left is before the end of its request.</summary>
+    public void HandlerIsDone(Http3Stream stream, Exception? error)
+    {
         try
         {
-            bool isOver;
-            using (await Lane.EnterAsync(claim))
-            {
-                isOver = stream.End(error);
-                if (isOver && !stream.IsWatched)
-                {
-                    IsOver(id, stream, cost); // as most are, in one turn
-                    return;
-                }
-            }
+            if (error is not null)
+                _watch.Observer.Failed(error = stream.CauseOf(error), stream, stream.Client);
+            stream.EndTurn();
+            End(stream, error);
+        }
+        catch (Exception e)
+        {
+            Break(e); // nobody is there to catch it: what is thrown where a handler has ended ends the process
+        }
+    }
 
+    private void End(Http3Stream stream, Exception? error)
+    {
+        if (Lane.TryEnter(out Lane.Turn turn))
+        {
+            using (turn)
+                EndHere(stream, error);
+            return;
+        }
+
+        stream.Failure = error;
+        Lane.Do(static s => s.EndHere(), stream);
+    }
+
+    public void EndHere(Http3Stream stream, Exception? error)
+    {
+        bool isOver = true;
+        try
+        {
+            isOver = stream.End(error);
+        }
+        catch (Exception e)
+        {
+            Break(e);
+        }
+
+        if (isOver && !stream.IsWatched)
+            IsOver(stream); // as most are, in one turn
+        else
+            _ = EndAsync(stream, isOver, error);
+    }
+
+    private async Task EndAsync(Http3Stream stream, bool isOver, Exception? error)
+    {
+        var claim = new Claim(stream.Turns);
+        try
+        {
             if (!isOver)
                 await stream.EndAsync().ConfigureAwait(false);
         }
@@ -338,15 +385,15 @@ internal sealed class Http3Connection
         }
 
         using (await Lane.EnterAsync(claim))
-            IsOver(id, stream, cost);
+            IsOver(stream);
     }
 
     /// <summary>Nobody has anything to do with the request any more. Its object serves the next one, unless somebody may still come back to it.</summary>
-    private void IsOver(long id, Http3Stream stream, long cost)
+    private void IsOver(Http3Stream stream)
     {
-        _streams.Remove(id);
+        _streams.Remove(stream.Id);
+        _costs -= stream.Cost;
         stream.Release();
-        _costs -= cost;
         Counts();
         if (!stream.IsLost && _spare.Count < MostSpare)
             _spare.Push(stream);

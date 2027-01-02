@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Evariops.Http.Hosting;
 using Evariops.Http.Tests.Http2;
 using Evariops.Http.Tests.Http3;
 using static Evariops.Http.Tests.Http2.FrameClient;
@@ -116,6 +117,72 @@ public sealed class AmbientTests
         {
             await (await quic.AskAsync(Http3Client.Get(before))).AnswerAsync();
             Assert.Equal(Nobody, Encoding.Latin1.GetString(Http3Client.BodyOf(await (await quic.AskAsync(Http3Client.Get(path))).AnswerAsync())));
+        }
+    }
+
+    /// <summary>
+    /// Whoever ends what a handler waited for goes on with the connection at once: it is another task of the application, that has something around it too. It has that still once it has done so, and the connection has seen
+    /// nothing of it, nor whoever is told of the request.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Who_ends_a_wait_keeps_what_is_around_him(bool isHttp3)
+    {
+        TaskCompletionSource waits = new(), begun = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var told = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Router router = new Router().Map(Verb.Get, "/waits", x =>
+        {
+            Become("alice");
+            Task answer = waits.Task.ContinueWith(_ => x.Response.Text("done"u8), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            begun.SetResult();
+            return new ValueTask(answer);
+        });
+        var observer = new Observer(new HttpServerOptions { Served = (_, _) => told.SetResult(Around) }, isTls: false);
+
+        Task<byte[]> answer;
+        if (isHttp3)
+        {
+            var quic = new QuicInMemory(router, observer);
+            answer = AnswerAsync(await quic.AskAsync(Http3Client.Get("/waits")));
+        }
+        else
+        {
+            var connection = new EngineConnection(router, isHttp2: true);
+            connection.Clock.Observer = observer;
+            await connection.SendAsync([.. Preface, .. FrameClient.Get(1, "/waits")]);
+            answer = TakeAsync(connection);
+        }
+
+        await begun.Task;
+        await Task.Delay(50, TestContext.Current.CancellationToken); // for the connection to wait for it: if it does not yet, this shows nothing
+        string after = End(waits);
+        Assert.Equal("done", Encoding.Latin1.GetString(await answer.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken)));
+        Assert.Equal("bob, in her language", after);
+        Assert.Equal(Nobody, await told.Task.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken));
+
+        static async Task<byte[]> AnswerAsync(QuicInMemoryStream stream) => Http3Client.BodyOf(await stream.AnswerAsync());
+
+        static async Task<byte[]> TakeAsync(EngineConnection connection)
+        {
+            var all = new List<byte>();
+            while (!Read([.. all]).Any(static f => f.Type == Data && (f.Flags & EndStream) != 0))
+            {
+                all.AddRange(connection.TakeAnswer());
+                await Task.Delay(1, TestContext.Current.CancellationToken);
+            }
+
+            return Encoding.Latin1.GetBytes(BodyOf(all, 1));
+        }
+
+        static string End(TaskCompletionSource waits)
+        {
+            CultureInfo ours = CultureInfo.CurrentCulture;
+            Become("bob");
+            waits.SetResult();
+            string after = Around;
+            (s_user.Value, CultureInfo.CurrentCulture) = (null, ours);
+            return after;
         }
     }
 }

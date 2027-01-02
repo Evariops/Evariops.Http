@@ -51,7 +51,7 @@ internal sealed class Head
     /// <summary>All the fields that came, each piece of the cookies being one.</summary>
     public int CameCount => Count + _crumbCount;
 
-    private static readonly Spare<Head> s_spare = new(static () => new Head(), most: 64);
+    private static readonly Spare<Head> s_spare = new(static () => new Head(), most: 64, crates: 64); // 3 MB, when so many requests were there at once, and until a full collection
 
     public static Head Rent() => s_spare.Take();
 

@@ -865,7 +865,7 @@ internal sealed class Http2Connection
         return default;
     }
 
-    /// <summary>A handler that waited is done (<see cref="Http2Stream.Follow"/>). What it has left is before that.</summary>
+    /// <summary>A handler that waited is done (<see cref="StreamExchange.Follow"/>). What it has left is before that.</summary>
     public void HandlerIsDone(Http2Stream stream, Exception? error)
     {
         if (Lane.TryEnter(out Lane.Turn turn))

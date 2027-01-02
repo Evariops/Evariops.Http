@@ -9,7 +9,7 @@ using Evariops.Http.WebSockets;
 namespace Evariops.Http.Http2;
 
 /// <summary>A request of HTTP/2 and its response. Everything here is done in the lane of the connection (<see cref="Http2Connection.Lane"/>).</summary>
-internal sealed class Http2Stream(Http2Connection connection) : StreamExchange(connection.Lane)
+internal sealed class Http2Stream(Http2Connection connection) : StreamExchange(connection.Lane), IKeepsPiece<Http2Stream>
 {
     private const int MostWaiting = 64 * 1024; // of what is written before its writer waits
     private const int Ahead = 8;               // times what came of a body that is read whole is what it has room for
@@ -135,38 +135,14 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange(c
         (_turn.SendWindow, _turn.ReceiveWindow) = (sendWindow, receiveWindow);
     }
 
-    private ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter _served;
-    private Action? _isDone;
+    private Lane.Piece<Http2Stream>? _kept;
+
+    public ref Lane.Piece<Http2Stream>? Kept => ref _kept;
 
     /// <summary>Why its handler has failed, for the connection to be told.</summary>
     public ref Exception? Failure => ref _turn.Failure;
 
-    /// <summary>Its handler waits: the connection is told once it is done. By what the stream has already, for each that waits would make an object otherwise.</summary>
-    public void Follow(ValueTask served)
-    {
-        _served = served.ConfigureAwait(false).GetAwaiter();
-        if (_served.IsCompleted)
-            IsDone(); // it has failed
-        else
-            _served.OnCompleted(_isDone ??= IsDone); // in the context of the connection, and not in that of the handler: others are served there
-    }
-
-    private void IsDone()
-    {
-        ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter served = _served;
-        _served = default; // the stream may serve another before this returns
-        Exception? error = null;
-        try
-        {
-            served.GetResult();
-        }
-        catch (Exception e)
-        {
-            error = e;
-        }
-
-        connection.HandlerIsDone(this, error);
-    }
+    private protected override void HandlerIsDone(Exception? error) => connection.HandlerIsDone(this, error);
 
     /// <summary>In the lane, behind what the handler has left.</summary>
     public void IsDoneHere() => connection.IsDone(this, _turn.Failure);
@@ -375,10 +351,11 @@ internal sealed class Http2Stream(Http2Connection connection) : StreamExchange(c
         _turn.HasEnded = isLast;
     }
 
-    private protected override void RespondHere(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    private protected override void RespondHere(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body, bool isSaid)
     {
         int type = connection.TypeOf(contentType);
-        SaysAll(type >= 0 ? default : contentType, !body.IsEmpty); // what it has written before is right
+        if (!isSaid)
+            SaysAll(type >= 0 ? default : contentType, !body.IsEmpty); // what it has written before is right
         bool hasBody = !body.IsEmpty && Verb != Verb.Head, waits = hasBody && !connection.MayWriteWhole(this, body.Length);
         if (hasBody && !waits && _fields is not { Length: > 0 } && Log is null && connection.Watch.Announces is null)
         {

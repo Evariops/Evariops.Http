@@ -17,7 +17,7 @@ namespace Evariops.Http.Http3;
 /// <remarks>
 /// What is read is of whoever serves the request, one after the other, and not of the lane.
 /// </remarks>
-internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(connection.Lane)
+internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(connection.Lane), IKeepsPiece<Http3Stream>
 {
     private const int LeastBlock = 64 * 1024;   // of headers, that may come: twice what they may be, if that is more
     private const int MostWaiting = 64 * 1024;  // of what is written before its writer waits
@@ -29,6 +29,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(c
     private struct Turn
     {
         public IQuicStream Quic;
+        public long Cost;
 
         // The request
         public int Given;                       // of what came, to whoever reads the body, until the next read
@@ -48,6 +49,7 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(c
         public bool HasEnded, HasSentEnd, IsLeaving;
         public long Kept;                       // of the bytes below, as the connection counts them
         public long Leaving;                    // of those, the ones that leave now
+        public Exception? Failure;              // of its handler, until the end of the request is there
         public TaskCompletionSource? AllLeft;
         public Task? Disposing;                 // of the stream of QUIC
         public Patience Writes;
@@ -63,6 +65,21 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(c
     private readonly Signal _writable = new(goesOnElsewhere: true);
 
     public long Id => _turn.Quic.Id;
+
+    private Lane.Piece<Http3Stream>? _kept;
+
+    public ref Lane.Piece<Http3Stream>? Kept => ref _kept;
+
+    /// <summary>What it costs its connection, as that has counted it.</summary>
+    public ref long Cost => ref _turn.Cost;
+
+    /// <summary>Why its handler has failed, for its end.</summary>
+    public ref Exception? Failure => ref _turn.Failure;
+
+    private protected override void HandlerIsDone(Exception? error) => connection.HandlerIsDone(this, error);
+
+    /// <summary>In the lane, behind what the handler has left.</summary>
+    public void EndHere() => connection.EndHere(this, _turn.Failure);
 
     /// <summary>What its head takes of memory.</summary>
     public int HeadSize => Head.Bytes.Length;
@@ -544,9 +561,10 @@ internal sealed class Http3Stream(Http3Connection connection) : StreamExchange(c
         Keep(bytes.Length);
     }
 
-    private protected override void RespondHere(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body)
+    private protected override void RespondHere(ReadOnlySpan<byte> contentType, ReadOnlySpan<byte> body, bool isSaid)
     {
-        SaysAll(contentType, !body.IsEmpty);
+        if (!isSaid)
+            SaysAll(contentType, !body.IsEmpty);
         bool hasBody = !body.IsEmpty && Verb != Verb.Head;
         if (hasBody && !TryKeep(body.Length))
         {

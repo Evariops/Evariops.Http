@@ -65,6 +65,25 @@ public sealed class SpareTests
         Assert.Equal(1000, taken.Distinct().Count());
     }
 
+    /// <summary>What is given back by others than those who take it is passed on, as much of it as was told, whatever the processors.</summary>
+    [Fact]
+    public void As_many_are_passed_on_as_was_told()
+    {
+        const int Most = 8, Crates = 50;
+        int made = 0;
+        var spare = new Spare<Tool>(() =>
+        {
+            made++;
+            return new Tool();
+        }, Most, Crates);
+        foreach (int _ in Enumerable.Range(0, 1000))
+            spare.Give(new Tool());
+        foreach (int _ in Enumerable.Range(0, 1000))
+            spare.Take();
+        int passed = Crates * Most / 2;
+        Assert.InRange(1000 - made, passed, passed + Most * Environment.ProcessorCount);
+    }
+
     /// <summary>A ring has its own, and what was made for it serves it again.</summary>
     [Fact]
     public async Task A_ring_makes_no_more_than_it_needs_at_once()

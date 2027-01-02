@@ -11,9 +11,13 @@ internal sealed class Spare<T> where T : class
 
     /// <param name="make">Makes another, when there is none.</param>
     /// <param name="most">How many wait, at the most, for each ring and for each processor.</param>
-    public Spare(Func<T> make, int most)
+    /// <param name="crates">
+    /// How many times half of that wait beside, for those who take more than they give. 0: as few as there are processors, for what takes much memory. What each request has is given back by the thread that ends it, which is often
+    /// not the one that began it: there are as many on their way as there are requests at once, and that is of the clients, and not of the processors.
+    /// </param>
+    public Spare(Func<T> make, int most, int crates = 0)
     {
-        var shelf = new Shelf<Crates<T>.Place[]>(Math.Min(Environment.ProcessorCount, 16) / 2 + 1);
+        var shelf = new Shelf<Crates<T>.Place[]>(crates > 0 ? crates : Math.Min(Environment.ProcessorCount, 16) / 2 + 1);
         (_make, _stock) = (make, new Stock<Crates<T>>(() => new Crates<T>(Math.Max(1, most / 2), shelf), shelf.Clear));
     }
 

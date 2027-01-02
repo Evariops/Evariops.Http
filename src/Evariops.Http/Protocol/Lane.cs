@@ -27,28 +27,78 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
     public void Tell(Action<bool> leaves, Action<Exception> failed) => (_leaves, _failed) = (leaves, failed);
 
     /// <summary>What becomes of what was left.</summary>
-    private enum Kind : byte
+    public enum Kind : byte
     {
         Does,    // it is done, and that is all
         GoesOn,  // it is code that waited for its turn, and has it until it says so: what it does after that is not of it
         ComesIn, // it is code that wants the lane for itself, and is given it once all that was left is done: it goes on by a thread that has nothing else to do there
     }
 
-    /// <summary>What somebody has left to do.</summary>
-    private sealed class Piece(Action<object?> does, object? of, Claim claim, Kind kind = Kind.Does)
+    /// <summary>What somebody has left to do. It is the lane's from then on, and nobody else's until it is done.</summary>
+    public abstract class Piece
     {
         public Piece? Next; // the one that was left before it; and once it was taken, behind it
 
-        public Kind Kind => kind;
+        public Kind Kind { get; protected set; }
 
-        public void Do()
+        public abstract void Do();
+    }
+
+    /// <summary>Something to do with an object.</summary>
+    public sealed class Piece<T> : Piece where T : class
+    {
+        private Action<T>? _does;
+        private T? _of;
+        private Claim _claim;
+
+        /// <summary>One for this: that which the object has kept, if it keeps any and it is there.</summary>
+        public static Piece<T> To(Action<T> does, T of)
         {
+            Piece<T> piece = (of is IKeepsPiece<T> keeps ? Interlocked.Exchange(ref keeps.Kept, null) : null) ?? new Piece<T>();
+            (piece._does, piece._of, piece._claim) = (does, of, new Claim((of as IServesAgain)?.Turns));
+            return piece;
+        }
+
+        public override void Do()
+        {
+            (Action<T> does, T of, Claim claim) = (_does!, _of!, _claim);
+            (_does, _of, _claim) = (null, null, default);
+            if (of is IKeepsPiece<T> keeps)
+                Volatile.Write(ref keeps.Kept, this); // the lane has let it go: it may be left again while this is done, for the same object
             if (claim.Holds)
                 does(of);
         }
     }
 
-    private static readonly Piece s_nothing = new(static _ => { }, null, default);
+    /// <summary>Code that waits for its turn. The lane keeps one, for the next that does.</summary>
+    private sealed class Waiting(Lane lane) : Piece
+    {
+        private Action? _goesOn;
+
+        public static Waiting In(Lane lane, Action goesOn, Kind kind)
+        {
+            Waiting waiting = Interlocked.Exchange(ref lane._waiting, null) ?? new Waiting(lane);
+            (waiting._goesOn, waiting.Kind) = (goesOn, kind);
+            return waiting;
+        }
+
+        public override void Do()
+        {
+            Action goesOn = _goesOn!;
+            _goesOn = null;
+            Volatile.Write(ref lane._waiting, this);
+            goesOn(); // in any case: he learns there whether what he waited with is over
+        }
+    }
+
+    private sealed class Nothing : Piece
+    {
+        public override void Do()
+        {
+        }
+    }
+
+    private static readonly Nothing s_nothing = new();
 
     private Piece? _left;   // the last. Null: nobody is in the lane; and s_nothing, or behind the first: somebody is
     private Piece? _next;   // in the lane: the first of those that were taken from there, and are still to be done
@@ -56,6 +106,7 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
     private int _holder;    // the thread that is in it. Another never sees itself here, whatever it sees
     private bool _isTurn;   // in the lane: whether what runs is somebody's turn. Otherwise it is code that the same thread goes on with before it leaves, which has to have one of its own
     private bool _letsHandlersIn;
+    private Waiting? _waiting; // that serves again: whoever takes it from there has it alone
 
     /// <summary>How somebody has his turn, and so what he does at its end.</summary>
     private enum Way : byte
@@ -216,7 +267,7 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
                 return false;
             }
 
-            _next = next.Next;
+            (_next, next.Next) = (next.Next, null);
             if (next.Kind == Kind.ComesIn)
                 IsToCome(next);
             else
@@ -226,7 +277,6 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
 
     private void IsToCome(Piece piece)
     {
-        piece.Next = null;
         ref Piece? last = ref _coming;
         while (last is not null)
             last = ref last.Next;
@@ -246,7 +296,10 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
         }
     }
 
-    /// <summary>Has something done in the lane: before this returns when nothing is to be done before, and else by who is there.</summary>
+    /// <summary>
+    /// Has something done in the lane: before this returns when nothing is to be done before, and else by who is there. What is left again and again for the same object is left with what that keeps
+    /// (<see cref="IKeepsPiece{T}"/>).
+    /// </summary>
     /// <param name="does">What to do. It is static, for nothing to be made when it is done here.</param>
     /// <param name="of">What it is given. If that serves one after the other, it is done for the one that it serves now, or not at all.</param>
     public void Do<T>(Action<T> does, T of) where T : class
@@ -258,11 +311,7 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
             return;
         }
 
-        LeaveTo(new Piece(static all =>
-        {
-            (Action<T> does, T of) = ((Action<T>, T))all!;
-            does(of);
-        }, (does, of), new Claim((of as IServesAgain)?.Turns)));
+        LeaveTo(Piece<T>.To(does, of));
     }
 
     private void LeaveTo(Piece piece)
@@ -336,7 +385,7 @@ internal sealed class Lane(Action<bool>? leaves = null, Action<Exception>? faile
         public readonly void OnCompleted(Action continuation) => UnsafeOnCompleted(continuation);
 
         public readonly void UnsafeOnCompleted(Action continuation) =>
-            lane.LeaveTo(new Piece(static goesOn => ((Action)goesOn!)(), continuation, default, comesIn ? Kind.ComesIn : Kind.GoesOn)); // in any case: he learns there that it is over
+            lane.LeaveTo(Waiting.In(lane, continuation, comesIn ? Kind.ComesIn : Kind.GoesOn));
     }
 
     // ---- For handlers --------------------------------------------------------------------------------------------

@@ -121,8 +121,9 @@ public sealed class IsolationTests
         await (await quic.AskAsync(Http3Client.Get("/looks"))).AnswerAsync();
     }
 
-    /// <summary>What a connection has whatever its requests are: that the response before has still to leave, and who has it leave, and the number of the request that it serves, with what is made of that for its handler.</summary>
-    private static readonly string[] s_ofConnections = ["Http1Connection._cameBefore", "Http1Connection._hasServedOthers", "Http1Connection._unflushed", "Http1Connection._isShared", "Http1Connection._servedBy", "Http1Connection._lane", "Http1Connection._turns", "Http2Stream._isDone", "ExchangeCore.<Number>k__BackingField", "ExchangeCore._request._exchange._number", "ExchangeCore._response._exchange._number"];
+    /// <summary>What a connection has whatever its requests are: that the response before has still to leave, and who has it leave, and the number of the request that it serves, with what is made of that for its handler; what it takes to
+    /// wait for a handler and to leave something in the lane, which is made once; and what the memory of a head takes, that is of a request of any connection before.</summary>
+    private static readonly string[] s_ofConnections = ["Http1Connection._cameBefore", "Http1Connection._hasServedOthers", "Http1Connection._unflushed", "Http1Connection._isShared", "Http1Connection._servedBy", "Http1Connection._lane", "Http1Connection._turns", "StreamExchange._goesOn", "Http2Stream._kept", "Http3Stream._kept", "Http3Stream._turn.Cost", "ExchangeCore.<Number>k__BackingField", "ExchangeCore._request._exchange._number", "ExchangeCore._response._exchange._number"];
 
     [Theory]
     [InlineData(1)]
